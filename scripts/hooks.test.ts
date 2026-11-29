@@ -381,6 +381,21 @@ const allows = (r: HookRun): boolean => r.code === 0;
   rmSync(noJq, { recursive: true, force: true });
 }
 
+/* ── released hooks, from the history (0.9.4, DEV-18) ─────────────────── */
+// The negative controls run a released hook, read from the commit that shipped it. A clone without
+// that history (a shallow checkout) cannot run them: locally that is an INFO line, but in CI — which
+// checks out the full history since 0.9.4 — it is a failure, so a control can never be silently left out.
+const RELEASE_092 = "7a49433f345ef92bd19c1ad6bc435c10777091f8"; // merge of #67, Dev Plugin 0.9.2
+const RELEASE_093 = "83e37f278a3675cc5c0368c0271d99f51235fc48"; // merge of #68, Dev Plugin 0.9.3
+const IN_CI = process.env.GITHUB_ACTIONS === "true";
+function released(commit: string, path: string, what: string): string | null {
+  const r = spawnSync("git", ["-C", REPO_ROOT, "show", `${commit}:${path}`], { encoding: "utf-8" });
+  if (r.status === 0) return r.stdout;
+  if (IN_CI) check(`${what}: the released ${path} (${commit.slice(0, 7)}) is in the CI checkout's history`, false, r.stderr.trim());
+  else console.log(`INFO  ${what} not run: ${commit.slice(0, 7)} is not in this clone's history`);
+  return null;
+}
+
 /* ── 6. 0.9.3: filesystem identity, name aliases, env-file names ──────── */
 // DEV-08: the branch hook compares folders by identity, so a different spelling of the repository
 // (…/REPO on a case-insensitive filesystem) is still the repository — and on a case-sensitive one it
@@ -479,15 +494,12 @@ const allows = (r: HookRun): boolean => r.code === 0;
       ["/r/.env", `db_password=${V}`], ["/r/.env", `export DB_PASSWORD=${V}`], ["/r/.env", `DB_PASSWORD = ${V}`], ["/r/.env", `  Api_Key=${V}`]] as const) {
       check(`6 DEV-12 ${f} «${c.replace(V, "<20 chars>")}» is blocked`, blocks(S(f, c)));
     }
-    const pre = (() => {
-      const r = spawnSync("bash", ["-c", `git -C "${REPO_ROOT}" show 7a49433f345ef92bd19c1ad6bc435c10777091f8:hooks/scan-for-secrets.sh`], { encoding: "utf-8" });
-      return r.status === 0 ? r.stdout : null;
-    })();
+    const pre = released(RELEASE_092, "hooks/scan-for-secrets.sh", "6 DEV-12 negative control");
     if (pre !== null) {
       const ctl = join(ctrlDir, "scan-for-secrets.sh");
       writeFileSync(ctl, pre);
       check("6 DEV-12 negative control: the 0.9.2 hook let «DB_PASSWORD=<20 chars>» in .ENV through", runHook(ctl, { tool_name: "Write", tool_input: { file_path: "/r/.ENV", content: `DB_PASSWORD=${V}` } }).code === 0);
-    } else console.log("INFO  6 DEV-12 negative control not run: the 0.9.2 commit is not in this clone's history");
+    }
     for (const [f, c, why] of [["/r/.env.example", "DB_PASSWORD=changeme", "a placeholder"], ["/r/.ENV.EXAMPLE", "API_KEY=your-key-here", "a placeholder in an upper-case example file"],
       ["/r/.env", "API_URL=https://api.example.com/v1/x", "a non-credential key"], ["/r/.env", "FOO_TOKEN=none", "a short value"], ["/r/.ENV", `# DB_PASSWORD=${V}`, "a comment"],
       ["/r/.env", "export PATH=/usr/local/bin:/usr/bin", "an exported non-credential"]] as const) {
@@ -496,6 +508,94 @@ const allows = (r: HookRun): boolean => r.code === 0;
     check("6 DEV-12 the placeholder policy is unchanged: a case-varied long placeholder (Your-Key-Here-Long) is still blocked", blocks(S("/r/.env", "API_KEY=Your-Key-Here-Long")));
     rmSync(base, { recursive: true, force: true });
   }
+}
+
+/* ── 7. 0.9.4: env files by name, configuration references, APFS folds ─── */
+// DEV-12 correction: 0.9.3 blocked ordinary code in a source file whose path contains ".env"
+// (src/app.environment.ts) and a value that only names a credential (BuildConfig.PASSWORD). An env
+// file is now one by its own name, and a value that is exactly a configuration reference is not a
+// credential. DEV-17: the letters case-insensitive APFS folds to ASCII (ſ, Kelvin sign, ß, ẞ) make a
+// code file's name a code file's name, under any locale.
+{
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "hooks-094-")));
+  const V = `Zq8pR2vL9x${"T4mW7kN3bY"}`;
+  const AWS = `AKIA${"IOSFODNN7EXAMPLE"}`;
+  const JWT = `eyJhbGciOiJIUzI1NiJ9.${"eyJzdWIiOiIxMjM0NTY3ODkwIn0"}.dozjgNryP4J3jVmNHl0w5NXgL0n3I9PlFUPTHsR8U`;
+  const S = (file_path: string, content: string, hook = SECRETS) => runHook(hook, { tool_name: "Write", tool_input: { file_path, content } });
+  const W = (file_path: string) => ({ tool_name: "Write", tool_input: { file_path, content: "x" } });
+
+  // Tom's three reported examples, exactly.
+  const TOM: Array<[string, string]> = [
+    ["src/app.environment.ts", "authToken = process.env.AUTH_TOKEN;"],
+    ["src/app.environment.ts", "password = BuildConfig.PASSWORD"],
+    [".env.example", "password = BuildConfig.PASSWORD"],
+  ];
+  for (const [f, c] of TOM) check(`7 DEV-12 Tom's example: ${f} «${c}» is allowed`, allows(S(`/r/${f}`, `${c}\n`)) && allows(S(`/r/${f}`, `  ${c}\n`)));
+
+  // A source file is a source file whatever its folder or name contains — and keeps the source-file patterns.
+  for (const f of ["src/app.environment.ts", "src/config.env.ts", ".env.d/loader.ts", "src/environments/environment.prod.ts", "src/vite-env.d.ts"]) {
+    check(`7 DEV-12 ${f} is a source file: an ordinary assignment from a reference is allowed`, allows(S(`/r/${f}`, "  apiToken = getToken(process.env.API_TOKEN_NAME_LONG);\nAUTH_TOKEN=process.env.AUTH_TOKEN;\n")));
+    check(`7 DEV-12 ${f} still gets the source-file patterns: a quoted credential is blocked`, blocks(S(`/r/${f}`, `const token = "${V}";\n`)));
+  }
+  check("7 DEV-12 an AWS key in src/app.environment.ts is still blocked", blocks(S("/r/src/app.environment.ts", `const k = '${AWS}';\n`)));
+
+  // An env file by its own name, in every spelling — a real credential in each is blocked.
+  const ENV_NAMES = ["/r/.env", "/r/.ENV", "/r/.env.local", "/r/.ENV.LOCAL", "/r/.env.example", "/r/config/PROD.ENV", "/r/app.env", "/r/.envrc", "/r/.Envrc",
+    "C:\\r\\.env", "C:/r/.env.", "C:/r/.env::$DATA", "/r/.env ", "C:\\r\\PROD.ENV::$DATA", "/r/src/app.environment/.env"];
+  for (const f of ENV_NAMES) check(`7 DEV-12 env file ${JSON.stringify(f)}: a real credential is blocked`, blocks(S(f, `API_KEY=${V}\n`)));
+  check("7 DEV-12 .envrc: an exported credential is blocked", blocks(S("/r/.envrc", `export API_TOKEN=${V}\n`)));
+
+  // Configuration references — the whole value is exactly one of these forms.
+  const REFS = ["process.env.API_KEY", "process.env[\"API_KEY\"]", "process.env['API_KEY']", "import.meta.env.VITE_API_KEY", "BuildConfig.API_KEY", "Config.API_KEY", "${API_KEY_FROM_VAULT}",
+    "BuildConfig.API_KEY;", "\"${API_KEY_FROM_VAULT}\""];
+  for (const r of REFS) check(`7 DEV-12 reference: .env «API_KEY=${r}» is allowed`, allows(S("/r/.env", `API_KEY=${r}\n`)));
+  // Not references: the value carries or may carry a credential of its own.
+  const NOT_REFS: Array<[string, string]> = [
+    ["$VAULT_DB_PASSWORD", "a bare $NAME (a password may start with $)"], ["$ecretP4ssw0rdXYZ", "a password that starts with $"],
+    [`\${X:-${V}}`, "an interpolation with a literal default"], [`process.env.X || ${V}`, "a reference with a literal fallback"],
+    ["Config.API.KEY_VALUE", "a nested Config path"], ["MyConfig.API_KEY_VALUE", "another object's field"], ["config.API_KEY_VALUE", "config in lower case"],
+    [`BuildConfig.X${V}x.y`, "BuildConfig. with a dotted suffix"], ["process.env[\"API_KEY']", "mismatched quotes"], [JWT, "a JWT (dotted)"], ["Abcdef.GhijklMnop", "dotted text"],
+    [`Config.API_KEY ${V}`, "a reference followed by more text"],
+  ];
+  for (const [v, why] of NOT_REFS) check(`7 DEV-12 not a reference — ${why} — is blocked`, blocks(S("/r/.env", `API_KEY=${v}\n`)));
+  for (const [f, c, why] of [["/r/.env.example", "API_KEY=your-key-here", "a placeholder"], ["/r/.env", "API_URL=https://api.example.com/v1/x", "a non-credential key"],
+    ["/r/.env", "FOO_TOKEN=none", "a short value"], ["/r/.ENV", `# DB_PASSWORD=${V}`, "a comment"]] as const) {
+    check(`7 DEV-12 positive: ${f} with ${why} is still allowed`, allows(S(f, c)));
+  }
+  const s093 = released(RELEASE_093, "hooks/scan-for-secrets.sh", "7 DEV-12 negative control");
+  if (s093 !== null) {
+    mkdirSync(join(base, "c093", "lib"), { recursive: true });
+    writeFileSync(join(base, "c093", "lib", "hook-json.sh"), readFileSync(join(HOOKS, "lib", "hook-json.sh")));
+    writeFileSync(join(base, "c093", "scan-for-secrets.sh"), s093);
+    const c = join(base, "c093", "scan-for-secrets.sh");
+    check("7 DEV-12 negative control: the 0.9.3 hook blocked all three of Tom's examples (the regression, reproduced here)", TOM.every(([f, t]) => blocks(S(`/r/${f}`, `${t}\n`, c))));
+  }
+
+  // DEV-17 — what this filesystem does (a fact), and what the hook decides (the same on every filesystem).
+  const fs = join(base, "fold");
+  mkdirSync(fs);
+  for (const n of ["x.ts", "Main.kt", "b.css"]) writeFileSync(join(fs, n), "");
+  const folds = ["x.t\u017f", "Main.\u212at", "b.c\u00df", "b.C\u1e9e"].filter((n) => existsSync(join(fs, n)));
+  console.log(`INFO  7 DEV-17 this filesystem (${fs}) ${folds.length === 4 ? "folds ſ, the Kelvin sign, ß and ẞ to ASCII (case-insensitive APFS): x.tſ IS x.ts here" : folds.length === 0 ? "folds none of ſ, the Kelvin sign, ß, ẞ: x.tſ is a different file here — the hook asks anyway (conservative)" : `folds only ${folds.join(", ")}`}`);
+  const FOLDED = ["/repo/src/x.t\u017f", "/repo/src/Main.\u212at", "/repo/src/app.\u017fwift", "/repo/src/a.j\u017f", "/repo/src/b.c\u00df", "/repo/src/b.C\u1e9e", "/repo/src/b.c\u017f\u017f", "/repo/src/X.T\u017fX", "/repo/build.gradle.\u212Ats"];
+  for (const locale of ["C", "en_US.UTF-8"]) {
+    const missed = FOLDED.filter((f) => !asks(runHook(APPROVAL, W(f), { LC_ALL: locale, LANG: locale })));
+    check(`7 DEV-17 under LC_ALL=${locale}: every APFS-folded code name asks (${FOLDED.length})`, missed.length === 0, missed.join(", "));
+    const asked = ["/repo/x.\uff54\uff53", "/repo/x.t\u0455", "/repo/app.sw\u0130ft", "/repo/README.md", "/repo/docs/\u017fpec.md", "/repo/r\u00e9sum\u00e9.md"].filter((f) => !passesThrough(runHook(APPROVAL, W(f), { LC_ALL: locale, LANG: locale })));
+    check(`7 DEV-17 under LC_ALL=${locale}: look-alikes no filesystem folds, and docs, still pass through`, asked.length === 0, asked.join(", "));
+  }
+  check("7 DEV-17 the approval record asks under a fold too (k.cycle-approval.j\u017fon)", /approval record/.test(runHook(APPROVAL, W("/repo/docs/tasks/bugs/k.cycle-approval.j\u017fon")).stdout));
+  check("7 DEV-17 NFC and NFD spellings of a code file both ask", asks(runHook(APPROVAL, W("/repo/src/caf\u00e9.ts"))) && asks(runHook(APPROVAL, W("/repo/src/cafe\u0301.ts"))));
+  const a093 = released(RELEASE_093, "hooks/require-approval-before-code.sh", "7 DEV-17 negative control");
+  if (a093 !== null) {
+    mkdirSync(join(base, "a093", "lib"), { recursive: true });
+    writeFileSync(join(base, "a093", "lib", "hook-json.sh"), readFileSync(join(HOOKS, "lib", "hook-json.sh")));
+    writeFileSync(join(base, "a093", "require-approval-before-code.sh"), a093);
+    const c = join(base, "a093", "require-approval-before-code.sh");
+    check("7 DEV-17 negative control: the 0.9.3 hook let x.tſ through under any locale, and Main.<Kelvin>t under C (the defect, reproduced here)",
+      passesThrough(runHook(c, W("/repo/src/x.t\u017f"), { LC_ALL: "en_US.UTF-8", LANG: "en_US.UTF-8" })) && passesThrough(runHook(c, W("/repo/src/Main.\u212at"), { LC_ALL: "C", LANG: "C" })));
+  }
+  rmSync(base, { recursive: true, force: true });
 }
 
 console.log(failures === 0 ? "\nALL TESTS PASSED" : `\n${failures} TEST(S) FAILED`);

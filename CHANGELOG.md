@@ -9,6 +9,46 @@ version below is the plugin's own `version` in
 
 ## [Unreleased]
 
+## [0.9.4] - 2026-11-29
+
+Maintenance release. It corrects a production regression in the 0.9.3 secrets guard (DEV-12), makes the approval guard classify Unicode spellings of a code file the same way in the hook and the helper under any locale (DEV-17), and makes CI run the negative controls that need the released hooks (DEV-18). Bug Flow, Feature Flow, Pre-PR, approval policy, routing and the QA and Inspector artifacts are unchanged.
+
+### Fixed
+
+- **DEV-12 — secrets: ordinary code blocked as an env file** (`hooks/scan-for-secrets.sh`). 0.9.3 blocked `authToken = process.env.AUTH_TOKEN;` and `password = BuildConfig.PASSWORD` in `src/app.environment.ts`, and `password = BuildConfig.PASSWORD` in `.env.example`, all allowed by 0.9.2. Two causes:
+  - since 0.9.2, any path containing `.env` anywhere (`app.environment.ts`, `.env.d/loader.ts`) was read as an env file; 0.9.3's case-insensitive key names and its spaces around `=` made ordinary assignments in such source files match;
+  - a value that only names where a credential comes from was taken for the credential.
+
+  Now:
+  - a file is an env file by its **own name**: `.env`, `.env.<anything>`, `<anything>.env` or `.envrc`, in any case, in every spelling that reaches the same file on Windows (trailing dots and spaces, `::$DATA`), after `/` or `\`. Every other file is a source file and gets the source-file patterns (AWS, GitHub, Stripe, Slack, private keys, quoted generic assignments), as before;
+  - a value that is **exactly** a configuration reference — `process.env.NAME`, `process.env["NAME"]` / `['NAME']`, `import.meta.env.NAME`, `BuildConfig.NAME`, `Config.NAME` (react-native-config) or `${NAME}`, with at most a trailing `;` — is not a credential. Nothing else is exempt: not `$NAME` (a password may start with `$`), not `${NAME:-default}`, not a reference followed by anything, not `MyConfig.` / `config.` / `Config.A.B`, not other dotted text (a JWT is dotted).
+
+  Every 0.9.3 DEV-12 protection still blocks (`.ENV`, `export`, spaces around `=`, lower-case keys, `PROD.ENV`, `.ENV.LOCAL`), and so does a credential in `.envrc`. The placeholder rules and the 12-character minimum are unchanged.
+- **DEV-17 — approval: Unicode spellings of a code file** (`hooks/require-approval-before-code.sh`, `scripts/edit-approval.ts`). Case-insensitive APFS folds four non-ASCII letters to ASCII: `ſ` (U+017F) is `s`, the Kelvin sign (U+212A) is `k`, `ß` (U+00DF) and `ẞ` (U+1E9E) are `ss`. So `x.tſ`, `Main.<Kelvin>t` and `b.cß` *are* `x.ts`, `Main.kt` and `b.css` there. Both 0.9.2 and 0.9.3 wrote them without asking. In 0.9.3 the hook folded the Kelvin sign only under a UTF-8 locale, while the helper always folded it. Now each spelling of a name is also taken with those letters written as ASCII (replaced byte for byte), and both compare ASCII case only — the hook with `LC_ALL=C` — so they agree under any locale. More asks only: look-alikes that no filesystem folds (fullwidth letters, Cyrillic `ѕ`, dotless `ı`, and `İ`, which a UTF-8 bash would have lower-cased to `i` — `app.swİft` is not `app.swift` on APFS) and documentation files still pass through. Approval scope, records and ownership are unchanged.
+
+### Changed
+
+- **DEV-18 — CI: historical negative controls** (`.github/workflows/check.yml`, `scripts/hooks.test.ts`). Every job checks out the full history (`fetch-depth: 0`) and first confirms that the 0.9.2 and 0.9.3 release commits are present. The negative controls that run a released hook read from those commits; under GitHub Actions a missing commit is now a failure instead of an INFO line (in 0.9.3 CI, the DEV-12 negative control was left out this way). Locally, a shallow clone still prints the INFO line. The six jobs are unchanged.
+
+### Tests
+
+- `hooks` § 7: Tom's three examples, exactly (with and without indentation); source files whose path contains `.env`, with their source-file patterns still applied; 15 env-file spellings with a real credential; the 9 accepted reference forms; 12 values that are not references; positives; the 0.9.3 hook as the negative control (it blocks all three examples). DEV-17: what this filesystem does (reported, not asserted), the folded code names under `LC_ALL=C` and `en_US.UTF-8`, look-alikes and docs, the approval record, NFC/NFD, and the 0.9.3 hook as the negative control.
+- `edit-approval`: hook ↔ helper parity on 32 Unicode names under `C`, `C.UTF-8` and `en_US.UTF-8`.
+- `hook-checkout` § 6 (Windows, both readers): Tom's examples, the Windows env-file spellings, the folded code names; what NTFS does with those letters is reported, not asserted.
+- **Expectations changed on purpose:**
+  - the byte pins of `scan-for-secrets.sh`, `require-approval-before-code.sh` and `edit-approval.ts`;
+  - `nameForms` now returns eight spellings (the four of 0.9.3, and each with the APFS folds);
+  - the planning-fixture digest follows the version stamp;
+  - the DEV-12 0.9.2 negative control is required in CI.
+
+### Known limitations
+
+- **Behaviour now more permissive than 0.9.2, accepted:**
+  - in a real `.env` file, a value that is exactly one of the reference forms is allowed (0.9.2 blocked it when the key was upper case and `=` had no spaces);
+  - a file inside a folder named like `.env.d/` is an env file only if its own name is one.
+- A reference name is any identifier: `BuildConfig.<anything>` is not inspected further.
+- DEV-17 folds only the letters case-insensitive APFS folds to ASCII (enumerated on macOS 26.5.2 over every code point). On a case-sensitive filesystem they are different files and the hook asks anyway (conservative). What NTFS does with them is reported by the Windows job, not assumed.
+
 ## [0.9.3] - 2026-11-26
 
 Security and routing hardening from the independent review of 0.9.2 (DEV-08 … DEV-12) and a routing correction from production feedback (DEV-15). The guards now judge the file a path reaches, not its spelling; routing freshness sees Expo config plugins and ignored build configuration, and no longer reads the AGP bundle output name as a build input. Bug Flow, Feature Flow, Pre-PR, approvals and the QA artifacts are unchanged.

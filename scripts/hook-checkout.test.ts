@@ -479,6 +479,22 @@ try {
       const V = `Zq8pR2vL9x${"T4mW7kN3bY"}`;
       check(`5 [${reader}] DEV-12 a credential in .ENV is blocked`, blocked(secretsIn(`${I}\\.ENV`, `DB_PASSWORD=${V}\n`)));
       check(`5 [${reader}] DEV-12 a placeholder in .ENV.EXAMPLE is allowed (positive)`, allowed(secretsIn(`${I}\\.ENV.EXAMPLE`, "API_KEY=your-key-here\n")));
+
+      /* ── 6. 0.9.4 on Windows: env files by name, references, APFS folds ── */
+      const tom: Array<[string, string]> = [["src\\app.environment.ts", "authToken = process.env.AUTH_TOKEN;"], ["src\\app.environment.ts", "password = BuildConfig.PASSWORD"], [".env.example", "password = BuildConfig.PASSWORD"]];
+      check(`6 [${reader}] DEV-12 Tom's three examples are allowed (Windows paths)`, tom.every(([f, c]) => allowed(secretsIn(`${I}\\${f}`, `${c}\n`))));
+      check(`6 [${reader}] DEV-12 a quoted credential in src\\app.environment.ts is still blocked (source-file patterns)`, blocked(secretsIn(`${I}\\src\\app.environment.ts`, `const token = "${V}";\n`)));
+      const envMissed = [`${I}\\.ENV.`, `${I}\\.env::$DATA`, `${I}\\.env `, `${I}\\config\\PROD.ENV`, `${I}\\.envrc`].filter((f) => !blocked(secretsIn(f, `API_KEY=${V}\n`)));
+      check(`6 [${reader}] DEV-12 Windows spellings of an env file still block a real credential`, envMissed.length === 0, envMissed.join(", "));
+      const foldMissed = [`${I}\\src\\x.t\u017F`, `${I}\\src\\Main.\u212At`, `${I}\\src\\b.c\u00DF`].filter((f) => !decided(approval(f), "ask"));
+      check(`6 [${reader}] DEV-17 the APFS-folded spellings of a code file ask here too (conservative on NTFS)`, foldMissed.length === 0, foldMissed.join(", "));
+    }
+    // What NTFS itself does with those letters — evidence, not an assertion: the hook asks either way.
+    const fold = join(TMP, "win-fold");
+    mkdirSync(fold, { recursive: true });
+    for (const n of ["x.ts", "Main.kt", "b.css"]) writeFileSync(join(fold, n), "");
+    for (const [n, of] of [["X.TS", "x.ts"], ["x.t\u017F", "x.ts"], ["Main.\u212At", "Main.kt"], ["b.c\u00DF", "b.css"]]) {
+      info(`NTFS on this runner: «${n}» ${existsSync(join(fold, n)) ? "IS" : "is NOT"} the existing ${of}`);
     }
   }
 } finally {

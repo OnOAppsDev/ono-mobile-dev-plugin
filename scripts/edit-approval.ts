@@ -74,16 +74,22 @@ export const recordPath = (key: string) => `docs/tasks/bugs/${key}.cycle-approva
 /**
  * Every spelling the filesystem may resolve to the same file (0.9.3) — the hook's `name_forms`:
  * the name as written; before its first colon (NTFS stream syntax: x.ts::$DATA is x.ts); and each
- * of those without trailing dots and spaces (Windows drops them: x.ts. is x.ts).
+ * of those without trailing dots and spaces (Windows drops them: x.ts. is x.ts). 0.9.4 (DEV-17): and
+ * each of those with the letters case-insensitive APFS folds to ASCII written as ASCII — U+017F ſ as
+ * s, U+212A Kelvin sign as k, U+00DF ß and U+1E9E ẞ as ss.
  */
 export function nameForms(p: string): string[] {
   const name = p.split(/[\\/]/).pop() ?? p;
   const cut = name.split(":")[0];
   const trim = (s: string) => s.replace(/[. ]+$/, "");
-  return [name, cut, trim(name), trim(cut)];
+  const forms = [name, cut, trim(name), trim(cut)];
+  const fold = (s: string) => s.replace(/\u017F/g, "s").replace(/\u212A/g, "k").replace(/[\u00DF\u1E9E]/g, "ss");
+  return [...forms, ...forms.map(fold)];
 }
-/** A code file when ANY spelling ends with a code extension, without regard to case — the hook's glob, exactly. */
-export const isCode = (p: string) => nameForms(p).some((f) => CODE_EXTENSIONS.some((e) => f.toLowerCase().endsWith(e)));
+/** ASCII letters only, like the hook's comparison (0.9.4): toLowerCase() would also fold the Kelvin sign, the hook's C-locale glob would not. */
+const asciiLower = (s: string) => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
+/** A code file when ANY spelling ends with a code extension, without regard to ASCII case — the hook's glob, exactly. */
+export const isCode = (p: string) => nameForms(p).some((f) => CODE_EXTENSIONS.some((e) => asciiLower(f).endsWith(e)));
 
 /* ------------------------------------------------------------------- plan */
 
