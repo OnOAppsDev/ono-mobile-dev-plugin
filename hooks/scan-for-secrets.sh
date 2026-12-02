@@ -79,10 +79,30 @@ done
 # macOS and Windows, and dotenv reads db_password as well as DB_PASSWORD), and a line may start
 # with `export ` or put spaces around `=`. Only those two comparisons ignore case — the
 # placeholder exemptions below are unchanged.
+#
+# 0.9.4 (DEV-12 correction): a file is an env file by its own name — `.env`, `.env.<anything>`,
+# `<anything>.env` or `.envrc` — never by ".env" somewhere else in its path (src/app.environment.ts
+# and .env.d/loader.ts are source files and get the patterns above, like every source file). The
+# name is taken after the last / or \ and, as for the approval hook, in every spelling that reaches
+# the same file: as written, before its first colon (NTFS x::$DATA) and without trailing dots and
+# spaces (Windows) — any of them makes it an env file.
 env_file=no
+env_name="${file_path##*/}"; env_name="${env_name##*\\}"
+env_cut="${env_name%%:*}"
 shopt -s nocasematch
-[[ "$file_path" == *".env"* ]] && env_file=yes
+for env_form in "$env_name" "$env_cut"; do
+  case "$env_form" in .env|.env.*|*.env|.envrc) env_file=yes ;; esac
+  while :; do case "$env_form" in *.|*" ") env_form="${env_form%?}" ;; *) break ;; esac; done
+  case "$env_form" in .env|.env.*|*.env|.envrc) env_file=yes ;; esac
+done
 shopt -u nocasematch
+# A value that only names where the credential comes from is not one (0.9.4): exactly one of
+# process.env.NAME, process.env["NAME"] / ['NAME'], import.meta.env.NAME, BuildConfig.NAME (Android),
+# Config.NAME (react-native-config) or ${NAME} (interpolation) — the whole value, with at most a
+# trailing `;`. Case-sensitive, nothing else: not $NAME (a password may start with $), not ${NAME:-…}
+# (the default is a literal), not any other dotted text (a JWT is dotted).
+ref_id='[A-Za-z_][A-Za-z0-9_]*'
+ref_re="^(process\\.env\\.${ref_id}|process\\.env\\[\"${ref_id}\"\\]|process\\.env\\['${ref_id}'\\]|import\\.meta\\.env\\.${ref_id}|BuildConfig\\.${ref_id}|Config\\.${ref_id}|\\$\\{${ref_id}\\})$"
 if [ "$env_file" = yes ]; then
   while IFS= read -r line; do
     [[ "$line" =~ ^[[:space:]]*# ]] && continue
@@ -99,6 +119,9 @@ if [ "$env_file" = yes ]; then
     [[ "$key" =~ (SECRET|TOKEN|PASSWORD|PRIVATE_KEY|CREDENTIAL|API_KEY|ACCESS_KEY) ]] && credential_key=yes
     shopt -u nocasematch
     [ "$credential_key" = yes ] || continue
+
+    ref="${value%"${value##*[![:space:]]}"}"; ref="${ref%;}"
+    [[ "$ref" =~ $ref_re ]] && continue
 
     case "$value" in
       ""|changeme|CHANGEME|example|EXAMPLE|your-*|YOUR-*|xxx*|XXX*|placeholder*|PLACEHOLDER*)

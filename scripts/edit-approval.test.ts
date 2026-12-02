@@ -401,7 +401,8 @@ try {
       // 0.7.6: protect-secrets fails closed without jq or on an unreadable call, and scans NotebookEdit — on purpose; re-pinned.
       // 2026-11-22, 0.8.0 integration remediation — re-pinned on purpose. hooks: A1 — the payload is read through hooks/lib/hook-json.sh (jq, else Node.js, else fail closed); grep failure blocks. Decisions unchanged.
       // 2026-11-26, 0.9.3 — re-pinned on purpose (DEV-12): the env-file check compares the file name and the credential key without regard to case and accepts `export` and spaces around `=`; every pattern and exemption is unchanged (hooks.test.ts § 6).
-      "hooks/scan-for-secrets.sh": "4c2f6b1851e40493d373aa5539f548a4cfbe7f9b509d9f4b8abd82151da3506b",
+      // 2026-11-29, 0.9.4 — re-pinned on purpose (DEV-12 correction): an env file is one by its own name (.env, .env.*, *.env, .envrc, in its Windows spellings), not by ".env" elsewhere in its path; a value that is exactly a configuration reference (process.env.X, import.meta.env.X, BuildConfig.X, Config.X, ${X}) is not a credential; every pattern and placeholder rule is unchanged (hooks.test.ts § 7).
+      "hooks/scan-for-secrets.sh": "e15e889c6dc8ef2f183f31348bb7f6514bff232e8ba20060c7e58798d21faf56",
       "agents/feature-implementer.md": "052fec8ac10f83b1b78a94eca52a0260be977fcd4c92c629db91fd66d7b49991",
     };
     for (const [f, h] of Object.entries(PINS)) check(`20/21 ${f} is byte-identical`, sha(readFileSync(join(REPO_ROOT, f))) === h);
@@ -425,9 +426,15 @@ try {
     check("sync: the hook's code-file pattern equals CODE_EXTENSIONS, in order", JSON.stringify(hookExts) === JSON.stringify(EA.CODE_EXTENSIONS), JSON.stringify(hookExts));
     check("sync: no extension is listed twice", new Set(EA.CODE_EXTENSIONS).size === EA.CODE_EXTENSIONS.length);
     // 0.9.3 (DEV-09): the hook and the helper classify every spelling the same way — executed, not compared as text.
-    check("sync: nameForms gives the name, the part before a colon, and both without trailing dots and spaces",
-      JSON.stringify(EA.nameForms("C:\\repo\\src\\a.ts. ::$DATA")) === JSON.stringify(["a.ts. ::$DATA", "a.ts. ", "a.ts. ::$DATA", "a.ts"]) &&
-      JSON.stringify(EA.nameForms("/r/src/X.TS")) === JSON.stringify(["X.TS", "X.TS", "X.TS", "X.TS"]));
+    // 2026-11-29, 0.9.4 — expectation changed on purpose (DEV-17): nameForms also returns each of the four
+    // spellings with the APFS case folds to ASCII applied (ſ→s, Kelvin sign→k, ß/ẞ→ss), so it now has eight.
+    check("sync: nameForms gives the name, the part before a colon, both without trailing dots and spaces, and each of those with the APFS folds",
+      JSON.stringify(EA.nameForms("C:\\repo\\src\\a.ts. ::$DATA")) === JSON.stringify(["a.ts. ::$DATA", "a.ts. ", "a.ts. ::$DATA", "a.ts", "a.ts. ::$DATA", "a.ts. ", "a.ts. ::$DATA", "a.ts"]) &&
+      JSON.stringify(EA.nameForms("/r/src/X.TS")) === JSON.stringify(Array(8).fill("X.TS")) &&
+      JSON.stringify(EA.nameForms("/r/src/x.t\u017f").slice(4)) === JSON.stringify(Array(4).fill("x.ts")) &&
+      JSON.stringify(EA.nameForms("/r/M.\u212At").slice(4)) === JSON.stringify(Array(4).fill("M.kt")) &&
+      JSON.stringify(EA.nameForms("/r/b.c\u00df").slice(4)) === JSON.stringify(Array(4).fill("b.css")) &&
+      JSON.stringify(EA.nameForms("/r/b.C\u1E9E").slice(4)) === JSON.stringify(Array(4).fill("b.Css")));
     const corpus = [
       ...EA.CODE_EXTENSIONS.flatMap((e) => [`src/f${e}`, `src/F${e.toUpperCase()}`, `src/f${e}.`, `src/f${e} `, `src/f${e}::$DATA`, `src/f${e.toUpperCase()}:s`]),
       "README.md", "README.MD", ".env", ".ENV", "config.json", "a.tsx.bak", "a.ts.orig", "Podfile", "notes.md:x.ts", "x:y.ts", "a.TS.md", "docs/a.MDX",
@@ -438,6 +445,25 @@ try {
       return hookCode !== EA.isCode(f);
     });
     check(`sync: the hook and isCode agree on all ${corpus.length} names (case, trailing dots/spaces, stream syntax, non-code)`, differ.length === 0, differ.join(", "));
+    // 0.9.4 (DEV-17): the letters case-insensitive APFS folds to ASCII. Every code extension written
+    // with them is code for both, under C, C.UTF-8 and en_US.UTF-8 alike (0.9.3's hook folded the
+    // Kelvin sign only under a UTF-8 locale, and the helper always did). Look-alikes that no
+    // filesystem folds (fullwidth, Cyrillic, dotless i, and İ, which a UTF-8 bash would lower-case to i) stay non-code; NFC and NFD agree.
+    const folded = EA.CODE_EXTENSIONS.flatMap((e) => [
+      ...(e.includes("s") ? [e.replace(/s/g, "\u017F")] : []),
+      ...(e.includes("k") ? [e.replace(/k/g, "\u212A")] : []),
+      ...(e.includes("ss") ? [e.replace("ss", "\u00DF"), e.replace("ss", "\u1E9E").toUpperCase()] : []),
+    ]).map((e) => `src/f${e}`);
+    const lookalikes = ["src/x.\uFF54\uFF53", "src/x.t\u0455", "src/x.t\u0131", "src/app.sw\u0130ft", "src/r\u00E9sum\u00E9.md", "src/re\u0301sume\u0301.md", "docs/\u017Fpec.md"];
+    const unicodeCorpus = [...folded, "src/caf\u00E9.ts", "src/cafe\u0301.ts", ...lookalikes];
+    check(`DEV-17: the corpus covers the APFS folds (${folded.length} folded code names)`, folded.length >= 20 && folded.every((f) => EA.isCode(f)) && lookalikes.every((f) => !EA.isCode(f)));
+    for (const locale of ["C", "C.UTF-8", "en_US.UTF-8"]) {
+      const diff = unicodeCorpus.filter((f) => {
+        const h = hook(HOOK, { tool_name: "Write", tool_input: { file_path: `/nowhere-094/${f}`, content: "x" } }, { LC_ALL: locale, LANG: locale });
+        return (h.code === 0 && h.decision === "ask") !== EA.isCode(f);
+      });
+      check(`DEV-17: under LC_ALL=${locale} the hook and isCode agree on all ${unicodeCorpus.length} Unicode names`, diff.length === 0, diff.join(", "));
+    }
     check("DEV-09: an upper-case code file outside any repository reaches the helper as code (not NOT_CODE) and still asks",
       EA.checkEdit({ file: "/nowhere-093/src/X.TS" }).outcome !== "NOT_CODE" && EA.checkEdit({ file: "/nowhere-093/src/X.TS" }).decision === "ask");
     const TIER_A = [".c", ".cc", ".cxx", ".hpp", ".hh", ".mjs", ".cjs", ".mts", ".cts", ".gradle", ".groovy", ".css", ".scss", ".sass", ".less"];

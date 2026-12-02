@@ -272,7 +272,8 @@ try {
       // 0.7.6: protect-secrets fails closed without jq or on an unreadable call, and scans NotebookEdit — on purpose; re-pinned.
       // 2026-11-22, 0.8.0 integration remediation — re-pinned on purpose. hooks: A1 — the payload is read through hooks/lib/hook-json.sh (jq, else Node.js, else fail closed); grep failure blocks. Decisions unchanged.
       // 2026-11-26, 0.9.3 — re-pinned on purpose (DEV-12): the env-file check compares the file name and the credential key without regard to case and accepts `export` and spaces around `=`; every pattern and exemption is unchanged (hooks.test.ts § 6).
-      "hooks/scan-for-secrets.sh": "4c2f6b1851e40493d373aa5539f548a4cfbe7f9b509d9f4b8abd82151da3506b",
+      // 2026-11-29, 0.9.4 — re-pinned on purpose (DEV-12 correction): an env file is one by its own name (.env, .env.*, *.env, .envrc, in its Windows spellings), not by ".env" elsewhere in its path; a value that is exactly a configuration reference (process.env.X, import.meta.env.X, BuildConfig.X, Config.X, ${X}) is not a credential; every pattern and placeholder rule is unchanged (hooks.test.ts § 7).
+      "hooks/scan-for-secrets.sh": "e15e889c6dc8ef2f183f31348bb7f6514bff232e8ba20060c7e58798d21faf56",
     };
     for (const [f, h] of Object.entries(HOOKS)) check(`14 ${f} is byte-identical`, sha(readFileSync(join(REPO_ROOT, f))) === h);
     const FEATURE: Record<string, string> = {

@@ -68,13 +68,23 @@ ask() {
 # (NTFS stream syntax — x.ts::$DATA is x.ts). Names compare without regard to case (X.TS is
 # x.ts on macOS and Windows). More spellings can only add asks, never remove one. The same
 # rule is nameForms/isCode in scripts/edit-approval.ts (pinned equal by edit-approval.test.ts).
+# 0.9.4 (DEV-17): each spelling is also taken with the letters that case-insensitive APFS folds to
+# ASCII written as ASCII — U+017F ſ as s, U+212A Kelvin sign as k, U+00DF ß and U+1E9E ẞ as ss
+# (x.tſ, Main.<Kelvin>t and b.cß reach x.ts, Main.kt and b.css there). The bytes are replaced
+# literally and the comparison folds ASCII only, so the result does not depend on the locale.
 name_forms() {
-  local name="${1##*/}" cut t
+  local name="${1##*/}" cut t i n
   name="${name##*\\}"
   cut="${name%%:*}"
   FORMS=("$name" "$cut")
   for t in "$name" "$cut"; do
     while :; do case "$t" in *.|*" ") t="${t%?}" ;; *) break ;; esac; done
+    FORMS+=("$t")
+  done
+  n=${#FORMS[@]}
+  for ((i = 0; i < n; i++)); do
+    t="${FORMS[i]}"
+    t="${t//$'\xc5\xbf'/s}"; t="${t//$'\xe2\x84\xaa'/k}"; t="${t//$'\xc3\x9f'/ss}"; t="${t//$'\xe1\xba\x9e'/ss}"
     FORMS+=("$t")
   done
 }
@@ -90,8 +100,10 @@ approval_record_name() {
   return 1
 }
 # any_form <test>: does any spelling of the file pass <test>, compared without regard to case?
+# ASCII case only (0.9.4): LC_ALL=C for the comparison, so a UTF-8 locale does not add its own
+# folding (it folded the Kelvin sign; C did not) — the spellings above carry the non-ASCII folds.
 any_form() {
-  local f rc=1
+  local f rc=1 LC_ALL=C
   shopt -s nocasematch
   for f in "${FORMS[@]}"; do "$1" "$f" && { rc=0; break; }; done
   shopt -u nocasematch

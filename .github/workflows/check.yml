@@ -8,6 +8,8 @@
 # and macOS runners. Nothing is built, published or deployed, and no secret is used.
 # 0.9.3: the full suite runs on Linux (a case-sensitive filesystem) and on macOS (APFS,
 # case-insensitive by default), so the hooks' filesystem-identity checks run on both kinds.
+# 0.9.4: every job checks out the full history (fetch-depth: 0) and confirms the 0.9.2 and 0.9.3
+# release commits are present, so the negative controls that run those released hooks execute.
 name: Check
 
 on:
@@ -43,6 +45,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # 0.9.4 (DEV-18): the full history, so the negative controls that run a released hook
+          # (read from the 0.9.2 and 0.9.3 release commits) execute; in CI a missing one fails.
+          fetch-depth: 0
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ matrix.node }}
@@ -54,6 +59,8 @@ jobs:
           jq --version
           bash --version | head -1
           uname -sr
+      - name: Release baselines in the history
+        run: git cat-file -e "7a49433f345ef92bd19c1ad6bc435c10777091f8^{commit}" && git cat-file -e "83e37f278a3675cc5c0368c0271d99f51235fc48^{commit}" && echo "0.9.2 and 0.9.3 release commits present"
       - name: Strict check suite
         run: node --no-warnings scripts/check.ts --strict
 
@@ -83,6 +90,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # 0.9.4 (DEV-18): the full history, so the negative controls that run a released hook
+          # (read from the 0.9.2 and 0.9.3 release commits) execute; in CI a missing one fails.
+          fetch-depth: 0
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ matrix.node }}
@@ -95,6 +105,8 @@ jobs:
           jq --version
           bash --version | head -1
           uname -s
+      - name: Release baselines in the history
+        run: git cat-file -e "7a49433f345ef92bd19c1ad6bc435c10777091f8^{commit}" && git cat-file -e "83e37f278a3675cc5c0368c0271d99f51235fc48^{commit}" && echo "0.9.2 and 0.9.3 release commits present"
       # 0.9.2: the suite's own output — every INFO evidence line (CR counts, the 0.9.1
       # negative control on Windows paths, each guard's decision) in the job log, since
       # check.ts prints only a suite's FAIL lines. The strict step below decides the job.
