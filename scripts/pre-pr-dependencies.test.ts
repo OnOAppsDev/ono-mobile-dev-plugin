@@ -96,6 +96,11 @@ try {
     // the bound — whether the launcher hangs (and is killed) or exits on its own. Node's spawnSync
     // closes its pipes when the timeout fires; these pin that on every runner. The grandchild is
     // short-lived and exits by itself — the probe never kills anything but the candidate.
+    // When the launcher exits on its own, the outcome depends on the platform (PR #70 Windows CI):
+    // on Linux and macOS spawnSync waits for the pipes to close, so the bound fires (timeout); on
+    // Windows it returns when the launcher exits, with the launcher's own output. Either is correct
+    // ONLY within the bound, and `available` ONLY for a launcher that exited 0 with a valid supported
+    // version — never after a timeout, a failed exit or invalid version output (PY-10c/d/e).
     const grandchild = `require("child_process").spawn(process.execPath, ["-e", "setTimeout(()=>{}, 3000)"], { stdio: ["ignore", "inherit", "inherit"] })`;
     const hangsWithChild = fake(`${grandchild.replace("require(\"child_process\")", "(await import('child_process'))")}; setTimeout(() => {}, 60000);`);
     let t1 = Date.now();
@@ -106,7 +111,20 @@ try {
     t1 = Date.now();
     const ec = probe([exitsWithChild], 500);
     const ecMs = Date.now() - t1;
-    check("PY-10c a launcher that exits while its child holds the pipes is bounded too — reported as timeout, never as available", ec.status === "timeout" && ecMs < 2000, `${ec.status} in ${ecMs} ms`);
+    const ecTimedOut = ec.status === "timeout" && ec.attempts[0]?.result === "timeout" && ec.interpreter === null;
+    const ecCompleted = ec.status === "available" && ec.attempts[0]?.result === "ok" && ec.interpreter?.version === "3.12.4";
+    check("PY-10c a launcher that exits 0 with a valid version while its child holds the pipes is bounded — a timeout, or available from its own completed run", ecMs < 2000 && (ecTimedOut || ecCompleted), `${ec.status} in ${ecMs} ms: ${JSON.stringify(ec.attempts)}`);
+    info(`PY-10c outcome on ${process.platform}: ${ec.status} in ${ecMs} ms`);
+    const failsWithChild = fake(`${grandchild.replace("require(\"child_process\")", "(await import('child_process'))")}.unref(); process.stdout.write("Python 3.12.4\\n"); process.exit(1);`);
+    t1 = Date.now();
+    const fc = probe([failsWithChild], 500);
+    const fcMs = Date.now() - t1;
+    check("PY-10d a launcher that exits non-zero while its child holds the pipes is bounded, and never available", fcMs < 2000 && fc.status !== "available" && fc.interpreter === null && ["timeout", "failed"].includes(fc.attempts[0]?.result), `${fc.status} in ${fcMs} ms: ${JSON.stringify(fc.attempts)}`);
+    const badWithChild = fake(`${grandchild.replace("require(\"child_process\")", "(await import('child_process'))")}.unref(); process.stdout.write("Python 3.x\\n"); process.exit(0);`);
+    t1 = Date.now();
+    const bc = probe([badWithChild], 500);
+    const bcMs = Date.now() - t1;
+    check("PY-10e a launcher that prints an invalid version while its child holds the pipes is bounded, and never available", bcMs < 2000 && bc.status !== "available" && bc.interpreter === null && ["timeout", "malformed-version"].includes(bc.attempts[0]?.result), `${bc.status} in ${bcMs} ms: ${JSON.stringify(bc.attempts)}`);
     const fb = probe([{ command: "ono-no-such-python-dev24", args: [] }, says("Python 3.6.9\n"), PY312]);
     check("PY-11 a failed candidate does not stop discovery: a later valid one is found", fb.status === "available" && fb.attempts.length === 3 && fb.interpreter?.version === "3.12.4", JSON.stringify(fb.attempts.map((a) => a.result)));
     const multi = probe([says("Python 3.11.9\n"), PY312]);

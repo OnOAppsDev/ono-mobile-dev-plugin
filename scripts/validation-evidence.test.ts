@@ -17,8 +17,8 @@
 
 import { spawnSync, execFileSync } from "child_process";
 import { createHash } from "crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "fs";
-import { join, dirname } from "path";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "fs";
+import { join, dirname, relative } from "path";
 import { featureRepo, put, git, tmpRoot, FEATURE as F, CODE2, TEST1, TEST_CMD, type FeatureRepo } from "./feature-fixture.ts";
 import { readTaskState, resumeTask, stateFilePath, writeCheckpoint, writeTaskState } from "./task-state.ts";
 import { evidenceCredit, inspectEvidence, summaryProblem, SUMMARY_MAX } from "./validation-evidence.ts";
@@ -188,10 +188,13 @@ process.stdout.write(JSON.stringify(w));`;
     const outsideFile = join(TMP, "secret.log");
     const fiOut = inspectEvidence(r.root, "build/lint.log", process.platform, { resolvePhysical: () => outsideFile });
     check("FI-1 a path that resolves outside the repository after the walk (a link inserted in between) is refused (EVIDENCE_OUTSIDE_REPOSITORY)", !fiOut.ok && fiOut.problem === "EVIDENCE_OUTSIDE_REPOSITORY", JSON.stringify(fiOut));
-    const fiElse = inspectEvidence(r.root, "build/lint.log", process.platform, { resolvePhysical: () => join(r.root, "src/app.ts") });
+    // The stand-in resolver answers as the real one does: physical paths, under the root's physical
+    // spelling (on Windows the long name — the fixture's temporary root may be an 8.3 short name).
+    const physicalRoot = realpathSync.native(r.root);
+    const fiElse = inspectEvidence(r.root, "build/lint.log", process.platform, { resolvePhysical: () => join(physicalRoot, "src/app.ts") });
     check("FI-2 a path that resolves to a different file inside the repository after the walk is refused (EVIDENCE_LINKED)", !fiElse.ok && fiElse.problem === "EVIDENCE_LINKED", JSON.stringify(fiElse));
-    const fiCase = inspectEvidence(r.root, "build/lint.log", process.platform, { resolvePhysical: (a) => a });
-    check("FI-3 the identity resolution is accepted (the seam alone changes nothing)", fiCase.ok === true);
+    const fiCase = inspectEvidence(r.root, "build/lint.log", process.platform, { resolvePhysical: (a) => join(physicalRoot, relative(realpathSync(r.root), a)) });
+    check("FI-3 the identity resolution (the root re-spelled physically, nothing else) is accepted — the seam alone changes nothing", fiCase.ok === true);
 
     // Windows-only string forms, judged as Windows would (platform injected).
     for (const [id, v] of [["CR-16a", "build/lint.log:hidden"], ["CR-16b", "build/NUL"], ["CR-16c", "build/com1.log"], ["CR-16d", "build/lint.log."], ["CR-16e", "build/lint.log "]]) {

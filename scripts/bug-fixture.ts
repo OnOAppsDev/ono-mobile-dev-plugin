@@ -9,7 +9,8 @@
  * approved once, as before.
  */
 
-import { readFileSync, writeFileSync } from "fs";
+import { readFileSync, realpathSync, statSync, writeFileSync } from "fs";
+import { spawnSync } from "child_process";
 import { approvalFingerprint, approveWorkPackage, rewriteFrontmatterValues, verifyApproval } from "./work-approval.ts";
 import { validateBugWorkPlan } from "./bug-work-plan.ts";
 
@@ -53,4 +54,40 @@ export function approveThroughHistory(path: string, by = "dana"): Record<string,
     carried = { status: "approved", approved_by: by, approved_fingerprint: v.recorded.approved_fingerprint, approved_cycle: String(v.recorded.approved_cycle) };
   }
   return { ok: true, status: "approved", approval_fingerprint: approvalFingerprint(readFileSync(path)) };
+}
+
+/**
+ * 0.9.5 (PR #70 Windows CI): genuine other spellings of an existing directory — never invented
+ * ones. On Windows: its long name and its 8.3 short name (from cmd's %~s, which exists only where
+ * the volume keeps short names). On a case-insensitive volume (macOS, Windows): the same path with
+ * one letter of its last component in the other case. Each is kept only if it names the very same
+ * directory (device and inode), so a test that uses one exercises a real alias of the platform.
+ */
+export function aliasesOf(dir: string): Array<{ kind: string; path: string }> {
+  const id = (p: string): string | null => {
+    try {
+      const st = statSync(p, { bigint: true });
+      return st.isDirectory() && st.ino !== 0n ? `${st.dev}:${st.ino}` : null;
+    } catch {
+      return null;
+    }
+  };
+  const want = id(dir);
+  if (want === null) return [];
+  const found: Array<{ kind: string; path: string }> = [];
+  const add = (kind: string, p: string) => {
+    if (p && p !== dir && !found.some((f) => f.path === p) && id(p) === want) found.push({ kind, path: p });
+  };
+  if (process.platform === "win32") {
+    const long = realpathSync.native(dir);
+    add("Windows long name", long);
+    const r = spawnSync(process.env.ComSpec ?? "cmd.exe", ["/d", "/c", `for %A in ("${long}") do @echo %~sA`], { encoding: "utf-8", windowsVerbatimArguments: true, windowsHide: true });
+    add("Windows 8.3 short name", (r.stdout ?? "").trim());
+  }
+  const m = /[A-Za-z](?=[^\\/]*$)/.exec(dir);
+  if (m) {
+    const c = m[0];
+    add("letter case", dir.slice(0, m.index) + (c === c.toUpperCase() ? c.toLowerCase() : c.toUpperCase()) + dir.slice(m.index + 1));
+  }
+  return found;
 }

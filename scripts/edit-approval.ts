@@ -214,6 +214,15 @@ const currentBranch = (root: string) => {
   return b === null || b === "" || b === "HEAD" ? null : b;
 };
 
+/** A directory's identity (device and inode), or null when it has none to compare — never a guess. */
+function dirIdentity(p: string): string | null {
+  try {
+    const st = statSync(p, { bigint: true });
+    return st.isDirectory() && st.ino !== 0n ? `${st.dev}:${st.ino}` : null;
+  } catch {
+    return null;
+  }
+}
 /** A file as a path relative to `root`, resolving symlinks of whatever part of it exists; null when it is outside. */
 function relativeTo(root: string, file: string): string | null {
   let existing = file;
@@ -224,10 +233,26 @@ function relativeTo(root: string, file: string): string | null {
     tail.unshift(basename(existing));
     existing = up;
   }
-  const real = join(realpathSync(existing), ...tail);
-  const rel = relative(root, real);
-  if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) return null;
-  return rel.split(sep).join("/");
+  const realExisting = realpathSync(existing);
+  const real = join(realExisting, ...tail);
+  const inside = (base: string): string | null => {
+    const rel = relative(base, real);
+    return rel === "" || rel.startsWith("..") || isAbsolute(rel) ? null : rel.split(sep).join("/");
+  };
+  const direct = inside(root);
+  if (direct !== null) return direct;
+  // 0.9.5 (Windows CI): one directory can be spelled two ways — a Windows 8.3 short name
+  // (C:\Users\RUNNER~1) against git's long name, or another letter case on a case-insensitive
+  // volume — and realpathSync keeps the spelling it was given. Only the root's own spelling is
+  // reconciled: the resolved file (every link already followed) must have an ancestor that IS the
+  // root directory (same device and inode). Below that ancestor the path is used as written, so no
+  // file's name is re-spelled into scope, and a file outside the root still has no such ancestor.
+  const id = dirIdentity(root);
+  if (id === null) return null;
+  for (let a = realExisting; ; a = dirname(a)) {
+    if (dirIdentity(a) === id) return inside(a);
+    if (dirname(a) === a) return null;
+  }
 }
 
 /**

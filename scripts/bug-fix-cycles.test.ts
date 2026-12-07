@@ -451,7 +451,7 @@ try {
       "scripts/qa-release-gate.ts": "038fe8499864128dfe59c5cd931121c69df04689bd51d8b299499674ba9ae727",
     };
     for (const [f, h] of Object.entries(PINNED)) check(`49 ${f} is unchanged`, sha(withoutPreflight(readFileSync(join(REPO_ROOT, f)))) === h);
-    check("49 a feature id is never a bug, and feature task ids are unchanged", parseBreakdown("| T3 | a | android | x | T1, C2-T1 | S | y |\n")["T3"].dependsOn.join() === "T1,C2-T1" && stateFilePath("/r", "checkout").endsWith("docs/tasks/checkout-task-state.json"));
+    check("49 a feature id is never a bug, and feature task ids are unchanged", parseBreakdown("| T3 | a | android | x | T1, C2-T1 | S | y |\n")["T3"].dependsOn.join() === "T1,C2-T1" && stateFilePath("/r", "checkout").endsWith(join("docs", "tasks", "checkout-task-state.json")));
     const cmd = read("commands/analyze-bug.md");
     check("the command appends cycles only from a verified reopen", cmd.includes('scripts/analyze-bug.ts" append-cycle') && ["BUG_CYCLE_NEW", "BUG_REOPEN_UNVERIFIED", "BUG_REOPEN_UNMATCHED", "BUG_CYCLE_HANDED_OFF"].every((o) => cmd.includes(`\`${o}\``)) && /verified reopen/i.test(cmd));
     check("the command never rewrites history", /never (edit|rewrite)s? an earlier cycle/i.test(cmd));

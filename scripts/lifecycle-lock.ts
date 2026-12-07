@@ -85,7 +85,10 @@ export const foldKey = (k: string) => k.replace(/[A-Z]/g, (c) => c.toLowerCase()
 export function lockDir(root: string): string | null {
   try {
     const out = execFileSync("git", ["-C", root, "rev-parse", "--git-common-dir"], { stdio: ["ignore", "pipe", "ignore"] }).toString().trim();
-    return out ? join(isAbsolute(out) ? out : resolve(root, out), "ono-locks") : null;
+    // 0.9.5 (Windows CI): the physical path, so every worktree and every spelling of the same
+    // repository (a Windows 8.3 short name, say) names one lock directory. A path that cannot be
+    // resolved fails closed below, as an unestablished git directory does.
+    return out ? join(realpathSync.native(isAbsolute(out) ? out : resolve(root, out)), "ono-locks") : null;
   } catch {
     return null;
   }

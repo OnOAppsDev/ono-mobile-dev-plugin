@@ -18,7 +18,7 @@ import { execFileSync, spawnSync } from "child_process";
 import { createHash } from "crypto";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
-import { dirname, join } from "path";
+import { delimiter, dirname, join } from "path";
 import * as EA from "./edit-approval.ts";
 import { approveThroughHistory } from "./bug-fixture.ts";
 import { writeTaskState } from "./task-state.ts";
@@ -99,7 +99,7 @@ function reseal(r: Repo, mutate: (rec: any) => void): void {
   writeFileSync(recPath(r), JSON.stringify(j, null, 2) + "\n");
 }
 function hook(r: Repo, rel: string) {
-  const p = spawnSync("bash", [HOOK], { input: JSON.stringify({ tool_name: "Edit", tool_input: { file_path: join(r.root, rel), old_string: "a", new_string: "b" }, cwd: r.root }), encoding: "utf-8", env: { ...process.env, PATH: `${dirname(process.execPath)}:${process.env.PATH ?? ""}`, CLAUDE_PLUGIN_ROOT: REPO_ROOT } });
+  const p = spawnSync("bash", [HOOK.replace(/\\/g, "/")], { input: JSON.stringify({ tool_name: "Edit", tool_input: { file_path: join(r.root, rel), old_string: "a", new_string: "b" }, cwd: r.root }), encoding: "utf-8", env: { ...process.env, PATH: `${dirname(process.execPath)}${delimiter}${process.env.PATH ?? ""}`, CLAUDE_PLUGIN_ROOT: REPO_ROOT } });
   let j: any = null;
   try {
     j = p.stdout.trim() ? JSON.parse(p.stdout) : null;

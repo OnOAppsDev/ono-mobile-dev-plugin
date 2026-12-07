@@ -15,8 +15,10 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpath
 import { createHash } from "crypto";
 import { hostname, tmpdir } from "os";
 import { join, dirname } from "path";
+import { pathToFileURL } from "url";
 import { acquire, release, lockDir, lockPath, lockStatus, recoverLock, withBugLocks, readOwner, pidAlive, pidNamespace, foldKey, LOCK_SCHEMA } from "./lifecycle-lock.ts";
 import { writeAtomic, tempName, writeOnce } from "./atomic-file.ts";
+import { aliasesOf } from "./bug-fixture.ts";
 
 const HERE = import.meta.dirname ?? __dirname;
 const REPO_ROOT = dirname(HERE);
@@ -43,13 +45,20 @@ function repo(): string {
   git(root, "commit", "-qm", "a");
   return root;
 }
+// 0.9.5 (Windows CI): import() takes a URL. A bare Windows path ("D:/a/…") is read as a URL with the
+// scheme "d:" and refused, so the child processes name the module by its file: URL on every platform.
+const MODULE_URL = pathToFileURL(join(HERE, "lifecycle-lock.ts")).href;
 /** A child process that takes bug:<key>'s lock and holds it until killed. */
 function holder(root: string, key: string): Promise<{ pid: number; kill: () => Promise<void> }> {
-  const code = `import("${join(HERE, "lifecycle-lock.ts").replace(/\\/g, "/")}").then((m) => { const h = m.acquire(${JSON.stringify(root)}, "bug", ${JSON.stringify(key)}, "test holder"); process.stdout.write(("token" in h) ? "held\\n" : "busy\\n"); setInterval(() => {}, 1000); });`;
-  const c = spawn(process.execPath, ["--no-warnings", "--input-type=module", "-e", code], { stdio: ["ignore", "pipe", "ignore"] });
-  return new Promise((res) => {
+  const code = `import(${JSON.stringify(MODULE_URL)}).then((m) => { const h = m.acquire(${JSON.stringify(root)}, "bug", ${JSON.stringify(key)}, "test holder"); process.stdout.write(("token" in h) ? "held\\n" : "busy\\n"); setInterval(() => {}, 1000); });`;
+  const c = spawn(process.execPath, ["--no-warnings", "--input-type=module", "-e", code], { stdio: ["ignore", "pipe", "pipe"] });
+  let err = "";
+  c.stderr.on("data", (d) => (err += d));
+  return new Promise((res, rej) => {
     // kill() resolves once the child has exited and been reaped (a zombie still "exists").
     c.stdout.once("data", () => res({ pid: c.pid as number, kill: () => new Promise<void>((done) => { c.once("exit", () => done()); c.kill("SIGKILL"); }) }));
+    // A holder that exits before reporting never stands in for a held lock: the suite fails with its error.
+    c.once("exit", (code) => rej(new Error(`lock holder exited (${code}) before taking the lock: ${err.slice(0, 600)}`)));
   });
 }
 const waitGone = (pid: number) => {
@@ -61,7 +70,7 @@ try {
   {
     const root = repo();
     const dir = lockDir(root) as string;
-    check("1 the lock directory is inside the git common directory — never the working tree", dir.endsWith("ono-locks") && realpathSync(dirname(dir)) === realpathSync(join(root, ".git")), dir);
+    check("1 the lock directory is inside the git common directory — never the working tree", dir.endsWith("ono-locks") && realpathSync.native(dirname(dir)) === realpathSync.native(join(root, ".git")), dir);
     const h = acquire(root, "bug", "BUG-1", "test");
     check("2 a lock is acquired with its owner record in one step", "token" in h && readOwner(readFileSync((h as any).path))?.token === (h as any).token && readOwner(readFileSync((h as any).path))?.pid === process.pid);
     check("3 git status never shows the lock (no repository artifact)", git(root, "status", "--porcelain") === "");
@@ -104,6 +113,22 @@ try {
     release(h as any);
   }
 
+  /* ── 0.9.5 (PR #70 Windows CI): another spelling of the same repository shares its lock ── */
+  {
+    const root = repo();
+    const other = repo();
+    const aliases = aliasesOf(root);
+    console.log(`INFO  alias: ${aliases.length ? aliases.map((a) => `${a.kind} ${a.path}`).join(" · ") : `none on this platform/volume (${process.platform}) — the alias cases below did not run`}`);
+    if (process.platform === "win32") check("10a on Windows a genuine alias of the repository exists (its long name or 8.3 short name)", aliases.some((a) => a.kind.startsWith("Windows")), JSON.stringify(aliases));
+    for (const { kind, path: alias } of aliases) {
+      check(`10b (${kind}) the alias resolves the same lock directory`, lockDir(alias) === lockDir(root), `${lockDir(alias)} vs ${lockDir(root)}`);
+      const h = acquire(root, "bug", "BUG-1", "root");
+      check(`10c (${kind}) a lock taken through one spelling blocks the same bug through the other`, "token" in h && (acquire(alias, "bug", "BUG-1", "alias", 100) as any).outcome === "LOCK_BUSY");
+      release(h as any);
+    }
+    check("10d a different repository never shares the lock directory", lockDir(other) !== null && lockDir(other) !== lockDir(root));
+  }
+
   /* ── multi-lock ordering, no deadlock ── */
   {
     const root = repo();
@@ -116,10 +141,29 @@ try {
     check("14 when one lock is busy, the ones already taken are released (nothing half-held)", failed.outcome === "LOCK_BUSY" && !existsSync(lockPath(lockDir(root) as string, "bug", "a") as string));
     release(h as any);
     // Two processes taking [x,y] and [y,x] repeatedly never deadlock.
-    const script = (keys: string[]) => `import("${join(HERE, "lifecycle-lock.ts").replace(/\\/g, "/")}").then((m) => { let ok = 0, busy = 0; for (let i = 0; i < 15; i++) { const r = m.withBugLocks(${JSON.stringify(root)}, ${JSON.stringify(keys)}, "x", () => { const t = Date.now() + 5; while (Date.now() < t); return 1; }); if (r === 1) ok++; else busy++; } process.stdout.write(JSON.stringify({ ok, busy })); });`;
-    const run = (keys: string[]) => new Promise<any>((res) => { const c = spawn(process.execPath, ["--no-warnings", "--input-type=module", "-e", script(keys)], { stdio: ["ignore", "pipe", "ignore"] }); let o = ""; c.stdout.on("data", (d) => (o += d)); c.on("close", () => res(JSON.parse(o || "{}"))); });
+    const script = (keys: string[]) => `import(${JSON.stringify(MODULE_URL)}).then((m) => { let ok = 0, busy = 0; for (let i = 0; i < 15; i++) { const r = m.withBugLocks(${JSON.stringify(root)}, ${JSON.stringify(keys)}, "x", () => { const t = Date.now() + 5; while (Date.now() < t); return 1; }); if (r === 1) ok++; else busy++; } process.stdout.write(JSON.stringify({ ok, busy })); });`;
+    // A child that prints nothing, or no JSON, is a failed child — never evidence; its exit status and
+    // error output are kept for the failure message.
+    const run = (keys: string[]) => new Promise<any>((res) => {
+      const c = spawn(process.execPath, ["--no-warnings", "--input-type=module", "-e", script(keys)], { stdio: ["ignore", "pipe", "pipe"] });
+      let o = "", e = "";
+      c.stdout.on("data", (d) => (o += d));
+      c.stderr.on("data", (d) => (e += d));
+      c.on("close", (code) => {
+        try {
+          res(JSON.parse(o));
+        } catch {
+          res({ child_failed: true, code, stdout: o.slice(0, 300), stderr: e.slice(0, 600) });
+        }
+      });
+    });
     const [a, b] = await Promise.all([run(["x", "y"]), run(["y", "x"])]);
     check("15 opposite orders from two processes never deadlock — every attempt completes", a.ok === 15 && b.ok === 15, JSON.stringify([a, b]));
+    if (process.platform === "win32") {
+      // Evidence for the 0.9.5 correction: the bare drive-letter form this test used before is refused.
+      const bare = spawnSync(process.execPath, ["--no-warnings", "--input-type=module", "-e", `import(${JSON.stringify(join(HERE, "lifecycle-lock.ts").replace(/\\/g, "/"))}).then(() => console.log("imported"), (e) => console.log(e.code ?? e.message))`], { encoding: "utf-8" });
+      console.log(`INFO  15 a bare Windows path given to import(): ${bare.stdout.trim() || bare.stderr.trim().split("\n")[0]}`);
+    }
   }
 
   /* ── recovery is explicit and conservative ── */
