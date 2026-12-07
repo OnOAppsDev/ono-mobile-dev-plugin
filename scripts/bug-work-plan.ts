@@ -25,7 +25,7 @@
 
 import { readFileSync, existsSync, realpathSync } from "fs";
 import { CURRENT_SCHEMA_VERSION, fingerprintBody, readFrontmatter, splitDocument } from "./migrate-planning-doc.ts";
-import { sectionFingerprints, slugify } from "./task-resume.ts";
+import { filesFromCell, sectionFingerprints, slugify } from "./task-resume.ts";
 import { fingerprintRow } from "./task-state.ts";
 import { DEV_ORIGINS, isSafeKey } from "./bug-intake.ts";
 import { writeStdout } from "./write-output.ts";
@@ -114,6 +114,20 @@ export const CYCLE_LABELS = [
   "Verification delta",
 ] as const;
 
+/**
+ * 0.9.5 (DEV-21): a fix cycle a developer opened — a material replan after implementation began,
+ * before any hand-off to QA — rather than QA's verified reopen. It carries every cycle label, the
+ * five QA labels with fixed developer values, plus who decided the replan. The fixed
+ * `Failed build` value never equals a build id, so QA reopen matching never mistakes it for a
+ * cycle that answers a failed build.
+ */
+export const DEVELOPER_FAILED_BUILD = "none — developer replan (not handed to QA)";
+export const DEVELOPER_CYCLE_LABEL = "Replan decided by";
+/** Optional on a cycle: the disclosed approved-history limitation (bug-transition.ts accept-unverified-history). */
+export const HISTORY_INTEGRITY_LABEL = "History integrity";
+/** Optional, repeatable: work explicitly incorporated from a closed bug (bug-transition.ts transfer). */
+const INCORPORATED = /^\s*(?:[-*]\s+)?\*\*Incorporated from (bug:[A-Za-z0-9][A-Za-z0-9._-]{0,63}):\*\*(.*)$/gm;
+
 const QA_ORIGINS = ["qa-execution", "qa-standalone"];
 const ORIGINS = [...QA_ORIGINS, ...DEV_ORIGINS];
 const PLATFORMS = ["react-native", "react", "ios", "android"];
@@ -123,6 +137,38 @@ const SHA256 = /^sha256:[0-9a-f]{64}$/;
 const POSITIVE = /^[1-9][0-9]*$/;
 
 /** Where a bug's plan lives in the target repository; null for a key that is not safe as a path. */
+/**
+ * 0.9.5 (DEV-26). A labelled item with everything nested under it: the text after `**Label:**`
+ * plus every following line indented deeper than the label's own line (nested bullets, wrapped
+ * text), up to the next line at the label's level or shallower. Nested lines keep their indentation
+ * relative to the label, so a list stays a list. null when the label is absent.
+ */
+export const labelledBlock = (text: string, label: string): string | null => {
+  const esc = label.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
+  const lines = text.split(/\r?\n/);
+  const head = new RegExp(`^(\\s*)(?:[-*]\\s+)?\\*\\*${esc}:\\*\\*(.*)$`);
+  const at = lines.findIndex((l) => head.test(l));
+  if (at < 0) return null;
+  const m = head.exec(lines[at]) as RegExpExecArray;
+  const base = m[1].replace(/\t/g, "    ").length;
+  const out = [m[2].trim()];
+  const nested: string[] = [];
+  for (let k = at + 1; k < lines.length; k++) {
+    const l = lines[k].replace(/\t/g, "    ");
+    if (l.trim() === "") {
+      nested.push("");
+      continue;
+    }
+    const ind = l.length - l.trimStart().length;
+    if (ind <= base) break;
+    nested.push(l);
+  }
+  while (nested.length && nested[nested.length - 1] === "") nested.pop();
+  const cut = Math.min(...nested.filter((l) => l !== "").map((l) => l.length - l.trimStart().length));
+  for (const l of nested) out.push(l === "" ? "" : l.slice(Number.isFinite(cut) ? cut : 0).trimEnd());
+  return out.join("\n").trim();
+};
+
 export function bugWorkPlanPath(bugKey: string): string | null {
   return isSafeKey(bugKey) ? `docs/bugs/${bugKey}/bug-work-plan.md` : null;
 }
@@ -133,6 +179,17 @@ export interface PlanTask {
   fingerprint: string;
   depends_on: string[];
   platform: string;
+  /** The row's `files touched`, as written (0.9.5, for transfer coverage). */
+  files: string[];
+}
+
+/** Work a cycle explicitly incorporates from a closed bug (0.9.5, DEV-22 transfer coverage). */
+export interface Incorporation {
+  cycle: number;
+  source: string;
+  behaviour: string;
+  files: string[];
+  tasks: string[];
 }
 
 export interface PlanCycle {
@@ -150,6 +207,10 @@ export interface PlanCycle {
   changed_affected_files: string;
   verification_delta: string;
   tasks: PlanTask[];
+  /** `qa` — QA's verified reopen; `developer` — a developer replan (0.9.5). */
+  kind: "qa" | "developer";
+  replan_decided_by: string | null;
+  history_integrity: string | null;
 }
 
 type Problem = { code: string; message: string };
@@ -230,7 +291,7 @@ function taskTable(lines: string[], cycle: number, where: string, platform: stri
     const [id, , rowPlatform, , deps] = c;
     if (!idRule.test(id)) problems.push({ code: "TASK_ID", message: `${where}: task id "${id}" is not ${cycle === 1 ? "T<n>" : `C${cycle}-T<n>`}` });
     if (platform !== null && rowPlatform !== platform) problems.push({ code: "TASK_PLATFORM", message: `${where}: task ${id} carries platform "${rowPlatform}", not the plan's "${platform}"` });
-    tasks.push({ id, cycle, fingerprint: fingerprintRow(lines[i]), depends_on: dependsOn(deps), platform: rowPlatform });
+    tasks.push({ id, cycle, fingerprint: fingerprintRow(lines[i]), depends_on: dependsOn(deps), platform: rowPlatform, files: filesFromCell(c[3]).map((f) => f.replace(/^\.\//, "")) });
   }
   if (tasks.length === 0) problems.push({ code: "TASK_TABLE", message: `${where}'s task table has no rows` });
   return tasks;
@@ -353,6 +414,15 @@ export function validateBugWorkPlan(buf: Buffer): Record<string, any> {
       for (const p of problems.slice(before)) p.code = "CYCLE_LABEL";
       const cycleTasks = taskTable(text, n, where, platform, problems);
       tasks.push(...cycleTasks);
+      const joined = text.join("\n");
+      const decidedBy = labelled(joined, DEVELOPER_CYCLE_LABEL);
+      const developerBuild = (got["Failed build"] ?? "").replace(/`/g, "") === DEVELOPER_FAILED_BUILD;
+      if (decidedBy !== null && (decidedBy === "" || !developerBuild)) {
+        problems.push({ code: "CYCLE_LABEL", message: `${where}: a developer cycle states "**${DEVELOPER_CYCLE_LABEL}:**" with content and "**Failed build:** ${DEVELOPER_FAILED_BUILD}"` });
+      }
+      if (decidedBy === null && developerBuild) {
+        problems.push({ code: "CYCLE_LABEL", message: `${where}: "${DEVELOPER_FAILED_BUILD}" is a developer cycle's value — it needs "**${DEVELOPER_CYCLE_LABEL}:**"` });
+      }
       cycles.push({
         cycle: n,
         anchor: slugify(h.text),
@@ -368,6 +438,9 @@ export function validateBugWorkPlan(buf: Buffer): Record<string, any> {
         changed_affected_files: got["Changed affected files / areas"] ?? "",
         verification_delta: got["Verification delta"] ?? "",
         tasks: cycleTasks,
+        kind: decidedBy !== null ? "developer" : "qa",
+        replan_decided_by: decidedBy,
+        history_integrity: labelled(joined, HISTORY_INTEGRITY_LABEL),
       });
     });
   }
@@ -387,6 +460,38 @@ export function validateBugWorkPlan(buf: Buffer): Record<string, any> {
       const c = ids.get(d);
       if (c === undefined || c > t.cycle) problems.push({ code: "TASK_DEPENDENCY", message: `task ${t.id} depends on ${d}, which is not a task of this or an earlier cycle` });
     }
+  }
+
+  /* work incorporated from a closed bug: cycle 1 states it in Fix Design, cycle n in its block */
+  const incorporations: Incorporation[] = [];
+  const scan = (text: string, cycle: number) => {
+    for (const m of text.matchAll(INCORPORATED)) {
+      const rest = m[2].trim();
+      const parts = rest.split(/\s+—\s+/);
+      const behaviour = parts[0] ?? "";
+      const files = filesFromCell(/^files:\s*(.*)$/i.exec(parts.find((x) => /^files:/i.test(x)) ?? "")?.[1]).map((f) => f.replace(/^\.\//, ""));
+      const tids = (/^tasks:\s*(.*)$/i.exec(parts.find((x) => /^tasks:/i.test(x)) ?? "")?.[1] ?? "").split(/[,\s]+/).map((x) => x.replace(/`/g, "").trim()).filter(Boolean);
+      const where = cycle === 1 ? "Fix Design" : `Cycle ${cycle}`;
+      if (behaviour === "" || files.length === 0 || tids.length === 0) {
+        problems.push({ code: "INCORPORATION_INVALID", message: `${where}: "**Incorporated from ${m[1]}:**" states the behaviour, then "— files: …", then "— tasks: …"` });
+        continue;
+      }
+      for (const t of tids) {
+        const task = tasks.find((x) => x.id === t);
+        if (!task || task.cycle !== cycle) problems.push({ code: "INCORPORATION_INVALID", message: `${where}: incorporated work names ${t}, which is not a task of this cycle` });
+        else for (const f of files) if (!task.files.includes(f)) problems.push({ code: "INCORPORATION_INVALID", message: `${where}: ${t} does not list ${f} in its files touched` });
+      }
+      incorporations.push({ cycle, source: m[1], behaviour, files, tasks: tids });
+    }
+  };
+  scan(sectionLines("Fix Design").join("\n"), 1);
+  if (fc) {
+    const end = heads.find((x) => x.line > fc.line && x.level <= 2)?.line ?? lines.length;
+    const subs = heads.filter((h) => h.line > fc.line && h.line < end && h.level === 3);
+    subs.forEach((h, i) => {
+      const m = /^Cycle ([1-9][0-9]*)$/.exec(h.text);
+      if (m) scan(lines.slice(h.line + 1, subs[i + 1]?.line ?? end).join("\n"), Number(m[1]));
+    });
   }
 
   return {
@@ -417,6 +522,7 @@ export function validateBugWorkPlan(buf: Buffer): Record<string, any> {
     sections: h2.map((h) => ({ heading: h.text, anchor: slugify(h.text) })),
     tasks,
     cycles,
+    incorporations,
     body_fingerprint: fingerprintBody(buf),
     section_fingerprints: sectionFingerprints(body),
   };

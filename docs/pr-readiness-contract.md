@@ -10,8 +10,10 @@ The one read-only question another plugin asks this plugin: **is the Ono work on
 ## Invocation
 
 ```
-node --no-warnings "<installPath>/scripts/pr-readiness.ts" check --root <repository> --contract 1 [--base <target branch>] [--work <bug:<key>|feature:<feature>>]
+node --no-warnings "<installPath>/scripts/pr-readiness.ts" check --root <repository> --contract 1 [--base <target branch>] [--work <bug:<key>|feature:<feature>>] [--boundary staged|committed]
 ```
+
+- `--boundary staged` (0.9.5) asks the **commit** question instead: may the index be committed? It classifies closed bugs' remaining changes in the index (`docs/bug-work-plan-contract.md` § *Closed work at the commit and pull-request boundaries*) and returns `boundary: "staged"`, `ready_for_commit`, `closed_work`, `blockers` and `warnings` (`ready_for_pr` is always `false` in this mode). Without it (`committed`, the default) the result is the pull-request answer below, which also carries `closed_work` and the closed-work blockers.
 
 - `<installPath>` is this plugin's entry in Claude Code's `~/.claude/plugins/installed_plugins.json` (`ono-mobile-dev-plugin@<marketplace>`; `CLAUDE_CONFIG_DIR` relocates `~/.claude`).
 - `--contract` is **required**. Without it the result is `status: contract-required`; with a version this plugin does not support, `status: unsupported-contract`. Neither is ever ready.
@@ -89,7 +91,14 @@ Acceptance criteria live in the Task Breakdown (feature) and the Bug Fix Plan (b
 | `REQUIRED_DOCS_NOT_COMMITTED` | yes | a required document exists but HEAD does not carry its current content |
 | `SCOPE_NOT_REVIEWED` | yes | committed code differs from the code that was reviewed and Pre-PR'd |
 | `PLAN_NOT_APPROVED` · `FEATURE_DOCS_UNRESOLVED` | yes | a planning document is not approved, or the documents cannot be resolved |
-| `AMBIGUOUS_WORK` | yes | more than one Ono work item is on the branch — query again with `--work` |
+| `AMBIGUOUS_WORK` | yes | more than one Ono work item is on the branch — query again with `--work`. A closed bug (0.9.5) is never a candidate |
+| `CLOSED_WORK_IN_PR` | yes | a closed bug's changes remain committed that no approved work accounts for (`KNOWN_REMAINING`), or whose ownership is ambiguous (`AMBIGUOUS`, `attestable: true`) — revert, transfer or attest; nothing is reverted for you |
+| `CLOSED_WORK_STAGED` | yes (`--boundary staged`) | the same, in the index — the commit would carry them |
+| `CLOSED_WORK_OWNERSHIP_UNKNOWN` | yes | a closed bug's ownership records cannot be read, or its files cannot be inspected through git — never treated as an empty, safe claim set |
+| `CLOSED_WORK_RECORD_NOT_COMMITTED` | yes | a closed bug's lifecycle record is not committed while its plan is |
+| `BUG_DISPOSITION_INVALID` · `BUG_DISPOSITION_MISSING` | yes | a bug's lifecycle record does not verify, or it existed and is gone |
+| `CLOSED_WORK_UNCOMMITTED` | no | a closed bug's possible changes are only in the working tree — not in this commit or pull request; do not stage them unless approved work accounts for them |
+| `CLOSED_WORK_HISTORY` | no (information) | a closed bug's documents are on the branch and none of its changes remain |
 | `CONTRACT_VERSION_REQUIRED` · `CONTRACT_UNSUPPORTED` | yes | see Invocation |
 | `NO_ONO_WORK` | **no** (warning) | no Ono work tracks the branch's changes — the pull request is not blocked; new development should use the Ono workflow |
 | `REVIEWED_CODE_NOT_COMMITTED` | no | reviewed changes left out of the commit will not be in the pull request |
@@ -111,6 +120,62 @@ Acceptance criteria live in the Task Breakdown (feature) and the Bug Fix Plan (b
 | `description_markdown` | the pull request description, ready to use as the body |
 
 Rules: a repository document is linked at the commit that carries it — `https://bitbucket.org/<ws>/<repo>/src/<sha>/<path>` (GitHub: `https://github.com/<owner>/<repo>/blob/<sha>/<path>`) — only when HEAD carries exactly the working tree's content; the link resolves once the commit is pushed. Figma keeps its original URL and node id. A bare identifier (a tracker key) is shown as text; no URL is ever built from it. No local filesystem path and no Pre-PR output appear in the description. Its `### Ono references (v1)` heading is the stable anchor `/review-pr` reads back.
+
+## Pre-PR dependencies (`pre-pr.ts deps` and the gate) — 0.9.5, DEV-24
+
+The Pre-PR PDF is built by the vendored `md_to_pdf_open.py` on **Python 3.7 or later** (the
+technical minimum — it calls `subprocess.run(capture_output=…)`; install a current release, not
+3.7) printing through a **Chromium-family browser**. Both are mandatory for `/pre-pr` and for
+nothing else. One inspection, `inspectDependencies` in `scripts/pre-pr.ts`, serves both uses:
+
+- **Early, never blocking:** `node --no-warnings scripts/pre-pr.ts deps` — no work id, no
+  repository, no plan. `/analyze-bug`, `/analyze-feature` and `/implement-task` run it once per
+  invocation, right after the Node.js preflight, and continue whatever it says.
+- **Mandatory:** the `/pre-pr` gate runs the same inspection again (never a cached result) after
+  its readiness checks — a readiness stop always comes first — and stops with
+  `PRE_PR_DEPENDENCY_MISSING` (unchanged; now with `notices` and `recheck`, and `pdf_missing: true`
+  when only a lost PDF needed rebuilding).
+
+`deps` always exits 0 and prints one object with `blocking: false`:
+
+| `outcome` | Meaning |
+|---|---|
+| `PRE_PR_DEPENDENCIES_DISCOVERED` | a compatible Python answered `--version`, and a browser **file** was found. Discovery readiness only: the browser is not launched and no PDF is built |
+| `PRE_PR_DEPENDENCIES_MISSING` | at least one is not available; `notices[]` gives `{ dependency, status, found, why, fix }` per dependency |
+| `PRE_PR_DEPENDENCY_INSPECTION_FAILED` | the inspection itself failed — nothing is known; never read as discovered |
+| `USAGE` | a malformed invocation — not a dependency result |
+
+**Python** (`python.status`): `available` · `missing` · `unusable` (the Microsoft Store alias,
+identified by its own message — `store-alias` — or, on Windows, only suspected from exit 9009;
+a non-zero exit; malformed `--version` output; no execute permission) · `version-unsupported`
+(Python 2, or 3.6 and older) · `timeout` · `discovery-failed` (a start-up error that is none of
+these). Candidates, in order: `python3`, `python` (POSIX); `python`, `py -3`, `python3` (Windows).
+Each runs `<command> <prefix…> --version` directly — never through a shell, so a Bash alias does
+not count — bounded by 3 s (`PYTHON_PROBE_TIMEOUT_MS`): at most 6 s on POSIX and 9 s on Windows,
+and normally one process. The bound holds when a launcher's own child keeps the output pipes open (Node closes them when the timeout fires; `pre-pr-dependencies.test.ts` PY-10b/c pins it on every runner): such a candidate is `timeout`, never `available`, and only the candidate itself is killed — a child it started may outlive the probe and exits on its own. The first compatible candidate wins; a failed one never stops the search.
+`python.attempts[]` records each candidate's result.
+
+**The interpreter** is `{ command, args, version }` — `py -3` is `{ command: "py", args: ["-3"] }` —
+plus `command_line`, its POSIX-quoted form for the Bash tool. The gate's `python` field had been a
+bare command string before 0.9.5; it is now this object (its only reader, `/pre-pr`, was updated).
+`findPython()` keeps its old shape (a bare command or null).
+
+**Browser** (`browser.status`): `candidate-found` (with `path`, `source`: `PRE_PR_BROWSER`,
+`known-path` or `PATH`, and `launch_verified: false` always) · `missing` · `discovery-failed` (the
+script's candidate list could not be read). The list is read from `md_to_pdf_open.py` itself, so
+both look in the same places in the same order; on POSIX a PATH entry must also be executable, as
+Python's `shutil.which` requires. Known limits, unchanged by DEV-24: a per-user Chrome install
+(`%LOCALAPPDATA%`), Brave on Windows and browsers outside the script's list are not found — set
+`PRE_PR_BROWSER`; on Windows the PATH names have no `.exe`, so the Node side does not find them
+there although the script might (it can only report *missing* too often, never *found* wrongly).
+
+**The PDF commands.** `PRE_PR_READY` carries the resolved `python`; `/pre-pr` runs the PDF script
+with `python.command_line`. `PRE_PR_PDF_MISSING` is returned only when the dependencies are
+available, with `regenerate.argv` (the interpreter, its prefix, the script and its arguments,
+each one element) and `regenerate.command` (the same, quoted). `verify` — read by readiness —
+runs no probe and carries only `regenerate.script` and `script_args`.
+
+Nothing is installed, downloaded or reconfigured: no PATH, alias or system change, ever.
 
 ## Compatibility
 

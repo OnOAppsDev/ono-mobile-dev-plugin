@@ -17,11 +17,13 @@ import { tmpdir } from "os";
 import { join, dirname } from "path";
 import * as Impl from "./bug-implementation.ts";
 import { lookupQaBug, evidenceFingerprint } from "./bug-intake.ts";
-import { approveWorkPackage } from "./work-approval.ts";
+import { approveWorkPackage, approvalFingerprint } from "./work-approval.ts";
+import { approveThroughHistory } from "./bug-fixture.ts";
 import { abandonTask, fingerprintRow, parseBreakdown, readTaskState, resumeTask, stateFilePath, walkDependencies, writeCheckpoint, writeTaskState } from "./task-state.ts";
 import { currentBasis, resolveDocs, isStoreArtifact } from "./task-resume.ts";
 import { splitDocument } from "./migrate-planning-doc.ts";
 import { COMMAND_STEP } from "./node-preflight.mjs";
+import { DEPENDENCY_STEP } from "./pre-pr.ts";
 
 const HERE = import.meta.dirname ?? __dirname;
 const REPO_ROOT = dirname(HERE);
@@ -41,7 +43,8 @@ const sha = (s: string | Buffer) => createHash("sha256").update(s).digest("hex")
 // Node.js preflight: every command that runs a plugin script now opens with the one canonical
 // preflight paragraph (scripts/node-preflight.mjs COMMAND_STEP). Pins are taken without it, so they
 // still prove every other byte of the command is unchanged.
-const withoutPreflight = (b: string | Buffer) => b.toString().replace(`${COMMAND_STEP}\n\n`, "");
+// 0.9.5 (DEV-24): the Pre-PR dependency notice is a verbatim shared step like the preflight, held to its text by pre-pr.test.ts; stripped the same way, so these pins still prove nothing else moved.
+const withoutPreflight = (b: string | Buffer) => b.toString().replace(`${COMMAND_STEP}\n\n`, "").replace(`${DEPENDENCY_STEP}\n\n`, "");
 const api = Impl as any;
 const show = (r: any) => JSON.stringify([r?.outcome ?? r?.status, r?.reason ?? r?.summary, r?.route]);
 const W = "bug:BUG-43";
@@ -65,7 +68,7 @@ function repo(plan: string = PLAN, approve = true, key = "BUG-43"): { root: stri
   writeFileSync(join(root, "app/src/main/java/com/acme/checkout/CheckoutTotals.kt"), "fun total() = 0\n");
   writeFileSync(join(root, "app/src/test/java/com/acme/checkout/CheckoutTotalsTest.kt"), "// tests\n");
   writeFileSync(p, plan);
-  if (approve) approveWorkPackage(p, { by: "dana" });
+  if (approve) approveThroughHistory(p);
   git(root, "init", "-q", "-b", "fix/bug-43");
   git(root, "config", "user.email", "t@t");
   git(root, "config", "user.name", "t");
@@ -347,11 +350,14 @@ try {
       "6. Task state and dependency completeness (read the store, then decide)": "1b5557e69e6c0d15e7e7f8c98bc4df73c5ef9105a7adabe5f5b8171deb97a3e5",
       "6a. Feature-wide impact report (always printed, blocks only what it must)": "db635a018cc1252cbeda06cc0a77ddb6016401e4b5715c8f9969ea30f4eed26d",
       "7. Platform routing (read from the task row; never re-detect)": "b98a78404b69d00e1f20a05a3fcf4d953cafa723d6e8feaeef0c7c70b78eb0c1",
-      "7a. Record `in-progress` before handing off": "19a0d225de80e2ae64a8ed2107dbd9d42ae654e4ad62ec1da48467fa2fb09018",
+      // 2026-12-07, 0.9.5 DEV-23 — re-pinned on purpose: one added paragraph says a validation checkpoint's `evidence` is an existing file, never a description, with `summary` for text and the immediate retry; nothing else in §7a moved.
+      "7a. Record `in-progress` before handing off": "026286d63924b20aa00f3872fbd21b18c0a13d51bb04cd6b344c40db218322b4",
       "8. Pass explicit resolved context to the selected agent + skill": "ecdb4eddd01892576f0a9f191cf3e2845050b14f611059da23469bed1e5bd470",
       "9. Scope: exactly one task": "ca5739ca52f37ea85acdef8b7f742eed9cf8baedca10adebdef0981ac764e1e6",
       // 0.8.0 Feature Flow continuity: §10 ends with the feature next step from feature-flow.ts — re-pinned on purpose.
-      "10. Completion handling (report; do not mutate status)": "7822e6fbe9efc23620fc8e9834a0414da80eda4ae18359777044fe1d3f0707ff",
+      // 2026-12-07, 0.9.5 DEV-23 — re-pinned on purpose: one sentence on evidence-related reruns and legacy warnings, and one line saying the accessibility check's free-text `evidence` is a different, unchanged field.
+      // 2026-12-07, 0.9.5 DEV-29 — re-pinned on purpose: one added paragraph on accessibility.noMechanicalCheck (inspect the repository's tooling first; the declaration never replaces a check that exists; never a stand-in check); without it §10 is the previous pin byte for byte.
+      "10. Completion handling (report; do not mutate status)": "6744205b3b41e0b0ba5877dc8ec9d6ccb06fc5186877c8143213cf64ecb08e95",
       "Responsibility boundary": "acd92a7f289e84c437f4ba73a9eb2f63f0410779652b8974da4c69e114ec284f",
     };
     const sections = new Map(cmd.split("\n## ").slice(1).map((p) => [p.split("\n")[0], p]));

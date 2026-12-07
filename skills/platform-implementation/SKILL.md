@@ -151,7 +151,7 @@ node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/task-state.ts" checkpoint \
 | the §4 plan is settled | `plan` | `expectedFiles`, and ordered `steps` — each `{ id, description, files, basis }` |
 | a toolchain probe the lane requires has run | `probe` | `{ name, command, output }` |
 | a §6 step is complete and its narrowest check passed | `step` | `{ stepId }` |
-| any validation or developer test has run | `validation` | `{ command, result, kind, covers, basis, evidence? }` |
+| any validation or developer test has run | `validation` | `{ command, result, exitCode?, kind, covers, basis, summary?, evidence? }` |
 | the §7a developer-testing decision is made | `developer-testing` | `{ developerTesting, verificationDebt }` |
 | self-review is complete | `review` | `{ completed, findings }` |
 
@@ -170,6 +170,36 @@ node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/task-state.ts" checkpoint \
   checkpoint a step before its files are written: a checkpoint states what is on disk.
 - **Record only what actually happened.** A `validation` checkpoint is a command that ran, with its
   real `pass` or `fail` — the same rule §7 applies to the completion report.
+- **`result` and `exitCode` are the outcome; `summary` describes it; `evidence` points at a file.**
+  These are four different things (0.9.5, DEV-23):
+  - `result` / `exitCode` — the reported outcome of the command you ran. The helper records it; it
+    cannot prove the command ran, and nothing else stands in for it.
+  - `summary` — optional, informational, one line, at most 500 characters: what was checked, the
+    error and warning counts, the relevant output. It is never evidence, never keeps a result
+    fresh and never turns a `fail` into a pass.
+  - `evidence` — optional. The repository-relative path of an **existing regular file** the command
+    itself wrote: a log or report, typically under an ignored build directory. It is never a
+    description. The helper hashes it when you checkpoint, and the validation is credited later
+    only while that file is still there, byte-identical, reached through no symbolic link or
+    junction. Do not create a log file just to have evidence — most validations need none.
+    A file git neither tracks nor ignores is refused (resume would stop on it as a change outside
+    the task), and so is a path outside the repository (a session scratch directory).
+  - Not this field: an accessibility check's `evidence` (§10's completion report) is a separate,
+    free-text contract and is unchanged.
+
+  ```json
+  {"command":"npx tsc --noEmit -p .","result":"pass","exitCode":0}
+  {"command":"yarn build","result":"pass","exitCode":0,"summary":"webpack compiled with 3 pre-existing size warnings; 0 errors"}
+  {"command":"./gradlew lint","result":"pass","exitCode":0,"evidence":"app/build/reports/lint-results.xml"}
+  ```
+
+  `{"evidence":"exit 0, 0 errors"}` is refused at once (`invalid-checkpoint`, `field: "evidence"`,
+  `problem: "EVIDENCE_MISSING"`) and nothing is recorded. **Retry the same checkpoint immediately**
+  — without `evidence`, with the text in `summary`, or with the path of a log the command already
+  wrote. Do not rerun the command only to fix this field: it ran, and the files it covers have not
+  changed. If a log you checkpointed earlier has since changed or been deleted, that validation no
+  longer counts — rerun the command and checkpoint the new result; never re-point an old
+  checkpoint at a different file.
 
 ## 7. Validation methodology
 

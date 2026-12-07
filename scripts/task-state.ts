@@ -105,6 +105,7 @@ import {
   type ResumeVerdict,
 } from "./task-resume.ts";
 import { writeStdout } from "./write-output.ts";
+import { evidenceRefusal, evidenceScopeProblem, inspectEvidence, summaryProblem } from "./validation-evidence.ts";
 
 /** Highest schema version this helper understands. Pinned by docs/task-state-contract.md. */
 export const CURRENT_SCHEMA_VERSION = 1;
@@ -147,6 +148,41 @@ export interface AcceptanceCriterion {
 export const DEFERRED_TO_CYCLE_VERIFICATION = "deferred_to_cycle_verification";
 
 /**
+ * 0.9.5 (DEV-27). The criteria of a plan row's `acceptance criteria` cell, in order — the one
+ * splitter every reader uses (completion, the gate, verification, the QA handoff, analysis).
+ * `<br>` always separates criteria. A `;` separates them only at the top level of the text: not
+ * inside parentheses, brackets or backticks, and not inside an inline enumeration — between one
+ * marker and the next consecutive one (`(4) … ; … (5)`), which is one item of one criterion. A `;`
+ * after an enumeration's last item still separates, as before.
+ */
+export function splitAcceptanceCriteria(cell: string): string[] {
+  const out: string[] = [];
+  for (const seg of String(cell ?? "").split(/<br\s*\/?>/i)) {
+    const marks: Array<{ n: number; at: number }> = [];
+    const re = /(^|\s)(?:\((\d{1,2})\)|(\d{1,2})[.)])(?=\s)/g;
+    for (let m; (m = re.exec(seg)) !== null; ) marks.push({ n: Number(m[2] ?? m[3]), at: m.index + m[1].length });
+    const inside: Array<[number, number]> = [];
+    for (let k = 0; k + 1 < marks.length; k++) if (marks[k + 1].n === marks[k].n + 1) inside.push([marks[k].at, marks[k + 1].at]);
+    let depth = 0;
+    let tick = false;
+    let start = 0;
+    for (let c = 0; c < seg.length; c++) {
+      const ch = seg[c];
+      if (ch === "`") tick = !tick;
+      else if (tick) continue;
+      else if (ch === "(" || ch === "[") depth++;
+      else if ((ch === ")" || ch === "]") && depth > 0) depth--;
+      else if (ch === ";" && depth === 0 && !inside.some(([a, b]) => c > a && c < b)) {
+        out.push(seg.slice(start, c));
+        start = c + 1;
+      }
+    }
+    out.push(seg.slice(start));
+  }
+  return out.map((c) => c.trim()).filter(Boolean);
+}
+
+/**
  * Whether one recorded criterion lets a task complete: met (and not marked otherwise), or — for
  * bug work only — explicitly deferred to the cycle's consolidated verification and not met.
  */
@@ -186,6 +222,13 @@ export interface AccessibilityBlock {
   deviceType: string | null;
   standardIds: string[];
   checks: AccessibilityCheck[];
+  /**
+   * 0.9.5 (DEV-29). The implementer's statement, after inspecting the repository's validation
+   * tooling, that no mechanical accessibility check exists for this change. It never substitutes
+   * for a check that exists, and the helper does not — cannot — prove the absence; it only makes
+   * the statement explicit and requires every cited rule to be owed to QA as pending debt.
+   */
+  noMechanicalCheck?: { reason: string };
 }
 
 /**
@@ -374,6 +417,7 @@ function readAccessibility(raw: Record<string, unknown>): {
       result: (c.result === "fail" ? "fail" : "pass") as "pass" | "fail",
       ...(typeof c.evidence === "string" ? { evidence: c.evidence } : {}),
     })),
+    ...(isRecord(a.noMechanicalCheck) ? { noMechanicalCheck: { reason: typeof a.noMechanicalCheck.reason === "string" ? a.noMechanicalCheck.reason : "" } } : {}),
   };
   return {
     accessibilityStatus: block.applicable ? "applicable" : "notApplicable",
@@ -460,6 +504,11 @@ export interface WriteResult {
   detail?: string;
   /** abandon only: task-owned files whose content differs from the run's baseline. Never touched. */
   taskOwnedChanges?: string[];
+  /** DEV-23: an invalid-checkpoint refusal names the payload field at fault and, for evidence, the problem code. */
+  field?: "evidence" | "summary";
+  problem?: string;
+  /** DEV-23: a `complete` that was written but credited legacy evidence as no evidence says so here. */
+  warnings?: string[];
 }
 
 /* ------------------------------------------------------------------ paths */
@@ -919,7 +968,27 @@ export interface WritePayload {
  *   - Debt is only ever written `pending` — the plugin cannot mark it discharged.
  *   - `applicable: false` requires a reason and forbids citing rules anyway.
  */
-export const MANUAL_ONLY_RULE_IDS = ["A11Y-SR-1"] as const;
+/**
+ * Rules whose own statement requires assistive technology or a human on a device — VERIFY-2's
+ * class: no Tier 1/2 check may be recorded against them. 0.9.5 (DEV-29): `REACT-TV-UI-7`
+ * ("verified with the TV platform's own screen reader"; stage "QA / implementation"). A rule is
+ * listed only for what its standard says, never because a repository lacks tooling.
+ */
+export const MANUAL_ONLY_RULE_IDS = ["A11Y-SR-1", "REACT-TV-UI-7"] as const;
+
+/** 0.9.5 (DEV-29): a reason that says nothing is not a reason. */
+const PLACEHOLDER_REASON = /^(n\/?a|none|na|tbd|todo|-+|\.+|no|no tool|no tools|nothing|unknown)$/i;
+export function noMechanicalCheckProblem(a: AccessibilityBlock): string | null {
+  const n = a.noMechanicalCheck;
+  if (n === undefined) return null;
+  if (a.applicable !== true) return "accessibility.noMechanicalCheck applies only to an applicable accessibility block";
+  const reason = typeof n?.reason === "string" ? n.reason.trim() : "";
+  if (reason === "" || PLACEHOLDER_REASON.test(reason) || reason.length < 20) {
+    return "accessibility.noMechanicalCheck.reason must say what was inspected and why none of it applies (for example which lint, audit or test tooling the repository has) — not a placeholder";
+  }
+  if (a.checks.length > 0) return "accessibility.noMechanicalCheck contradicts the recorded checks — a mechanical check ran; record its result instead of the declaration";
+  return null;
+}
 
 export function accessibilityProblem(payload: WritePayload): string | null {
   const a = payload.accessibility;
@@ -935,6 +1004,10 @@ export function accessibilityProblem(payload: WritePayload): string | null {
   }
 
   if (a === undefined) return null;
+
+  // 0.9.5 (DEV-29): judged before anything else, so no branch below can skip it.
+  const nmc = noMechanicalCheckProblem(a);
+  if (nmc !== null) return `Refused: ${nmc}.`;
 
   if (a.applicable === false) {
     if (typeof a.reason !== "string" || a.reason.trim() === "") {
@@ -1064,7 +1137,20 @@ export function verificationProblems(payload: WritePayload, bugWork = false): st
   const a = payload.accessibility;
   if (a !== undefined && a.applicable === true) {
     if (a.standardIds.length === 0) problems.push("accessibility applies (accessibility.applicable is true) but no standard ID is cited (accessibility.standardIds is empty)");
-    if (a.checks.length === 0) problems.push("accessibility applies (accessibility.applicable is true) but no accessibility check is recorded (accessibility.checks is empty) — record at least one Tier 1 or Tier 2 check that was run");
+    if (a.checks.length === 0 && a.noMechanicalCheck === undefined) {
+      problems.push("accessibility applies (accessibility.applicable is true) but no accessibility check is recorded (accessibility.checks is empty) — record at least one Tier 1 or Tier 2 check that was run, or, only when the repository genuinely has no mechanical check for this change, accessibility.noMechanicalCheck with the reason and QA-owned pending debt for every cited rule. Never record an unrelated stand-in check");
+    }
+    if (a.checks.length === 0 && a.noMechanicalCheck !== undefined) {
+      // 0.9.5 (DEV-29): the declaration is honest only if nothing cited is left unowned.
+      const nmc = noMechanicalCheckProblem(a);
+      if (nmc !== null) problems.push(nmc);
+      const debt = payload.verificationDebt ?? [];
+      const owed = (id: string) => debt.some((d) => d.domain === "accessibility" && d.ruleId === id && d.owner === "qa" && d.status === "pending");
+      const uncovered = a.standardIds.filter((id) => !owed(id));
+      if (uncovered.length > 0) problems.push(`accessibility.noMechanicalCheck needs a pending, QA-owned accessibility verificationDebt entry for every cited rule — none for: ${uncovered.join(", ")}`);
+      const failedValidation = (payload.validation ?? []).filter((v) => v.result === "fail");
+      if (failedValidation.length > 0) problems.push(`accessibility.noMechanicalCheck cannot accompany a failed validation (${failedValidation.map((v) => `\`${v.command}\``).join(", ")}) — a failure is a proven defect, not an absence of tooling`);
+    }
     const failing = a.checks.filter((c) => c.result === "fail");
     if (failing.length > 0) problems.push(`accessibility check${failing.length === 1 ? "" : "s"} failed: ${failing.map((c) => `"${c.ruleId}"`).join(", ")}`);
   }
@@ -1089,7 +1175,7 @@ export function verificationProblems(payload: WritePayload, bugWork = false): st
  */
 export function bugCompletionProblem(payload: WritePayload, row: Record<string, string> | null): string | null {
   if (row === null) return "Refused: the bug task's row could not be read from the Bug Work Plan (--breakdown).";
-  const criteria = (row["acceptance criteria"] ?? "").split(/;|<br\s*\/?>/i).map((c) => c.trim()).filter(Boolean);
+  const criteria = splitAcceptanceCriteria(row["acceptance criteria"] ?? "");
   const recorded = new Map((payload.acceptanceCriteria ?? []).map((c) => [String(c.criterion ?? "").trim(), c]));
   const missing = criteria.filter((c) => { const r = recorded.get(c); return r === undefined || !criterionSettled(r, true); });
   if (missing.length > 0) {
@@ -1260,6 +1346,7 @@ export function writeTaskState(
 
   // Part D. A terminal `complete` may not cite a validation the run recorded if that
   // result no longer holds — its files or its planning basis moved after it ran.
+  const completionWarnings: string[] = [];
   if (nextState === "complete" && execution !== undefined) {
     const docs = resolveDocs(targetRoot, breakdownPath, options.external);
     const now = currentBasis(docs, taskId, fingerprint, execution.probes);
@@ -1268,6 +1355,7 @@ export function writeTaskState(
     for (const v of payload.validation ?? []) {
       const match = verdicts.find((x) => x.record.command === v.command);
       if (match === undefined) continue;
+      for (const w of match.warnings) completionWarnings.push(`"${v.command}": ${w}`);
       if (!match.valid) stale.push(`"${v.command}": ${match.reasons.join("; ")}`);
       else if (match.record.result !== v.result) stale.push(`"${v.command}": recorded ${match.record.result}, reported ${v.result}`);
     }
@@ -1308,6 +1396,7 @@ export function writeTaskState(
     attempt,
     runId,
     summary: `Recorded ${taskId} as ${nextState} (${runId}).`,
+    ...(completionWarnings.length > 0 ? { warnings: completionWarnings } : {}),
   };
 }
 
@@ -1573,11 +1662,24 @@ export function writeCheckpoint(
       }
       const basis = resolveBasis(refs);
       if (typeof basis === "string") return bad(basis);
-      let evidence: { path: string; hash: string | null } | null = null;
+      // DEV-23 (0.9.5): the summary is informational text and nothing more — never evidence,
+      // never part of freshness, never proof that the command ran.
+      const sp = summaryProblem(payload.summary);
+      if (sp !== null) return { ...bad(`${sp}. summary is optional, informational only.`), field: "summary" };
+      // DEV-23: evidence, when given, must be the file the checkpoint will be judged by later —
+      // inspected here with the same rule resume and completion apply (validation-evidence.ts).
+      let evidence: { path: string; hash: string } | null = null;
       if (payload.evidence !== undefined) {
-        const ev = typeof payload.evidence === "string" ? normalizeRel(targetRoot, payload.evidence) : null;
-        if (ev === null) return bad("evidence must be a repository-relative path");
-        evidence = { path: ev, hash: hashRel(targetRoot, ev) };
+        const ins = inspectEvidence(targetRoot, payload.evidence);
+        if (!ins.ok) return { ...bad(evidenceRefusal(payload.evidence, ins.problem, ins.detail)), field: "evidence", problem: ins.problem };
+        const scope = evidenceScopeProblem(targetRoot, ins.path, ins.hash, {
+          gitBaseline: ex.baseline.gitAvailable === true,
+          owned: new Set(owned),
+          excluded,
+          dirtyAtStart: new Map(ex.baseline.dirty.map((d) => [d.path, d.hash])),
+        });
+        if (scope !== null) return { ...bad(evidenceRefusal(payload.evidence, scope.problem, scope.detail)), field: "evidence", problem: scope.problem };
+        evidence = { path: ins.path, hash: ins.hash };
       }
       ex.validations.push({
         seq,
@@ -1588,6 +1690,7 @@ export function writeCheckpoint(
         covers: snapshot(covers),
         basis,
         evidence,
+        ...(typeof payload.summary === "string" ? { summary: payload.summary } : {}),
       });
       break;
     }
@@ -1708,7 +1811,7 @@ function flag(name: string): string | undefined {
   return i === -1 ? undefined : process.argv[i + 1];
 }
 
-function main(): void {
+async function main(): Promise<void> {
   const mode = process.argv[2];
   const root = flag("root") ?? process.cwd();
   const feature = flag("feature") ?? "";
@@ -1800,6 +1903,16 @@ function main(): void {
 
   // ENG-003: append a checkpoint to the active run. The only write the shared
   // implementation methodology may perform; it can never set a lifecycle state.
+  // 0.9.5 (DEV-21/22): a direct write for bug work runs under the bug's lifecycle lock, after the
+  // preconditions of what it does (scripts/bug-task-gate.ts) — authorising writes need the full
+  // implementation gate and the cycle's code-edit approval; stopping writes need none. Loaded at
+  // run time, only for bug work, so this module's static imports stay as they were.
+  const guarded = async (op: "start" | "restart" | "resume" | "complete" | "checkpoint" | "stop", run: () => unknown): Promise<unknown> => {
+    if (!isBugWork(feature)) return run();
+    const g = await import("./bug-task-gate.ts");
+    return g.guardedBugWrite(existsSync(root) ? realpathSync(root) : root, feature, flag("task") ?? "", op, { qaRepo: flag("qa-repo"), report: flag("report") }, run);
+  };
+
   if (mode === "checkpoint") {
     let payload: unknown = {};
     try {
@@ -1807,12 +1920,14 @@ function main(): void {
     } catch (e) {
       print({ status: "refused", path: stateFilePath(root, feature), taskId: flag("task") ?? "", reason: "unparseable", summary: "Refused: --payload is not valid JSON.", detail: e instanceof Error ? e.message : String(e) });
     }
-    print(writeCheckpoint(root, feature, flag("task") ?? "", flag("run") ?? "", flag("kind") ?? "", payload, requireBreakdown(), external));
+    const bd = requireBreakdown();
+    print(await guarded("checkpoint", () => writeCheckpoint(root, feature, flag("task") ?? "", flag("run") ?? "", flag("kind") ?? "", payload, bd, external)));
   }
 
   // ENG-003: abandon the active run. Lifecycle — /implement-task only.
   if (mode === "abandon") {
-    print(abandonTask(root, feature, flag("task") ?? "", flag("run") ?? "", flag("reason") ?? "", requireBreakdown()));
+    const bd = requireBreakdown();
+    print(await guarded("stop", () => abandonTask(root, feature, flag("task") ?? "", flag("run") ?? "", flag("reason") ?? "", bd)));
   }
 
   if (mode === "write") {
@@ -1843,9 +1958,10 @@ function main(): void {
     }
     const head = flag("head");
     if (head !== undefined) payload.head = head;
-    writeStdout(
-      `${JSON.stringify(writeTaskState(root, feature, taskId, state, payload, breakdown, { mode: (flag("mode") ?? "start") as WriteOptions["mode"], external }), null, 2)}\n`,
-    );
+    const writeMode = (flag("mode") ?? "start") as WriteOptions["mode"];
+    const op = state === "in-progress" ? (writeMode === "restart" ? "restart" : writeMode === "resume" ? "resume" : "start") : state === "complete" ? "complete" : "stop";
+    const result = await guarded(op, () => writeTaskState(root, feature, taskId, state, payload, breakdown, { mode: writeMode, external }));
+    writeStdout(`${JSON.stringify(result, null, 2)}\n`);
     process.exit(0);
   }
 
@@ -1867,4 +1983,4 @@ function main(): void {
 
 const invokedDirectly =
   process.argv[1] !== undefined && /task-state\.ts$/.test(realpathSync(process.argv[1]));
-if (invokedDirectly) main();
+if (invokedDirectly) void main();

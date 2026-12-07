@@ -232,7 +232,7 @@ try {
 
   // 3c. Bug work end to end: required documents, Major findings through bug-review's reader (m1), legacy bugs (m9).
   {
-    const { approveWorkPackage } = await import("./work-approval.ts");
+    const { approveWorkPackage, approvalFingerprint } = await import("./work-approval.ts");
     const { writeTaskState } = await import("./task-state.ts");
     const { generateVerification, recordVerification } = await import("./bug-verification.ts");
     const { reviewContext, writeReviewRecord } = await import("./bug-review.ts");
@@ -253,14 +253,14 @@ try {
       git(root, "config", "user.name", "t");
       if (planOnMain) {
         put(root, "docs/bugs/BUG-43/bug-work-plan.md", PLANTXT);
-        approveWorkPackage(plan, { by: "dana" });
+        approveWorkPackage(plan, { by: "dana", fingerprint: approvalFingerprint(readFileSync(plan)) as string });
       }
       git(root, "add", "-A");
       git(root, "commit", "-qm", "base");
       git(root, "checkout", "-qb", "fix/bug-43");
       if (!planOnMain) {
         put(root, "docs/bugs/BUG-43/bug-work-plan.md", PLANTXT);
-        approveWorkPackage(plan, { by: "dana" });
+        approveWorkPackage(plan, { by: "dana", fingerprint: approvalFingerprint(readFileSync(plan)) as string });
       }
       put(root, MAIN, "fun total() = discountedSubtotal()\n");
       put(root, TEST, "// tests\n@Test fun couponIsApplied() {}\n");
@@ -293,7 +293,7 @@ try {
     const lx = chk(legacy);
     check("bug: the work is detected from the branch", lx.work?.id === BW, show(lx));
     check("m9: a bug planned before the snapshot existed is not blocked for it — a warning says why", lx.ready_for_pr === true && codes(lx.warnings).includes("LEGACY_BUG_NO_SNAPSHOT") && !lx.documents.required.some((d: any) => d.kind === "bug-report"), show(lx));
-    check("bug: the Fix Plan and the review record are required and in the PR", lx.documents.required.map((d: any) => `${d.kind}:${d.status}`).join() === "fix-plan:in-base,internal-review:in-pr", JSON.stringify(lx.documents.required));
+    check("bug: the Fix Plan and the review record are required and in the PR", lx.documents.required.map((d: any) => `${d.kind}:${d.status}`).join() === "fix-plan:in-base,approved-snapshot:in-base,internal-review:in-pr", JSON.stringify(lx.documents.required)); // 2026-12-03, 0.9.5: + the approved-plan snapshot (DEV-21/22 retention minimum)
     const major = lx.pr_metadata.review_summary.majors;
     check("m1: Major findings come from bug-review's own record reader, with path and line", major.length === 1 && major[0].path === MAIN && major[0].line === 1 && major[0].rule === "AND-ARCH-3" && major[0].description === "Totals logic lives in the view model", JSON.stringify(major));
     check("bug: the description lists the Major finding", lx.pr_metadata.description_markdown.includes("[AND-ARCH-3] Totals logic lives in the view model"));

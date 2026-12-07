@@ -26,10 +26,12 @@ import { startBug } from "./analyze-bug.ts";
 import { bugGate, bugWorkStatus } from "./bug-implementation.ts";
 import { reviewContext, writeReviewRecord } from "./bug-review.ts";
 import { handoffCheck } from "./qa-handoff-gate.ts";
-import { approveWorkPackage } from "./work-approval.ts";
+import { approveWorkPackage, approvalFingerprint } from "./work-approval.ts";
+import { approveThroughHistory } from "./bug-fixture.ts";
 import { writeTaskState } from "./task-state.ts";
 import { generateVerification, recordVerification } from "./bug-verification.ts";
 import { COMMAND_STEP } from "./node-preflight.mjs";
+import { DEPENDENCY_STEP } from "./pre-pr.ts";
 
 const HERE = import.meta.dirname ?? __dirname;
 const REPO_ROOT = dirname(HERE);
@@ -50,7 +52,8 @@ const sha = (s: string | Buffer) => createHash("sha256").update(s).digest("hex")
 // Node.js preflight: every command that runs a plugin script now opens with the one canonical
 // preflight paragraph (scripts/node-preflight.mjs COMMAND_STEP). Pins are taken without it, so they
 // still prove every other byte of the command is unchanged.
-const withoutPreflight = (b: string | Buffer) => b.toString().replace(`${COMMAND_STEP}\n\n`, "");
+// 0.9.5 (DEV-24): the Pre-PR dependency notice is a verbatim shared step like the preflight, held to its text by pre-pr.test.ts; stripped the same way, so these pins still prove nothing else moved.
+const withoutPreflight = (b: string | Buffer) => b.toString().replace(`${COMMAND_STEP}\n\n`, "").replace(`${DEPENDENCY_STEP}\n\n`, "");
 const git = (root: string, ...args: string[]) => execFileSync("git", ["-C", root, ...args], { encoding: "utf-8" }).trim();
 const NCMD = (skill: string, args: string, display: string) => JSON.stringify({ skill, args, display });
 const W = "bug:BUG-43";
@@ -71,7 +74,7 @@ function repo(tasks: "none" | "t1" | "both" = "none"): { root: string; plan: str
     writeFileSync(join(root, f), "// v0\n");
   }
   writeFileSync(plan, PLAN);
-  approveWorkPackage(plan, { by: "dana" });
+  approveThroughHistory(plan);
   git(root, "init", "-q", "-b", "fix/bug-43");
   git(root, "config", "user.email", "t@t");
   git(root, "config", "user.name", "t");

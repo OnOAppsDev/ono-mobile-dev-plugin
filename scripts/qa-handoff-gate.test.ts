@@ -15,12 +15,14 @@ import { createHash } from "crypto";
 import { tmpdir } from "os";
 import { join, dirname } from "path";
 import * as Gate from "./qa-handoff-gate.ts";
-import { approveWorkPackage } from "./work-approval.ts";
+import { approveWorkPackage, approvalFingerprint } from "./work-approval.ts";
+import { approveThroughHistory } from "./bug-fixture.ts";
 import { writeTaskState, stateFilePath } from "./task-state.ts";
 import { reviewContext, writeReviewRecord } from "./bug-review.ts";
 import { splitDocument } from "./migrate-planning-doc.ts";
 import { generateVerification, recordVerification } from "./bug-verification.ts";
 import { COMMAND_STEP } from "./node-preflight.mjs";
+import { DEPENDENCY_STEP } from "./pre-pr.ts";
 
 const HERE = import.meta.dirname ?? __dirname;
 const REPO_ROOT = dirname(HERE);
@@ -40,7 +42,8 @@ const sha = (s: string | Buffer) => createHash("sha256").update(s).digest("hex")
 // Node.js preflight: every command that runs a plugin script now opens with the one canonical
 // preflight paragraph (scripts/node-preflight.mjs COMMAND_STEP). Pins are taken without it, so they
 // still prove every other byte of the command is unchanged.
-const withoutPreflight = (b: string | Buffer) => b.toString().replace(`${COMMAND_STEP}\n\n`, "");
+// 0.9.5 (DEV-24): the Pre-PR dependency notice is a verbatim shared step like the preflight, held to its text by pre-pr.test.ts; stripped the same way, so these pins still prove nothing else moved.
+const withoutPreflight = (b: string | Buffer) => b.toString().replace(`${COMMAND_STEP}\n\n`, "").replace(`${DEPENDENCY_STEP}\n\n`, "");
 const api = Gate as any;
 const W = "bug:BUG-43";
 const REPRO = "The reported reproduction path no longer fails: with SAVE10 applied, checkout shows the discounted total";
@@ -79,7 +82,7 @@ function repo(o: Opts = {}): { root: string; plan: string; work: string } {
   writeFileSync(join(root, MAIN), "fun total() = 0\n");
   writeFileSync(join(root, TEST), "// tests\n");
   writeFileSync(p, o.plan ?? PLAN);
-  approveWorkPackage(p, { by: "dana" });
+  approveThroughHistory(p);
   git(root, "init", "-q", "-b", "fix/bug");
   git(root, "config", "user.email", "t@t");
   git(root, "config", "user.name", "t");
@@ -370,8 +373,9 @@ try {
     const cmd = withoutPreflight(read("commands/create-dev-qa-notes.md"));
     const body = cmd.slice(cmd.indexOf("\n---\n") + 5);
     // 0.8.0 audit m7: the feature path gains §2a, its internal review gate (feature-review.ts verify) before anything is written — re-pinned on purpose; the bug section below is unchanged.
-    check("1 the feature command body is byte-identical, first", sha(body.slice(0, 12247)) === "fac2399b05ac9a83b64d672bbcc2811c007d788f5abbe1a71f3e46a5b35e42a8");
-    const bug = body.slice(12247);
+    // 2026-12-07, 0.9.5 DEV-29 — re-pinned on purpose: one added bullet carries accessibility.noMechanicalCheck (its reason and cited rules) into the feature handoff's Pending Verification; without that line the body is the previous pin byte for byte.
+    check("1 the feature command body is byte-identical, first", sha(body.slice(0, 12510)) === "1a1e8c2a53532d17073448823a280c67cedf9f32441a4ada32c038867650320c");
+    const bug = body.slice(12510);
     check("1 the bug section applies only to bug:<bug_key>", /^\n## Bug handoff \(`bug:<bug_key>`\)\n/.test(bug) && /Without a `bug:` prefix, nothing in this section applies/.test(bug));
     check("argument-hint documents the bug form", /^argument-hint: .*bug:<bug_key>/m.test(cmd));
     for (const s of ['scripts/qa-handoff-gate.ts" check bug:<bug_key>', 'scripts/qa-handoff-gate.ts" generate bug:<bug_key>', 'scripts/qa-handoff-gate.ts" approve bug:<bug_key>']) check(`the bug section runs ${s.split('" ')[1].split(" ")[0]}`, bug.includes(s));

@@ -7,7 +7,7 @@ argument-hint: bug:<bug_key>
 
 Verify the **current fix cycle** of the bug named in `$ARGUMENTS` (`bug:<bug_key>`) in one session. Every task already ran its automated checks; what remains is the manual verification of the resulting behaviour — the whole cycle at once, never task by task. The checklist, its results and its freshness come from `scripts/bug-verification.ts` (`docs/bug-work-plan-contract.md` § *Consolidated verification*); never re-derive them in prose. Its commands always exit 0 and print one JSON object.
 
-This command verifies; it never changes code, task state or the plan, never creates a new QA fix cycle — one comes only from a verified QA reopen through `/analyze-bug` — and never creates a git commit.
+This command verifies; it never changes code, task state or the plan, never creates a new QA fix cycle — one comes only from a verified QA reopen through `/analyze-bug` — never creates a developer fix cycle (a developer's explicit replan decision, also through `/analyze-bug`), and never creates a git commit.
 
 ## 1. Resolve the bug and the repository root
 
@@ -81,5 +81,5 @@ Branch on the recorded `status`:
   ```
 
   Continue only on an explicit yes. Then invoke the Skill tool with `skill` set to `next_command.skill` and `args` set to `next_command.args`, verbatim — never a bare command name, and the developer never retypes it. If that invocation is unavailable or fails, show `next_command.display` as the command to run, and never guess another. The review re-runs every one of its own gates; continuing never replaces an approval (`docs/command-handoff.md`).
-- **`failed`** — **do not proceed to review or the QA handoff.** Report exactly which item failed, on which surface, with its notes. An implementation failure offers `next_command` (the task to fix, re-implemented with the developer's explicit override of its completion) under the same Continue rule; a `replan` failure gives the `route`, `/analyze-bug`. No fix cycle is created here.
+- **`failed`** — **do not proceed to review or the QA handoff.** Report exactly which item failed, on which surface, with its notes. An implementation failure offers `next_command` (the task to fix, re-implemented with the developer's explicit override of its completion) under the same Continue rule; a `replan` failure gives the `route`, `/analyze-bug`. No fix cycle is created here: there, `start` reports `BUG_REPLAN_REQUIRED` (`verification`) and the developer decides the developer fix cycle explicitly (`commands/analyze-bug.md` step 3b) — a Continue only opens `/analyze-bug`, it never decides the replan.
 - **`incomplete`** — items are `blocked`, `not_run` or still pending, or developer debt is not accepted. The bug is not ready for review. Report what is open; rerunning this command resumes it.

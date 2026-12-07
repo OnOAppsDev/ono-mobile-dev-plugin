@@ -36,14 +36,17 @@ import { dirname, join } from "path";
 import { createHash } from "crypto";
 import { validateBugWorkPlan, bugWorkPlanPath } from "./bug-work-plan.ts";
 import { approvalFingerprint, plainIdentityProblem, rewriteFrontmatterValues, verifyApproval } from "./work-approval.ts";
+import { lifecycleStop } from "./bug-lifecycle.ts";
+import { withBugLocks } from "./lifecycle-lock.ts";
 import { bugGate, planContext } from "./bug-implementation.ts";
 import { readReviewRecord, reproductionEvidence, verifyReviewRecord } from "./bug-review.ts";
-import { BUG_REPRO_CRITERION, bugKeyOf, parseBreakdown, readTaskState, stateFilePath } from "./task-state.ts";
+import { BUG_REPRO_CRITERION, DEFERRED_TO_CYCLE_VERIFICATION, bugKeyOf, parseBreakdown, readTaskState, splitAcceptanceCriteria, stateFilePath } from "./task-state.ts";
 import { rowCells, taskRowsText } from "./task-resume.ts";
 import { canonical } from "./qa-release-gate.ts";
 import { splitDocument } from "./migrate-planning-doc.ts";
 import { routeCommand } from "./next-command.ts";
 import { checkVerification, verificationPath } from "./bug-verification.ts";
+import { readSnapshot } from "./bug-evidence.ts";
 import { writeStdout } from "./write-output.ts";
 
 const sha = (s: string | Buffer): string => `sha256:${createHash("sha256").update(s).digest("hex")}`;
@@ -89,6 +92,10 @@ function loadInputs(req: Request): { ok: true; inputs: Inputs } | { ok: false; c
   const planBuf = readFileSync(planAbs);
   const v = validateBugWorkPlan(planBuf);
   if (!v.ok || v.frontmatter.bug_key !== key) return block("BUG_PLAN_INVALID", `the Bug Work Plan for ${key} is not valid`, "/analyze-bug <bug-ref>");
+  // 0.9.5 (DEV-22): a closed bug, an unreadable or vanished lifecycle record, or a reactivation
+  // still waiting for its new cycle is never handed to QA.
+  const life = lifecycleStop(root, key, { planBuf, fixCycle: v.frontmatter.fix_cycle });
+  if (life !== null) return block(life.outcome, life.reason, life.route);
   const approval = verifyApproval(planBuf);
   if (approval.status !== "approved") {
     return block(approval.status === "draft" ? "BUG_PLAN_NOT_APPROVED" : "BUG_APPROVAL_STALE", `the Bug Work Plan's approval is ${approval.status} — it must be approved for fix cycle ${v.frontmatter.fix_cycle}`, "/analyze-bug <bug-ref>");
@@ -242,7 +249,7 @@ export function handoffCheck(req: Request): Record<string, any> {
     if (!v || v.developerTestingStatus === "notRecorded" || v.developerTesting === null) dtProblems.push(`${id}: no developer-testing decision recorded`);
     else if ((v.developerTesting.runs ?? []).some((r) => r.result === "fail")) dtProblems.push(`${id}: a developer test failed`);
   }
-  const fixIds = ids.filter((id) => (rowCells(text, id)?.["acceptance criteria"] ?? "").split(/;|<br\s*\/?>/i)[0].trim().toLowerCase().startsWith(BUG_REPRO_CRITERION.toLowerCase()));
+  const fixIds = ids.filter((id) => (splitAcceptanceCriteria(rowCells(text, id)?.["acceptance criteria"] ?? "")[0] ?? "").toLowerCase().startsWith(BUG_REPRO_CRITERION.toLowerCase()));
   if (fixIds.length === 0) dtProblems.push("the plan has no fix task (a first acceptance criterion on the reported reproduction path)");
   // The cycle's verification, read once: R10 reports it, and R4 accepts a reproduction criterion
   // deferred to it only when it is this bug's, this cycle's, fresh and passed.
@@ -291,7 +298,9 @@ export function handoffCheck(req: Request): Record<string, any> {
   const qaNext = i.fm.qa_bug_id
     ? `/register-build <build-id> --fixes bug:${i.fm.qa_bug_id} --surfaces ${surfaces}`
     : "QA must create or bind a QA bug for this defect before `/register-build <build-id> --fixes bug:<qa-bug-id>` can be used — it has no QA bug id yet.";
-  checks.push(i.fm.qa_bug_id ? { id: "R9", status: "pass", message: `QA bug ${i.fm.qa_bug_id}` } : { id: "R9", status: "info", message: qaNext });
+  // 0.9.5 (DEV-28): both steps belong to QA, in the QA team's own tooling — the developer runs
+  // neither, and this plugin neither needs nor calls it. `qa_next_action` itself is unchanged.
+  checks.push(i.fm.qa_bug_id ? { id: "R9", status: "pass", message: `QA bug ${i.fm.qa_bug_id}` } : { id: "R9", status: "info", message: `${qaNext} ${QA_OWNS}` });
 
   const blockers = checks.filter((c) => c.status === "block");
   const next = blockers.length ? "blocked" : checks.find((c) => c.id === "R8")?.status === "generate" ? "generate" : hs.status === "ready-for-qa" && hs.approval_valid ? "done" : "approve";
@@ -311,6 +320,7 @@ export function handoffCheck(req: Request): Record<string, any> {
     qa_debt: qaDebt,
     input_fingerprint: fp,
     qa_next_action: qaNext,
+    qa_next_action_owner: "qa",
     review: i.review ? { path: `docs/bugs/${i.key}/review-c${i.cycle}.md`, status: rv.status, counts: rv.counts ?? null } : null,
     handoff: { path: handoffPathFor(i.key), exists: hs.exists, status: hs.status, input_current: hs.input_current, approval_valid: hs.approval_valid },
   };
@@ -320,9 +330,62 @@ export function handoffCheck(req: Request): Record<string, any> {
 
 const oneLine = (v: unknown) => String(v ?? "").replace(/\s+/g, " ").trim();
 
+/** 0.9.5 (DEV-28): who runs the QA-side steps. Said wherever they are named. */
+export const QA_OWNS = "QA runs this with the QA team's own plugin; the developer runs nothing here and does not need that plugin — the Dev Plugin never registers builds.";
+
+/**
+ * 0.9.5 (DEV-25). How a recorded acceptance criterion reads in the handoff — by its recorded status,
+ * never by `met` alone. A criterion deferred to the cycle's consolidated verification reads as
+ * verified only when that verification is this bug's, this cycle's and passed (the rule R4 applies,
+ * bug-review.ts reproductionEvidence); otherwise it stays deferred and says why. Anything that is
+ * neither met, deferred nor plainly not met is shown as unresolved, never as met.
+ */
+/**
+ * 0.9.5 (DEV-26). The handoff's non-goals line: the lead-in, then every nested item as a nested
+ * list under it, in order — nothing flattened or dropped. Wrapped continuation lines join the item
+ * above them.
+ */
+export function nonGoalLines(nonGoals: unknown): string[] {
+  const text = String(nonGoals ?? "").trim();
+  if (text === "") return ["- **Out of scope (Fix Design non-goals):** none"];
+  const [lead, ...rest] = text.split("\n");
+  const items: Array<{ depth: number; text: string }> = [];
+  for (const l of rest) {
+    if (l.trim() === "") continue;
+    const ind = l.length - l.trimStart().length;
+    const bullet = /^\s*(?:[-*+]|\d+[.)])\s+(.*)$/.exec(l);
+    if (bullet) items.push({ depth: Math.floor(ind / 2), text: bullet[1] });
+    else if (items.length) items[items.length - 1].text += ` ${l.trim()}`;
+    else items.push({ depth: 0, text: l.trim() });
+  }
+  const minDepth = items.length ? Math.min(...items.map((x) => x.depth)) : 0;
+  return [
+    `- **Out of scope (Fix Design non-goals):** ${oneLine(lead) || (items.length ? "" : "none")}`.trimEnd(),
+    ...items.map((x) => `${"  ".repeat(1 + x.depth - minDepth)}- ${oneLine(x.text)}`),
+  ];
+}
+
+export function criterionLabel(c: Record<string, any>, cycle: { work: string; fix_cycle: number; verification: Record<string, any> | null }): string {
+  if (c.met === true && (c.status === undefined || c.status === "passed")) return "met";
+  if (c.met === false && c.status === DEFERRED_TO_CYCLE_VERIFICATION) {
+    const v = cycle.verification;
+    const ok = v != null && v.status === "passed" && v.work_id === cycle.work && v.fix_cycle === cycle.fix_cycle;
+    return ok
+      ? `deferred to the cycle's consolidated verification — verified there (cycle ${cycle.fix_cycle}, passed)`
+      : `deferred to the cycle's consolidated verification — not verified yet (verification ${v?.status ?? "missing"})`;
+  }
+  if (c.met === false && (c.status === undefined || c.status === "failed")) return "not met";
+  return `unresolved (met: ${JSON.stringify(c.met ?? null)}${c.status !== undefined ? `, status: ${oneLine(c.status)}` : ""})`;
+}
+
 function render(i: Inputs, k: Record<string, any>, buildInstructions: string, date: string): string {
   const ctx = planContext(i.planBuf, i.fm);
   const cc = ctx.current_cycle as Record<string, any> | null; // fix cycle n ≥ 2: the failed prior fix and the cycle's deltas
+  // 0.9.5 (DEV-21): a developer cycle replaced the previous cycle before QA ever had it — it never
+  // claims a failed QA build. The failed claim this fix supersedes is the latest QA cycle's, if any.
+  const dev = cc?.kind === "developer";
+  const lastQa = ((validateBugWorkPlan(i.planBuf).cycles ?? []) as Array<Record<string, any>>).filter((c) => c.kind !== "developer" && c.cycle <= i.cycle).pop() ?? null;
+  const supersedes = dev ? lastQa?.failed_build ?? null : cc?.failed_build ?? null;
   const work = `bug:${i.key}`;
   const r = i.review!;
   const id = expectedIdentity(i);
@@ -335,6 +398,10 @@ function render(i: Inputs, k: Record<string, any>, buildInstructions: string, da
     raw = {};
   }
   const ids = i.currentIds;
+  // DEV-30: the ticket URL sealed in the evidence snapshot, when the source gave one.
+  const snapNow = readSnapshot(i.root, i.key);
+  const externalUrl = snapNow.status === "valid" ? snapNow.snapshot.provenance.external_url ?? null : null;
+  const cycleVer = { work, fix_cycle: i.cycle, verification: checkVerification({ root: i.root, work }) };
   const verification = ids.map((tid) => {
     const v = state.tasks[tid];
     const dt = v?.developerTesting;
@@ -342,12 +409,12 @@ function render(i: Inputs, k: Record<string, any>, buildInstructions: string, da
     const reg = raw[tid]?.developerTesting?.regression; // the reader's view normalizes developerTesting; regression lives on the record
     if (reg?.command) parts.push(`regression \`${reg.command}\` failed before the fix and passes after`);
     else if (reg?.notFeasibleReason) parts.push(`no regression test — ${oneLine(reg.notFeasibleReason)}`);
-    for (const c of raw[tid]?.acceptanceCriteria ?? []) if (String(c.criterion ?? "").toLowerCase().startsWith(BUG_REPRO_CRITERION.toLowerCase())) parts.push(`reproduction path: ${oneLine(c.criterion)} — ${c.met === true ? "met" : "not met"}`);
+    for (const c of raw[tid]?.acceptanceCriteria ?? []) if (String(c.criterion ?? "").toLowerCase().startsWith(BUG_REPRO_CRITERION.toLowerCase())) parts.push(`reproduction path: ${oneLine(c.criterion)} — ${criterionLabel(c, cycleVer)}`);
     for (const run of dt?.runs ?? []) parts.push(`ran \`${run.command}\` — ${run.result}`);
     for (const d of v?.developerVerificationDebt ?? []) parts.push(`VERIFY-4 developer debt: ${oneLine(d.requiredVerification)}`);
     return `- \`${tid}\` — ${v?.state ?? "unrecorded"}${v?.deterministicProof ? " (deterministic proof)" : ""}: ${parts.join("; ")}`;
   });
-  const ver = checkVerification({ root: i.root, work });
+  const ver = cycleVer.verification as ReturnType<typeof checkVerification>;
   const results = Object.values((ver.results ?? {}) as Record<string, { by: string }>);
   const consolidated = [
     `- Consolidated manual verification: ${ver.status} — ${ver.counts?.pass ?? 0} item check(s) passed${results.length ? `, verified by ${[...new Set(results.map((x) => x.by))].sort().join(", ")}` : ""}`,
@@ -356,6 +423,13 @@ function render(i: Inputs, k: Record<string, any>, buildInstructions: string, da
   ];
   const f = r.frontmatter;
   const majors = majorsOf(i);
+  const noCheck = ids.flatMap((tid) => {
+    const a = state.tasks[tid]?.accessibility;
+    return a?.applicable === true && a.noMechanicalCheck ? [{ tid, ids: a.standardIds, reason: a.noMechanicalCheck.reason }] : [];
+  });
+  const noCheckLines = noCheck.length
+    ? ["", "**No mechanical accessibility check was available** — every rule below is verified only by QA:", ...noCheck.map((x) => `- \`${x.tid}\` (${x.ids.map((i: string) => `\`${i}\``).join(", ")}): ${oneLine(x.reason)}`)]
+    : [];
   const debtRows = (k.qa_debt as Array<Record<string, any>>).map((d) => `| ${oneLine(d.domain)} | ${oneLine(d.ruleId)} | ${oneLine(d.requiredVerification)} | ${oneLine(d.whyNotAutomatable)} | ${oneLine(d.owner)} |`);
   const devDebt = (k.developer_debt as Array<Record<string, any>>).map((d) => `- \`VERIFY-4\` developer-testing (\`${d.task}\`): ${oneLine(d.requiredVerification)} — ${oneLine(d.whyNotAutomatable)} (owner: developer)`);
   const front: Record<string, string> = {
@@ -384,13 +458,15 @@ function render(i: Inputs, k: Record<string, any>, buildInstructions: string, da
     "## Fix Claim",
     "",
     `- **QA bug:** ${i.fm.qa_bug_id ? `\`${i.fm.qa_bug_id}\`` : "none — QA must create or bind a QA bug before `/register-build <build-id> --fixes bug:<qa-bug-id>` can be used"}`,
-    `- **External reference:** ${i.fm.external_ref ?? "none"}`,
+    `- **External reference:** ${i.fm.external_ref ?? "none"}${externalUrl ? ` — ${externalUrl}` : ""}`,
     `- **Fix cycle:** ${i.cycle}`,
-    ...(cc ? [`- **Previous fix (cycle ${i.cycle - 1}):** build ${cc.failed_build} failed on ${cc.failed_surfaces.join(", ")} — ${oneLine(cc.why_insufficient)}`] : []),
+    ...(cc && !dev ? [`- **Previous fix (cycle ${i.cycle - 1}):** build ${cc.failed_build} failed on ${cc.failed_surfaces.join(", ")} — ${oneLine(cc.why_insufficient)}`] : []),
+    ...(cc && dev ? [`- **Previous cycle (${i.cycle - 1}):** replaced before QA by a developer replan (${oneLine(cc.replan_decided_by)}) — no build of it was handed to QA; ${oneLine(cc.why_insufficient)}`] : []),
+    ...(cc?.history_integrity ? [`- **History integrity:** ${oneLine(cc.history_integrity)}`] : []),
     `- **Affected surfaces:** ${(i.fm.surfaces ?? []).join(", ") || "unknown"}`,
     `- **Reviewed code:** HEAD \`${f.reviewed_head}\` when reviewed; content \`${f.reviewed_tree_fingerprint}\` — the build QA tests must contain exactly this code`,
-    `- **QA action once a build exists:** ${i.fm.qa_bug_id ? `\`${k.qa_next_action}\`` : k.qa_next_action}`,
-    ...(cc ? [`- A new build's fix claim supersedes the failed claim of build ${cc.failed_build}; QA's lifecycle records that — Dev does not.`] : []),
+    `- **QA action once a build exists:** ${i.fm.qa_bug_id ? `\`${k.qa_next_action}\`` : k.qa_next_action} ${QA_OWNS}`,
+    ...(supersedes ? [`- A new build's fix claim supersedes the failed claim of build ${supersedes}; QA's lifecycle records that — Dev does not.`] : []),
     "- Dev never registers the build: builds come from CI or the release process, and QA registers them.",
     "",
     "## Reproduction Scenario",
@@ -403,8 +479,12 @@ function render(i: Inputs, k: Record<string, any>, buildInstructions: string, da
     "",
     `- **Found in build:** ${i.fm.found_in_build ?? "unknown"}`,
     `- **Affected surfaces:** ${(i.fm.surfaces ?? []).join(", ") || "unknown"}`,
-    ...(cc ? [
+    ...(cc && !dev ? [
       `- **Failed re-test (cycle ${i.cycle}):** ${oneLine(cc.failed_retest_evidence)}; QA notes: ${oneLine(cc.qa_notes)}`,
+      `- **Verification delta:** ${oneLine(cc.verification_delta)}`,
+    ] : []),
+    ...(cc && dev ? [
+      `- **Developer replan (cycle ${i.cycle}):** ${oneLine(cc.failed_retest_evidence)}`,
       `- **Verification delta:** ${oneLine(cc.verification_delta)}`,
     ] : []),
     "",
@@ -436,12 +516,14 @@ function render(i: Inputs, k: Record<string, any>, buildInstructions: string, da
     "",
     "## Known Limitations",
     "",
-    `- **Out of scope (Fix Design non-goals):** ${oneLine(ctx.non_goals) || "none"}`,
+    ...nonGoalLines(ctx.non_goals),
     ...(devDebt.length ? ["- **Outstanding developer verification (VERIFY-4) — the developer's, never QA's:**", ...devDebt.map((l) => `  ${l}`)] : ["- **Outstanding developer verification (VERIFY-4):** none"]),
     "",
     "## Pending Verification (owed to QA)",
     "",
     ...(debtRows.length ? ["| Domain | Rule ID | Required verification | Why not automatable | Owner |", "|---|---|---|---|---|", ...debtRows] : ["None recorded."]),
+    // 0.9.5 (DEV-29): where no mechanical accessibility check existed, QA is told so — and why.
+    ...noCheckLines,
     "",
   ].join("\n");
 }
@@ -554,8 +636,13 @@ function main(): void {
   const [cmd, work] = positional;
   const base = { root: flags.root ?? "", work, qaRepo: flags["qa-repo"], report: flags.report };
   if (cmd === "check") print(handoffCheck(base));
-  if (cmd === "generate") print(generateHandoff({ ...base, date: flags.date, buildInstructions: flags["build-instructions"] }));
-  if (cmd === "approve") print(approveHandoff({ ...base, by: flags.by, ackMajors: acks }));
+  // 0.9.5: writes run under the bug's lifecycle lock.
+  const lockedRun = (fn: () => Record<string, any>) => {
+    const key = bugKeyOf(base.work ?? "");
+    return key === null || !base.root || !existsSync(base.root) ? fn() : withBugLocks(realpathSync(base.root), [key], `qa-handoff-gate ${cmd}`, fn);
+  };
+  if (cmd === "generate") print(lockedRun(() => generateHandoff({ ...base, date: flags.date, buildInstructions: flags["build-instructions"] })));
+  if (cmd === "approve") print(lockedRun(() => approveHandoff({ ...base, by: flags.by, ackMajors: acks })));
   if (cmd === "verify") print(verifyHandoff(base));
   print({ ok: false, outcome: "UNKNOWN_COMMAND", reason: "usage: qa-handoff-gate.ts check|generate|approve|verify bug:<bug_key> --root <dir> …" });
 }

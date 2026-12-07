@@ -32,14 +32,15 @@
 
 import { existsSync, readFileSync, realpathSync, statSync } from "fs";
 import { join, relative, sep } from "path";
-import { validateBugWorkPlan, bugWorkPlanPath } from "./bug-work-plan.ts";
+import { validateBugWorkPlan, bugWorkPlanPath, labelledBlock } from "./bug-work-plan.ts";
 import { verifyApproval } from "./work-approval.ts";
 import { runIntake, evidenceDrift, type BugRequest } from "./analyze-bug.ts";
-import { bugKeyOf, parseBreakdown, readTaskState, stateFilePath } from "./task-state.ts";
+import { bugKeyOf, parseBreakdown, readTaskState, splitAcceptanceCriteria, stateFilePath } from "./task-state.ts";
 import { rowCells, taskRowsText } from "./task-resume.ts";
 import { splitDocument } from "./migrate-planning-doc.ts";
 import { nextCommand, subagentType } from "./next-command.ts";
 import { afterCycle } from "./bug-verification.ts";
+import { lifecycleStop } from "./bug-lifecycle.ts";
 import { intakeFromSnapshot, snapshotPath } from "./bug-evidence.ts";
 import { writeStdout } from "./write-output.ts";
 
@@ -64,6 +65,10 @@ const labelled = (text: string, label: string): string | null => {
   const esc = label.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
   return new RegExp(`^\\s*(?:[-*]\\s+)?\\*\\*${esc}:\\*\\*(.*)$`, "m").exec(text)?.[1]?.trim() ?? null;
 };
+
+// 0.9.5 (DEV-26 / DEV-26.1): labelledBlock lives in bug-work-plan.ts, which the code-edit hook
+// already loads; re-exported here for existing importers.
+export { labelledBlock };
 
 /** The `/analyze-bug` invocation that re-enters planning for this plan's bug, with its evidence source. */
 function analyzeRoute(fm: Record<string, any>, source: { qaRepo?: string; report?: string }): string {
@@ -105,7 +110,8 @@ export function planContext(buf: Buffer, fm: Record<string, any>): Record<string
     root_cause_inference: /\[inference\]/.test(rootCause) && !/\[(evidence|reused): [^\]]+\]/.test(rootCause),
     blast_radius: section(body, "Blast Radius"),
     fix_design: fixDesign,
-    non_goals: labelled(fixDesign, "Non-goals"),
+    // 0.9.5 (DEV-26): with its nested bullets — before, only the lead-in line survived.
+    non_goals: labelledBlock(fixDesign, "Non-goals"),
     minimal_change_surface: labelled(fixDesign, "Minimal change surface"),
     affected_files: labelled(fixDesign, "Affected files / areas"),
     verification_strategy: verification,
@@ -127,6 +133,9 @@ export function planContext(buf: Buffer, fm: Record<string, any>): Record<string
           changed_non_goals: cycle.changed_non_goals,
           changed_affected_files: cycle.changed_affected_files,
           verification_delta: cycle.verification_delta,
+          kind: cycle.kind ?? "qa",
+          replan_decided_by: cycle.replan_decided_by ?? null,
+          history_integrity: cycle.history_integrity ?? null,
           section: cycleAt === -1 ? "" : fixCycles.slice(cycleAt),
         }
       : null,
@@ -160,6 +169,11 @@ export function bugGate(req: GateRequest): Record<string, any> {
   const fm = v.frontmatter;
   const route = analyzeRoute(fm, req);
   if (fm.bug_key !== key) return stop("BUG_PLAN_INVALID", `${rel} records bug_key ${fm.bug_key}, not ${key}`, { ...generic, route });
+
+  // 0.9.5 (DEV-22): the bug's lifecycle — closed, an unreadable or vanished record, or a
+  // reactivation still waiting for its new cycle — stops implementation before anything else.
+  const life = lifecycleStop(root, key, { planBuf: buf, fixCycle: fm.fix_cycle });
+  if (life !== null) return stop(life.outcome, life.reason, { ...generic, ...life, route: life.route ?? null });
 
   // Approval: content-bound, current cycle. Never re-approved here.
   const approval = verifyApproval(buf);
@@ -198,7 +212,8 @@ export function bugGate(req: GateRequest): Record<string, any> {
     return stop("BUG_INSUFFICIENT_EVIDENCE", it.reason, { ...withIntake, missing: it.missing ?? [] });
   }
   // A reopen is reconciled only when the plan's latest cycle answers that very failed fix.
-  const cycles = v.cycles as Array<{ failed_build: string }>;
+  // Only QA's cycles answer a failed build (a developer cycle, 0.9.5, never does).
+  const cycles = (v.cycles as Array<{ failed_build: string; kind?: string }>).filter((c) => c.kind !== "developer");
   const reconciled = it.status === "reopened" && cycles.length > 0 && cycles[cycles.length - 1].failed_build === it.reopened?.failed_fix_build;
   if (it.status === "reopened" && !reconciled) {
     return stop("BUG_REOPENED", "QA re-tested the fix and it failed — the next fix cycle is planned through /analyze-bug; no cycle is created here", { ...withIntake, reopened: it.reopened });
@@ -232,7 +247,7 @@ export function bugGate(req: GateRequest): Record<string, any> {
       depends_on: row.dependsOn,
       platform: row.platform,
       cells,
-      acceptance_criteria: (cells["acceptance criteria"] ?? "").split(/;|<br\s*\/?>/i).map((c) => c.trim()).filter(Boolean),
+      acceptance_criteria: splitAcceptanceCriteria(cells["acceptance criteria"] ?? ""),
     };
   }
 
@@ -267,8 +282,12 @@ export function bugWorkStatus(req: { root: string; work: string }): Record<strin
   const root = realpathSync(req.root);
   const abs = join(root, bugWorkPlanPath(key) as string);
   if (!existsSync(abs)) return { ok: false, outcome: "BUG_PLAN_MISSING", reason: `no Bug Work Plan for ${key}` };
-  const v = validateBugWorkPlan(readFileSync(abs));
+  const planBuf = readFileSync(abs);
+  const v = validateBugWorkPlan(planBuf);
   const cycle = (v.frontmatter?.fix_cycle ?? 1) as number;
+  // A closed bug, or one waiting for a new cycle, is never offered a next step here.
+  const life = lifecycleStop(root, key, { planBuf, fixCycle: cycle });
+  if (life !== null) return { ...life, work_id: `bug:${key}`, fix_cycle: cycle, next_command: undefined, next_action: null };
   const planTasks = (v.tasks ?? []) as Array<{ id: string; cycle: number }>;
   // The current fix cycle's tasks; earlier cycles' completed tasks are history.
   const ids = planTasks.filter((t) => t.cycle === cycle).map((t) => t.id);

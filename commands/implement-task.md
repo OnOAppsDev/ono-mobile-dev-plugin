@@ -5,6 +5,8 @@ argument-hint: [feature | bug:<bug_key>] [task-id] [--restart | --abandon] [--qa
 
 **Node.js preflight — first, before any plugin script.** Run `node "${CLAUDE_PLUGIN_ROOT}/scripts/node-preflight.mjs"`. If it exits non-zero, stop: show the developer its `message` verbatim and run nothing else — this command's helper scripts cannot run on that Node.js (README § Requirements).
 
+**Pre-PR dependency notice — once, right after the Node.js preflight; never a stop.** Run `node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/pre-pr.ts" deps`. It is read-only and bounded: it runs `--version` on the Python candidates and looks for a browser file — it installs, writes and launches nothing. On `PRE_PR_DEPENDENCIES_DISCOVERED` say nothing. On `PRE_PR_DEPENDENCIES_MISSING` show one short warning per entry of `notices` (the `dependency`, what was `found`, `why` and `fix`), then: "This command continues. `/pre-pr` needs this to build its mandatory PDF, so resolve it before then; recheck with `<recheck>`." On any other result, or if the command fails, warn in one line that the Pre-PR dependencies could not be checked and that `/pre-pr` checks them again. In every case continue with this command — nothing below depends on the result.
+
 Orchestrate the implementation of **exactly one** approved task. This command is an orchestrator only: it resolves and verifies the full implementation context, enforces the approval/readiness gates, routes to the correct platform, and hands the resolved context to that platform's feature-implementation skill. It contains **no platform coding methodology** — the platform skill owns how the code is written; the `require-approval-before-code`, `block-main-branch-changes`, and `protect-secrets` hooks gate the writes.
 
 Do not invoke any implementation agent until every step below has passed. If any step fails, **stop, state the exact missing/failed condition, and do not edit code.**
@@ -48,6 +50,8 @@ It validates the plan, verifies its content-bound approval for the current fix c
 | `BUG_TASK_FUTURE_CYCLE` · `BUG_TASK_UNSUPPORTED` | **Stop.** The task's cycle does not exist yet, or the id is not `T<n>` / `C<n>-T<m>`. |
 | `BUG_EVIDENCE_SNAPSHOT_INVALID` | **Stop.** The canonical evidence snapshot failed its integrity check and is never trusted; re-run `/analyze-bug` with the original source. |
 | `BUG_TASK_UNKNOWN` · `BUG_EVIDENCE_SOURCE_REQUIRED` · `BUG_INSUFFICIENT_EVIDENCE` · `BUG_WORK_ID_INVALID` | **Stop** and report `reason`. |
+| `BUG_CLOSED` · `BUG_DISPOSITION_INVALID` · `BUG_DISPOSITION_MISSING` | **Stop.** The bug is cancelled, abandoned or superseded, or its lifecycle record does not verify or is gone (`docs/bug-work-plan-contract.md` § *Lifecycle record*). Nothing is implemented; continuing a closed bug is an explicit reactivation through `/analyze-bug`. |
+| `BUG_REPLAN_REQUIRED` | **Stop.** The bug was reactivated and its plan had been approved: a new fix cycle is planned and approved through `/analyze-bug` first. |
 
 From §5, the gates that are not about feature documents still apply unchanged: the task row exists and is not complete or blocked, its dependencies are proven (§6), `platform` is valid on the row, `device_type` comes from the plan, and the branch is not `main`/`master`. A bug plan carries no design reference: the reproduction and the expected behaviour it records are the reference.
 
@@ -89,6 +93,8 @@ node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/edit-approval.ts" status bug:<
 
   On "Not now", stop before any edit.
 
+  **A same-cycle correction** (0.9.5): when every task of the cycle is complete and a verification failure routed back to `implementation` names a task, `status` is `CYCLE_COMPLETE`. Ask the same question for that task (`Correct <task-id> in Fix Cycle <n>?`) and, on an explicit yes, record it with `--task <task-id>` — the approval then covers that task's new run only. Anything material is a replan, never a correction.
+
 From then on, the `require-approval-before-code` hook lets an in-scope code edit through without asking again, as long as `edit-approval.ts check` says so: same bug, same fix cycle, the same approved plan, the same branch, a task of the cycle in progress, the file inside the approved scope. Anything else asks, as before. The approval stops being valid by itself when the plan changes or its approval goes stale, the cycle moves, the branch changes, the work is abandoned, or the cycle is complete — nobody revokes it by hand. Never write `docs/tasks/bugs/<bug_key>.cycle-approval.json` yourself. **The cycle approval does not grant a commit, a push, a merge or a write on `main`/`master`:** it only spares the per-edit question for in-scope code files.
 
 **An out-of-scope file.** The subagent receives the approved scope and must stop **before** editing any code file outside it, returning a scope-expansion blocker instead: the requested file, why it is needed, the task that needs it, and whether it contradicts a non-goal. Show those four, then:
@@ -100,6 +106,8 @@ From then on, the `require-approval-before-code` hook lets an in-scope code edit
   ```
 
   It refuses a path a non-goal names (`NON_GOAL_CONFLICT`, route `/analyze-bug`). It never rewrites the plan, and nothing widens the scope silently. If an out-of-scope edit reaches the hook anyway, the hook asks and says it is out of scope.
+
+**Direct helper enforcement (0.9.5).** `scripts/task-state.ts` itself re-checks bug work: a `write` that starts, resumes, restarts or completes a bug task is refused unless this same gate passes and the cycle's code-edit approval is valid, and every bug write runs under the bug's lifecycle lock. Stopping work — `failed`, `blocked`, `--abandon` — is never refused for lack of a current approval.
 
 **§8 for bug work — a subagent, never this conversation.** The implementer is the existing `feature-implementer` agent with the shared `platform-implementation` methodology and the row's platform lane — there is no bug agent and no bug lane. Run it through the Agent tool with `subagent_type` set to the gate's `delegate.subagent_type`, verbatim: the task is implemented in that subagent, and you never write code in this conversation. Its prompt carries `TARGET_ROOT`, the absolute plan path, the task id and row, `platform`, `device_type`, the dependency and approval status, the `runId`, any resume verdict, and from the gate: the bug identity, the reproduction evidence, Observed vs Expected, Root Cause, Fix Design, its **non-goals**, the Verification Strategy, the affected surfaces and capability, the Repo Knowledge Reference, the partial-context `warnings`, and `expectations`. The non-goals are **hard scope limits**, and there is no unrelated refactoring: if the fix cannot be made without crossing one, the subagent stops and recommends re-planning through `/analyze-bug` (§9). The prompt also carries the approved scope from `edit-approval.ts scope` (plus any recorded expansions) and the out-of-scope rule above. It tells it to work quietly and to return only the structured completion report of §10 — task id, outcome, files changed, validation and developer-testing runs with their results, acceptance criteria, deviations and blockers — with no narration and no code.
 
@@ -405,6 +413,8 @@ node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/task-state.ts" checkpoint \
 
 A checkpoint can never set a lifecycle state, and is refused for any run other than the active one.
 
+**A validation checkpoint's `evidence` is a file, never a description** (0.9.5, DEV-23). It is optional; when given it must name an existing regular file inside the repository that the command wrote — an ignored build or test report — and the helper hashes it on the spot. Free text, a missing file, a directory, a path outside the repository (a session scratch directory), a path through a symbolic link or junction, or a new file git neither tracks nor ignores is refused at the checkpoint (`invalid-checkpoint`, with `field: "evidence"` and a `problem` code) and nothing is recorded: the agent retries that same checkpoint at once without `evidence` — describing the result in the optional one-line `summary` — or with a log the command already wrote. It never reruns a command only to fix the field. `summary` is informational only: it is never evidence, never proof that a command ran, and never changes a result. Later, a validation is credited only while its evidence file is unchanged; one whose log changed or vanished must be rerun. A record written before 0.9.5 whose evidence has no hash (`hash: null`) is read as having no evidence, with a warning, and is never rewritten.
+
 ## 8. Pass explicit resolved context to the selected agent + skill
 
 Invoke the `feature-implementer` agent with the shared `platform-implementation` methodology and the resolved platform lane, passing these resolved, verified values as authoritative inputs (the skill must not search ambiently or guess filenames):
@@ -470,7 +480,7 @@ After the platform skill finishes, require its structured completion report and 
 
   **A terminal `complete` may only be written after the verification above succeeds.** The helper enforces this structurally: it refuses `complete` unless every acceptance criterion is recorded and met and at least one validation entry is present, returning `refused: complete-without-verification`. If it refuses, report that verbatim and record `failed` instead.
 
-  **Every validation the report cites must still hold.** On a resumed run, a result carried forward is valid only while its covered files and planning basis are unchanged; anything in `validations.rerun` must have been re-run and checkpointed. The helper refuses `complete` citing a recorded validation that no longer holds (`refused: complete-with-stale-validation`) — re-run it rather than restating the old result.
+  **Every validation the report cites must still hold.** On a resumed run, a result carried forward is valid only while its covered files and planning basis are unchanged; anything in `validations.rerun` must have been re-run and checkpointed. A validation whose evidence file changed, was deleted or no longer resolves safely is in `validations.rerun` with that exact reason; legacy evidence that was never content-bound appears in `validations.warnings` and is credited as no evidence. The helper refuses `complete` citing a recorded validation that no longer holds (`refused: complete-with-stale-validation`) — re-run it rather than restating the old result.
 
 **Accessibility and verification debt.** `standards/shared/verification.md` owns the
 Tier 1 / Tier 2 / Tier 3 vocabulary; do not restate it here or in a platform skill.
@@ -518,6 +528,8 @@ and refuses a malformed block whatever the state):
 }
 ```
 
+An accessibility check's `evidence` is free text — what was run — and is unchanged by DEV-23; it is a different field from a validation checkpoint's `evidence`, which is a file path (§7a).
+
 **Developer testing.** The payload of every terminal write carries the `developerTesting`
 decision. The helper refuses `complete` without it (`refused:
 complete-without-developer-testing`), and refuses a malformed one in any state
@@ -562,6 +574,24 @@ Choose validation commands from the repository's own tooling. Do **not** assume 
 introduce a particular automation framework; if the repository has no mechanical
 accessibility check, say so and record the requirement as debt rather than inventing a
 tool to satisfy it.
+
+**No mechanical accessibility check (0.9.5, DEV-29).** First inspect what the repository
+actually has — its lint configuration and plugins, static analysers, automated accessibility
+audits, UI or snapshot tests that assert roles, labels or focus. If one of them applies to the
+change, run it and record it as a check; the declaration below never replaces a check that
+exists. Only when none applies, record the accessibility block with `checks: []` and
+
+```json
+"noMechanicalCheck": { "reason": "<what was inspected, and why none of it reaches this change>" }
+```
+
+together with a pending, `owner: "qa"` accessibility `verificationDebt` entry for **every**
+cited standard ID. The helper refuses the declaration with a placeholder reason, with any check
+recorded, with a failed validation, or with a cited rule left without QA-owned debt; it does not
+— and cannot — prove that no tool exists, so the reason must be specific and true. **Never record
+an unrelated or stand-in check** (a `git diff`, a grep that a file is unchanged) as accessibility
+evidence: it misrepresents what was proven (`VERIFY-2`). The QA handoff carries the reason and
+every owed rule.
 
 - **Verification failed** → record `failed` with the failing criteria and validation results in `blockers`.
 - **A blocker or unproven dependency stopped the run** → record `blocked` with the blocker text.

@@ -58,6 +58,26 @@ export type Origin = "qa-execution" | "qa-standalone" | (typeof DEV_ORIGINS)[num
  * whitespace is refused — pass the tracker's key instead.
  */
 const SAFE_KEY = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+/**
+ * 0.9.5 (DEV-30). Why a ticket URL cannot be recorded, or null. Only a URL the source itself gave
+ * is ever recorded — never one built from a key — and it must be a plain absolute http(s) URL.
+ */
+export function externalUrlProblem(v: unknown): string | null {
+  if (typeof v !== "string") return "external_url must be a string";
+  if (v.length > 2048) return "external_url is longer than 2048 characters";
+  if (v !== v.trim() || /[\s\u0000-\u001f\u007f]/.test(v)) return "external_url contains whitespace or control characters";
+  let u: URL;
+  try {
+    u = new URL(v);
+  } catch {
+    return `external_url ${JSON.stringify(v.slice(0, 80))} is not an absolute URL`;
+  }
+  if (u.protocol !== "https:" && u.protocol !== "http:") return `external_url must be http(s), not ${u.protocol}`;
+  if (!u.hostname) return "external_url has no host";
+  if (u.username || u.password) return "external_url must not carry credentials";
+  return null;
+}
+
 export function isSafeKey(v: unknown): v is string {
   return typeof v === "string" && SAFE_KEY.test(v) && !v.includes("..");
 }
@@ -158,6 +178,12 @@ export function normalizeBug(input: Record<string, unknown>, source: Record<stri
   if (ext !== null && !isSafeKey(ext)) {
     return invalid("UNSAFE_IDENTITY", `external ref ${JSON.stringify(ext)} is not a safe key — pass the tracker key (e.g. PAY-1182), not a URL or path`);
   }
+  // DEV-30: the ticket's own URL, when the report gives one — provenance, never identity or evidence.
+  const extUrl = input.external_url === undefined || input.external_url === null || input.external_url === "" ? null : input.external_url;
+  if (extUrl !== null) {
+    const p = externalUrlProblem(extUrl);
+    if (p !== null) return invalid("INVALID_EXTERNAL_URL", `${p} — copy the ticket's own URL verbatim, or omit external_url`);
+  }
 
   const steps = Array.isArray(input.steps) ? (input.steps as unknown[]).map(text).filter((s) => s !== "") : [];
   const evidence = {
@@ -207,6 +233,7 @@ export function normalizeBug(input: Record<string, unknown>, source: Record<stri
     identity,
     evidence,
     bug_evidence_fingerprint: evidenceFingerprint({ ...evidence, surfaces, found_in_build: found }),
+    ...(extUrl !== null ? { external_url: extUrl as string } : {}),
     qa: null,
     reopened: null,
   };

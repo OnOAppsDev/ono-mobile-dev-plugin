@@ -5,6 +5,8 @@ argument-hint: <BUG-27 | qa=BUG-27 [--qa-repo=<path>] | --external=<key> --repor
 
 **Node.js preflight — first, before any plugin script.** Run `node "${CLAUDE_PLUGIN_ROOT}/scripts/node-preflight.mjs"`. If it exits non-zero, stop: show the developer its `message` verbatim and run nothing else — this command's helper scripts cannot run on that Node.js (README § Requirements).
 
+**Pre-PR dependency notice — once, right after the Node.js preflight; never a stop.** Run `node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/pre-pr.ts" deps`. It is read-only and bounded: it runs `--version` on the Python candidates and looks for a browser file — it installs, writes and launches nothing. On `PRE_PR_DEPENDENCIES_DISCOVERED` say nothing. On `PRE_PR_DEPENDENCIES_MISSING` show one short warning per entry of `notices` (the `dependency`, what was `found`, `why` and `fix`), then: "This command continues. `/pre-pr` needs this to build its mandatory PDF, so resolve it before then; recheck with `<recheck>`." On any other result, or if the command fails, warn in one line that the Pre-PR dependencies could not be checked and that `/pre-pr` checks them again. In every case continue with this command — nothing below depends on the result.
+
 Prepare the bug named in `$ARGUMENTS` for implementation. This is the single entry point for first-time bug preparation. It produces **one** artifact, `docs/bugs/<bug_key>/bug-work-plan.md` (`docs/bug-work-plan-contract.md`), and ends with **one** human approval. It plans; it never implements, never creates task state, and never writes anywhere but that plan.
 
 The deterministic decisions all come from `scripts/analyze-bug.ts` (`start` · `scaffold` · `check`), which runs bug intake through `scripts/bug-intake.ts`. Never re-derive in prose what a helper decided. All three helpers always exit 0 and print one JSON object, so branch on its `outcome` / `ok`.
@@ -26,7 +28,7 @@ Do not narrate file reads, searches or helper calls; never echo helper JSON, nev
 Accept exactly one of:
 
 - **A QA bug.** `BUG-27`, `qa=BUG-27` or `qa=BUG-27,external=PAY-1182`, plus the QA repository path, `--qa-repo=<path>`. If the path is missing, ask the developer for it once. Never search sibling folders or guess a location.
-- **An external tracker bug.** `--external=<key>` (a tracker key, not a URL) plus `--report=<path>` (the report as JSON: `title`, `steps`, `expected`, `actual`, optionally `surfaces`, `found_in_build`, `environment`, `description`). Copy the ticket's environment field into `environment` verbatim. When the ticket names the affected OS or device, record it in `surfaces` as a plain id (`ios`, `android`, `tvos`, `android-tv`) — never invent one the ticket does not state. Keep the ticket's project key and name, components and labels for step 5.
+- **An external tracker bug.** `--external=<key>` (a tracker key, not a URL) plus `--report=<path>` (the report as JSON: `title`, `steps`, `expected`, `actual`, optionally `surfaces`, `found_in_build`, `environment`, `description`, `external_url`). `external_url` is the ticket's own link, copied verbatim from the ticket — omit it when the ticket gives none, and never build one from the key; it is kept with the evidence snapshot's provenance and linked in the QA handoff and the pull request. Copy the ticket's environment field into `environment` verbatim. When the ticket names the affected OS or device, record it in `surfaces` as a plain id (`ios`, `android`, `tvos`, `android-tv`) — never invent one the ticket does not state. Keep the ticket's project key and name, components and labels for step 5.
 - **A Dev-discovered bug.** `--origin=dev-review|dev-testing|production` plus `--report=<path>` in the same shape.
 
 - **A document** (Word, PDF, Markdown export). Extract the evidence from it **once**, into that JSON shape, saved outside `TARGET_ROOT` (the session's scratch directory); if a required field is missing or the extraction is uncertain, show what was extracted and ask the developer once, before anything is persisted. Pass it as `--report=<json>` with `--source-document=<the original file>` (provenance only). Hand-prepared structured evidence adds `--source-type=manual`. Later stages never reopen, re-read or re-extract the document.
@@ -73,9 +75,15 @@ Act on `outcome` exactly:
 | `BUG_PLAN_NEW` | No plan exists | Continue at step 4 and create the cycle-1 plan. |
 | `BUG_PLAN_INCOMPLETE` | The cycle-1 plan was scaffolded and its analysis is not finished — an interrupted run. Its frontmatter is valid and records the confirmed routing; it is an unapproved draft with no task state | Re-read step 4's Project Knowledge context (it asks nothing). Skip step 5 — the routing is the plan's own (`requires_confirmation: false`); never ask for it again or re-run platform detection — and skip step 6: never scaffold again. Continue at step 7 and finish the analysis in the existing draft. |
 | `BUG_PLAN_REGENERATE` | The evidence changed under an unapproved draft with no task state | Say which fields drifted (`plan.drift`), then continue at step 4 and regenerate the draft in place. |
-| `BUG_PLAN_AWAITING_APPROVAL` | A current draft exists, or the plan was edited after approval | Do **not** regenerate. Go straight to step 9 with the existing plan. |
+| `BUG_PLAN_AWAITING_APPROVAL` | A current draft exists, or the plan was edited after approval before any task of its cycle started (a pre-implementation revision — no new cycle is needed) | Do **not** regenerate. Run step 8's two checks on the plan as it is now, then step 9: the revised content needs its own approval; the earlier approval never covers it. |
 | `BUG_PLAN_APPROVED` | The plan is approved for its current fix cycle and still matches the evidence | Do **not** regenerate. Report the plan and its approval, then offer `next_command` (the cycle's next task, or the bug review once its tasks are done) as step 10 does. |
-| `BUG_PLAN_STALE` | The evidence changed under an approved plan, or under one already in implementation | **Stop.** Report `reason` and `plan.drift`. Reconciling a plan with work already approved or begun belongs to a later step. Nothing is regenerated. |
+| `BUG_PLAN_STALE` | The evidence or the plan changed under a cycle already handed to QA, or QA and the plan disagree about a failed build | **Stop.** Report `reason` and `plan.drift`. QA's re-test decides the next cycle. Nothing is regenerated. |
+| `BUG_REPLAN_REQUIRED` | The plan must change materially and its implementation began (`triggers`: `verification` — the cycle's verification failed and names `replan`; `drift` — the bug evidence changed; `reactivation` — a reactivated bug whose plan had been approved; `history-unverified` — after the approved content was recorded as unrecoverable) | Continue at step 3b: a **developer fix cycle**, decided by a human. Never edit the approved plan in place. |
+| `REPLAN_ACTIVE_RUN` | A replan is needed, and a task of the cycle is in progress | **Stop.** The run is finished or abandoned first (`/implement-task bug:<bug_key> <task> --abandon` — abandoning never needs a current approval). |
+| `APPROVED_CONTENT_CHANGED` | The approved plan was edited after approval, and that content was about to become a cycle's history | **Stop** and continue at step 3b with `recovery`: `restore-approved` when `recovery.recoverable` (the edits are preserved first), otherwise `accept-unverified-history`. Unapproved edits never become approved history. |
+| `BUG_CLOSED` | The bug was cancelled or abandoned (`disposition`) | **Stop.** Nothing is planned on a closed bug. If the developer wants to continue it, that is an explicit reactivation (step 3b). A QA reopen of a closed bug is reported (`reopened`) and is never an automatic reactivation. |
+| `SUPERSEDED_TERMINAL` | The bug was superseded (`disposition.superseded_by`) | **Stop.** Continue in the superseding bug. A superseded bug stays closed. |
+| `BUG_DISPOSITION_INVALID` · `BUG_DISPOSITION_MISSING` | The bug's lifecycle record (`docs/bugs/<bug_key>/bug-disposition.json`) does not verify, or it existed and is gone | **Stop** and report `reason` verbatim. Every gate fails closed until a verified record is restored (for example from git). The plugin never recreates or repairs it. |
 | `BUG_PLAN_INVALID` | The file at the plan path is not a valid plan for this bug — and not merely an unfinished scaffold (`BUG_PLAN_INCOMPLETE`) | **Stop.** Report `plan.errors`. The file is never overwritten. The developer may fix it or remove it and rerun. |
 
 **Canonical evidence (`evidence_snapshot`).** `start` also reports how this intake stands against `docs/bugs/<bug_key>/bug-report.json` (`docs/bug-work-plan-contract.md` § *Bug evidence snapshot*): `missing`, `current`, `differs` (with the `changed` fields) or `conflict`. When `start` succeeded on an explicit source, persist it:
@@ -138,6 +146,40 @@ Only a **verified reopen** (full QA context) after a fix this plan handed to QA 
 
    **Never edit an earlier cycle.** The Tasks section and every earlier `### Cycle k` are history.
 4. **Continue at step 8**, then step 9. Validate and check the whole plan. In the approval summary, put the new cycle first: what failed, why, the delta, the tasks and the verification. One approval binds the plan to the new fix cycle.
+
+## 3b. Lifecycle decisions — replan, close, supersede, reactivate, transfer, attest, recover
+
+These change a bug's lifecycle, and each is a **human decision about an exact state**. They are made only through `scripts/bug-transition.ts` (`docs/bug-work-plan-contract.md` § *Lifecycle transitions*). Each is two calls:
+
+```
+node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/bug-transition.ts" preview <transition> bug:<bug_key> --root "<TARGET_ROOT>" [params]
+node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/bug-transition.ts" apply   <transition> bug:<bug_key> --root "<TARGET_ROOT>" [params] --expect "<token>" --by "<name>" --reason "<reason>"
+```
+
+| Transition | When | Params |
+|---|---|---|
+| `replan` | `BUG_REPLAN_REQUIRED`, or the developer explicitly asks to re-plan an approved plan already in implementation (not handed to QA) | `--trigger verification\|drift\|decision\|reactivation\|history-unverified` (and the evidence source for `drift`) |
+| `close` | The developer cancels the bug (no task state) or abandons it (task state exists) — the kind is derived | — |
+| `supersede` | Another active bug carries this work | `--to bug:<key>` |
+| `reactivate` | A cancelled or abandoned bug continues (no new ticket is needed) | — |
+| `transfer` | A closed bug's remaining files move to an active bug whose **approved** current cycle states `**Incorporated from bug:<key>:** <behaviour> — files: … — tasks: …` | `--to bug:<key> --files <a,b>` |
+| `attest` | Readiness reports a closed bug's file as ambiguous (`attestable`) | `--file <path> --boundary index\|head` |
+| `restore-approved` · `accept-unverified-history` | `APPROVED_CONTENT_CHANGED` (`recovery`) | — |
+
+1. Run `preview`. It is read-only and needs no decision. If it refuses (`REPLAN_NOT_NEEDED`, `REPLAN_ACTIVE_RUN`, `CLOSE_ACTIVE_RUN`, `COVERAGE_MISSING`, `NOT_ATTESTABLE`, `TARGET_INVALID`, …), report `reason` and stop.
+2. Show the developer the preview's `consequences` and what it names (the cycle, the trigger, the files and their classes, for `attest` the exact `diff`), then ask **one specific question**:
+
+   ```
+   <Transition> bug:<bug_key>?
+   1. Yes — as: <your name>, because: <your reason>
+   2. No
+   ```
+
+3. Only an explicit choice of option 1, with the developer's own name and reason, authorises it. **"Continue", "yes" to a continuation question, silence, or an answer to any other question is not a decision.** Never infer the name; never write the reason for them.
+4. Run `apply` with the preview's `token` as `--expect`. `STATE_CHANGED` means the state moved after it was shown: nothing was written — preview again and ask again; never retry automatically. `LOCK_BUSY` means another helper is changing this bug: wait and preview again. `ALREADY_APPLIED` means the same decision was already applied (an interrupted run is completed).
+5. Nothing here reverts code, stages or unstages files, or deletes artifacts. After `close`, report the claimed files that still differ (`claims`): reverting them is the developer's separate action.
+
+After `replan`, the appended cycle is unfinished: rerun `start` — it is `BUG_CYCLE_INCOMPLETE` — and continue at step 3a, item 3 (the developer cycle's judgement labels and its `C<n>-T<m>` tasks), then steps 8 and 9. After `reactivate`, rerun `start`: a bug whose plan had been approved is `BUG_REPLAN_REQUIRED` (`reactivation`) — every gate refuses its old cycle; a never-approved draft continues as a draft. After `restore-approved` or `accept-unverified-history`, rerun `start`.
 
 ## 4. Project Knowledge
 
@@ -304,7 +346,7 @@ node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/bug-work-plan.ts" validate "<a
 node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/analyze-bug.ts" check <ref-args> --root "<TARGET_ROOT>"
 ```
 
-Both must report `ok: true`. The planning subagent fixes every reported problem in the plan and runs both again; this conversation runs both once more before step 9. Never present a plan that fails either.
+Both must report `ok: true`. The planning subagent fixes every reported problem in the plan and runs both again; this conversation runs both once more before step 9. Never present a plan that fails either. `check` may also return `warnings` that do not block. `NON_GOAL_SCOPE_CONFLICT` means a backticked path a non-goal names — in its lead-in or any nested bullet — is also listed for editing (a task's files touched or the affected files): the non-goal wins and the path is never in the approved edit scope. Resolve it in the plan (remove one of the two) before presenting it, or state it plainly in step 9.
 
 ## 9. One human approval
 
@@ -320,7 +362,13 @@ Present a concise summary:
 
 **When intake was partial, say first that QA ownership state is unverified, and list the warnings.**
 
-Then ask once, for the plan as written and for the approver's identity:
+First read the approval fingerprint of the plan exactly as you will present it:
+
+```
+node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/work-approval.ts" verify "<absolute plan path>"
+```
+
+Keep its `approval_fingerprint`. Then ask once, for the plan as written and for the approver's identity:
 
 ```
 Approve this Bug Work Plan for <bug_key>?
@@ -331,11 +379,12 @@ Approve this Bug Work Plan for <bug_key>?
 - **Approved.** Run:
 
   ```
-  node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/work-approval.ts" approve "<absolute plan path>" --by "<approver>"
+  node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/work-approval.ts" approve "<absolute plan path>" --by "<approver>" --fingerprint "<approval_fingerprint>"
   ```
 
   - The identity is the one the human gave. It is never inferred.
-  - The helper binds the approval to the plan's content, identity and cycle.
+  - The helper binds the approval to the plan's content, identity and cycle, and approves only the content whose fingerprint was presented: `FINGERPRINT_MISMATCH` means the plan changed after it was shown — present it again and ask again. `FINGERPRINT_REQUIRED` means the fingerprint was omitted.
+  - From fix cycle 2 on, it refuses earlier cycles that differ from their approved content (`HISTORY_CHANGED`, `HISTORY_UNVERIFIABLE`) and a closed or not-yet-replanned bug (`BUG_CLOSED`, `BUG_REPLAN_REQUIRED`, …). Report the refusal verbatim.
   - Never write `status` or any `approved_*` field yourself.
   - Report a refusal verbatim.
 - **Declined.** Leave the plan as a draft. Say that rerunning `/analyze-bug <ref>` resumes at approval without regenerating it. There is no next command.

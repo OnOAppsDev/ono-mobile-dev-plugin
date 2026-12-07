@@ -15,11 +15,13 @@ import { createHash } from "crypto";
 import { tmpdir } from "os";
 import { join, dirname } from "path";
 import * as Review from "./bug-review.ts";
-import { approveWorkPackage } from "./work-approval.ts";
+import { approveWorkPackage, approvalFingerprint } from "./work-approval.ts";
+import { approveThroughHistory } from "./bug-fixture.ts";
 import { writeTaskState, stateFilePath } from "./task-state.ts";
 import { splitDocument } from "./migrate-planning-doc.ts";
 import { generateVerification, recordVerification } from "./bug-verification.ts";
 import { COMMAND_STEP } from "./node-preflight.mjs";
+import { DEPENDENCY_STEP } from "./pre-pr.ts";
 
 const HERE = import.meta.dirname ?? __dirname;
 const REPO_ROOT = dirname(HERE);
@@ -39,7 +41,8 @@ const sha = (s: string | Buffer) => createHash("sha256").update(s).digest("hex")
 // Node.js preflight: every command that runs a plugin script now opens with the one canonical
 // preflight paragraph (scripts/node-preflight.mjs COMMAND_STEP). Pins are taken without it, so they
 // still prove every other byte of the command is unchanged.
-const withoutPreflight = (b: string | Buffer) => b.toString().replace(`${COMMAND_STEP}\n\n`, "");
+// 0.9.5 (DEV-24): the Pre-PR dependency notice is a verbatim shared step like the preflight, held to its text by pre-pr.test.ts; stripped the same way, so these pins still prove nothing else moved.
+const withoutPreflight = (b: string | Buffer) => b.toString().replace(`${COMMAND_STEP}\n\n`, "").replace(`${DEPENDENCY_STEP}\n\n`, "");
 const api = Review as any;
 const show = (r: any) => JSON.stringify([r?.outcome ?? r?.status, r?.reason, r?.reasons]);
 const W = "bug:BUG-43";
@@ -64,7 +67,7 @@ function repo(opts: { approve?: boolean; tasks?: boolean; plan?: string } = {}):
   writeFileSync(join(root, MAIN), "fun total() = 0\n");
   writeFileSync(join(root, TEST), "// tests\n");
   writeFileSync(p, opts.plan ?? PLAN);
-  if (opts.approve !== false) approveWorkPackage(p, { by: "dana" });
+  if (opts.approve !== false) approveThroughHistory(p);
   git(root, "init", "-q", "-b", "fix/bug-43");
   git(root, "config", "user.email", "t@t");
   git(root, "config", "user.name", "t");
@@ -202,7 +205,7 @@ try {
     check("11 verification evidence comes from task state", /## Verification Evidence[\s\S]*T2[\s\S]*regression `\.\/gradlew test --tests CheckoutTotalsTest` failed before the fix and passes after/.test(text));
     check("34 the review never writes task state", readFileSync(stateFilePath(base.root, W)).equals(stateBefore));
     // Bug Flow P1: the cycle's consolidated verification lives beside the review record.
-    check("33 the write is atomic — no temp file left behind", readdirSync(join(base.root, "docs/bugs/BUG-43")).sort().join(",") === "bug-work-plan.md,review-c1.md,verification-c1.md");
+    check("33 the write is atomic — no temp file left behind", readdirSync(join(base.root, "docs/bugs/BUG-43")).sort().join(",") === "approvals,bug-work-plan.md,review-c1.md,verification-c1.md"); // 2026-12-03, 0.9.5: + the approved-content snapshots (DEV-21/22)
     const v = V(base.root);
     check("6 a just-written record verifies fresh", v?.status === "fresh" && v.ok === true, show(v));
   }
@@ -254,7 +257,7 @@ try {
     const r2 = repo();
     record(r2.root, review(C(r2.root)));
     writeFileSync(r2.plan, readFileSync(r2.plan, "utf-8").replace("- **Risks:** stacked coupons [inference]; covered by the regression test.", "- **Risks:** stacked coupons [inference]."));
-    approveWorkPackage(r2.plan, { by: "dana" });
+    approveWorkPackage(r2.plan, { by: "dana", fingerprint: approvalFingerprint(readFileSync(r2.plan)) as string });
     const s3 = V(r2.root);
     check("30 a Bug Work Plan change (even re-approved) makes it stale", s3?.status === "stale" && s3.reasons.some((x: any) => x.code === "REVIEW_PLAN_CHANGED"), show(s3));
     const r2b = repo();

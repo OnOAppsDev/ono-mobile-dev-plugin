@@ -35,6 +35,8 @@ import { join } from "path";
 import { createHash } from "crypto";
 import { validateBugWorkPlan, bugWorkPlanPath } from "./bug-work-plan.ts";
 import { approvalFingerprint, verifyApproval } from "./work-approval.ts";
+import { lifecycleStop } from "./bug-lifecycle.ts";
+import { withBugLocks } from "./lifecycle-lock.ts";
 import { BUG_REPRO_CRITERION, DEFERRED_TO_CYCLE_VERIFICATION, bugKeyOf, stateFilePath } from "./task-state.ts";
 import { contentFingerprint, describeRepositoryFailure, isStoreArtifact, rowCells, taskRowsText } from "./task-resume.ts";
 import { planContext } from "./bug-implementation.ts";
@@ -203,6 +205,10 @@ export function reviewContext(req: { root: string; work: string }): Record<strin
   if (r.approval.status === "draft") return { ok: false, outcome: "BUG_PLAN_NOT_APPROVED", reason: "the Bug Work Plan is not approved", route };
   if (r.approval.status === "approval_stale") return { ok: false, outcome: "BUG_APPROVAL_STALE", reason: "the plan changed, or its cycle moved, after it was approved", route, reasons: r.approval.reasons };
   if (r.approval.status !== "approved") return { ok: false, outcome: "BUG_APPROVAL_INVALID", reason: "the plan's approval fields are incomplete or inconsistent", route };
+  // 0.9.5 (DEV-22): a closed bug (or an unreadable / vanished lifecycle record, or a reactivation
+  // still waiting for its new cycle) is never reviewed as current work.
+  const life = lifecycleStop(r.root, r.key, { planBuf: r.buf, fixCycle: r.fm.fix_cycle });
+  if (life !== null) return { ...life, route: life.route ?? route };
 
   const text = r.buf.toString("utf-8");
   // The current fix cycle's tasks only: a review is always of the current cycle (review-c<n>.md).
@@ -551,7 +557,12 @@ function main(): void {
   const [cmd, work] = positional;
   const root = flags.root ?? "";
   if (cmd === "context") print(reviewContext({ root, work }));
-  if (cmd === "record") print(writeReviewRecord({ root, work, review: flags.review ?? "" }));
+  if (cmd === "record") {
+    // 0.9.5: under the bug's lifecycle lock.
+    const key = bugKeyOf(work ?? "");
+    const run = () => writeReviewRecord({ root, work, review: flags.review ?? "" });
+    print(key === null || !root || !existsSync(root) ? run() : withBugLocks(realpathSync(root), [key], "bug-review record", run));
+  }
   if (cmd === "verify") print(verifyReviewRecord({ root, work }));
   print({ ok: false, outcome: "UNKNOWN_COMMAND", reason: "usage: bug-review.ts context|record|verify bug:<bug_key> --root <dir> [--review <file.json>]" });
 }

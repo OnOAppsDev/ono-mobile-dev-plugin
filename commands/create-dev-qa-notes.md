@@ -67,6 +67,7 @@ It always exits 0 and prints one JSON object; branch on `status`. See `docs/task
 - `accessibilityStatus: "applicable"` → the task recorded cited rules and mechanical checks. Report the cited IDs and the checks' results.
 - `accessibilityStatus: "notApplicable"` → report the recorded reason verbatim (a `tv` device type, or a surface with no accessibility relevance). Do not re-argue the decision.
 - `accessibilityStatus: "notRecorded"` → the task predates the accessibility contract, or never recorded it. Say exactly that. **This is never reported as "not applicable" and never as a pass** — nothing is known, and a handoff that implies otherwise is worse than one that admits the gap.
+- `accessibility.noMechanicalCheck` (0.9.5) → the implementer found no mechanical accessibility check for the change. Say so in Pending Verification with its `reason` verbatim and the cited rules; every one of them is in `qaVerificationDebt`. It is never a pass.
 - `qaVerificationDebt` → every entry is verification the plugin could not perform and QA now owns. Carry each into the handoff's Pending Verification section with its `domain`, `ruleId`, `requiredVerification`, `whyNotAutomatable` and `owner`. Entries are `pending` by construction; the plugin never records them discharged.
 - `developerVerificationDebt` → developer tests that could not be written or run (`domain: "developer-testing"`, `VERIFY-4`). That obligation stays with the developer: it is **never listed as owed to QA** and never goes in Pending Verification. Note it under Known Limitations as outstanding developer verification. Read the two lists from the store rather than filtering `verificationDebt` yourself.
 
@@ -156,7 +157,7 @@ Without a `bug:` prefix, nothing in this section applies: the feature handoff ab
    - **each Major finding**, with its id, location, rule, description and remediation;
    - the exact QA next action (`qa_next_action`).
 
-   When the bug has no QA bug id, say plainly that QA must create or bind a QA bug before `/register-build --fixes`. Then ask:
+   When the bug has no QA bug id, say plainly that QA must create or bind a QA bug before `/register-build --fixes`. Both are QA's steps (`qa_next_action_owner: "qa"`), run with the QA team's own plugin: the developer runs neither, does not need that plugin, and this plugin never registers a build. Then ask:
 
    ```
    Hand this bug fix to QA?
@@ -176,6 +177,6 @@ Without a `bug:` prefix, nothing in this section applies: the feature handoff ab
    **When declined**, the handoff stays a draft. Rerunning `/create-dev-qa-notes bug:<bug_key>` returns to this step without regenerating it.
 6. **Report:**
    - the handoff path and its status;
-   - the QA next action, for example `/register-build <build-id> --fixes bug:<qa_bug_id> --surfaces …`, run by QA once CI produces the build.
+   - the QA next action, for example `/register-build <build-id> --fixes bug:<qa_bug_id> --surfaces …`, run by QA — with the QA team's own plugin, not by the developer — once CI produces the build.
 
    Never edit `status` or any `approved_*` field by hand. This command never registers a build, never writes task state, the plan or the review record, and never creates a git commit. The human commits after reviewing the changes, with every hook applying unchanged.

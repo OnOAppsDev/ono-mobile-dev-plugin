@@ -18,7 +18,8 @@ import { createHash } from "crypto";
 import { tmpdir } from "os";
 import { join, dirname } from "path";
 import * as EA from "./edit-approval.ts";
-import { approveWorkPackage } from "./work-approval.ts";
+import { approveWorkPackage, approvalFingerprint } from "./work-approval.ts";
+import { approveThroughHistory } from "./bug-fixture.ts";
 import { writeTaskState, abandonTask } from "./task-state.ts";
 import { isStoreArtifact } from "./task-resume.ts";
 import { preflight, REQUIRED } from "./node-preflight.mjs";
@@ -81,7 +82,7 @@ function repo(o: { plan?: string; branch?: string } = {}): Repo {
     writeFileSync(join(root, f), "// v0\n");
   }
   writeFileSync(plan, o.plan ?? PLAN1);
-  approveWorkPackage(plan, { by: "dana" });
+  approveThroughHistory(plan);
   git(root, "init", "-q", "-b", o.branch ?? "fix/bug-43");
   git(root, "config", "user.email", "t@t");
   git(root, "config", "user.name", "t");
@@ -239,7 +240,7 @@ try {
     APPROVE(r);
     writeFileSync(r.plan, readFileSync(r.plan, "utf-8").replace("cart badge, tax rounding", "cart badge, tax rounding, analytics"));
     check("11 a stale plan approval invalidates the edit approval", asked(CHECK(r, TEST), "PLAN_APPROVAL_STALE"), show(CHECK(r, TEST)));
-    approveWorkPackage(r.plan, { by: "dana" });
+    approveWorkPackage(r.plan, { by: "dana", fingerprint: approvalFingerprint(readFileSync(r.plan)) as string });
     check("10 a changed (even re-approved) Bug Work Plan invalidates it", asked(CHECK(r, TEST), "PLAN_CHANGED"), show(CHECK(r, TEST)));
     check("18 resume after a changed plan requires a new approval", STATUS(r)?.active === false && APPROVE(r)?.ok === true && allowed(CHECK(r, TEST)));
   }
@@ -248,7 +249,7 @@ try {
     start(r, "T1");
     APPROVE(r);
     writeFileSync(r.plan, PLAN2);
-    approveWorkPackage(r.plan, { by: "dana" });
+    approveWorkPackage(r.plan, { by: "dana", fingerprint: approvalFingerprint(readFileSync(r.plan)) as string });
     check("12 a fix_cycle change invalidates the approval", asked(CHECK(r, TEST), "CYCLE_CHANGED"), show(CHECK(r, TEST)));
     check("13 a Cycle 1 approval cannot authorize Cycle 2", asked(CHECK(r, BANNER)) && STATUS(r)?.active === false);
     const recPath = join(r.root, "docs/tasks/bugs/BUG-43.cycle-approval.json");
