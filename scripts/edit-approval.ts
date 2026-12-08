@@ -50,7 +50,7 @@
 
 import { execFileSync } from "child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "fs";
-import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "path";
+import { basename, dirname, extname, isAbsolute, join, posix, relative, resolve, sep } from "path";
 import { createHash, randomBytes } from "crypto";
 import { validateBugWorkPlan, bugWorkPlanPath, labelledBlock } from "./bug-work-plan.ts";
 import { plainIdentityProblem, verifyApproval } from "./work-approval.ts";
@@ -129,8 +129,11 @@ function scopePath(raw: string): string | null {
   return t;
 }
 
-/** The conventional test files for a source file, by platform convention. Exact paths only — never a pattern. */
+/** The conventional test files for a source file, by platform convention. Exact paths only — never a pattern.
+ *  Scope paths are repository-relative with "/" on every platform, so these are built with path.posix: the
+ *  platform join would give "\\" on Windows and the test file would never match its scope entry. */
 function testsFor(p: string): string[] {
+  const { basename, dirname, extname, join } = posix;
   const ext = extname(p);
   const stem = basename(p, ext);
   const dir = dirname(p);

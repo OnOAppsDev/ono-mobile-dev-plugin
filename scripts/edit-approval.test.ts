@@ -16,7 +16,7 @@ import { execFileSync, spawnSync } from "child_process";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync, existsSync } from "fs";
 import { createHash } from "crypto";
 import { tmpdir } from "os";
-import { join, dirname, delimiter } from "path";
+import { join, dirname, delimiter, isAbsolute } from "path";
 import * as EA from "./edit-approval.ts";
 import { approveWorkPackage, approvalFingerprint } from "./work-approval.ts";
 import { approveThroughHistory, aliasesOf } from "./bug-fixture.ts";
@@ -540,6 +540,51 @@ try {
         check(`AL-6b (${kind}) …and through the alias too: the alias never moves a linked file inside`, outsideAsk(x), show(x));
       }
     }
+  }
+
+  /* ── 0.9.5 (PR #70 Windows CI): conventional test files, through the real hook ── */
+  // Scope paths are repository-relative with "/" on every platform. The derived test paths are built
+  // with path.posix, so on Windows they match too — and the derivation itself is unchanged: exactly
+  // the platform's conventional names, minus anything a non-goal names (exact or nested directory).
+  {
+    const TS = "web/src/checkout/total.ts";
+    const SWIFT = "CheckoutKit/Totals/Totals.swift";
+    const VM_ANDROID = "app/src/androidTest/java/com/acme/checkout/CheckoutViewModelTest.kt";
+    const intended = [VM_TEST, VM_ANDROID, "app/src/androidTest/java/com/acme/checkout/CheckoutTotalsTest.kt", "web/src/checkout/total.test.ts", "web/src/checkout/total.spec.ts", "CheckoutKitTests/TotalsTests.swift"];
+    const excluded = ["web/src/checkout/__tests__/total.test.ts", "CheckoutKitTests/Totals/TotalsTests.swift"];
+    const plan = PLAN1
+      .replace(`- **Affected files / areas:** \`${MAIN}\`, \`${VM}\``, `- **Affected files / areas:** \`${MAIN}\`, \`${VM}\`, \`${TS}\`, \`${SWIFT}\``)
+      .replace(`coupon validation (\`${NON_GOAL}\`)`, `coupon validation (\`${NON_GOAL}\`), web test helpers (\`web/src/checkout/__tests__/\`), the nested Swift suite (\`${excluded[1]}\`)`);
+    const r = repo({ plan });
+    const s = api.cycleScope?.({ root: r.root, work: W });
+    const paths: string[] = (s?.scope ?? []).map((e: any) => e.path);
+    check("CT-1 every scope path is repository-relative with \"/\" — never \"\\\"", paths.length > 0 && paths.every((p) => !p.includes("\\") && !isAbsolute(p)), JSON.stringify(paths));
+    check("CT-2 the conventional test files of every scoped source are in scope, as tests", intended.every((t) => s.scope.find((e: any) => e.path === t)?.kind === "test"), JSON.stringify(paths));
+    check("CT-3 the derivation is not broadened: exactly the intended test files were added", JSON.stringify(s.scope.filter((e: any) => e.kind === "test").map((e: any) => e.path).sort()) === JSON.stringify([...intended].sort()), JSON.stringify(s.scope.filter((e: any) => e.kind === "test")));
+    check("CT-4 a test path a non-goal names (exact, or under a non-goal directory) is never derived", excluded.every((t) => !paths.includes(t)), JSON.stringify(paths));
+    start(r, "T1");
+    APPROVE(r);
+    for (const t of intended) {
+      const h = hook(HOOK, edit(r, t));
+      check(`CT-5 hook: the conventional test file ${t} is allowed`, h.decision === "allow", JSON.stringify(h));
+    }
+    const asks: [string, string][] = [
+      ["web/src/checkout/__tests__/total.test.ts", "a conventional test under a non-goal directory"],
+      ["CheckoutKitTests/Totals/TotalsTests.swift", "a conventional test a non-goal names exactly"],
+      ["app/src/test/java/com/acme/checkout/CheckoutScreenTest.kt", "the test of an out-of-scope source"],
+      ["app/src/test/java/com/acme/coupon/CouponValidatorTest.kt", "the test of a non-goal source"],
+      ["app/src/test/java/com/acme/checkout/CheckoutViewModelTests.kt", "a name that is not the convention"],
+      ["app/src/test/java/com/acme/CheckoutViewModelTest.kt", "the conventional name in another directory"],
+      ["web/src/checkout/total.e2e.ts", "another suffix"],
+    ];
+    for (const [t, why] of asks) {
+      const h = hook(HOOK, edit(r, t));
+      check(`CT-6 hook: ${why} still asks (${t})`, h.decision === "ask", JSON.stringify([h.decision, h.reason.slice(0, 120)]));
+    }
+    const e = EXPAND(r, OUTSIDE);
+    check("CT-7 a recorded expansion covers exactly its file", e?.ok === true && hook(HOOK, edit(r, OUTSIDE)).decision === "allow", JSON.stringify(e));
+    check("CT-7 …never the expanded file's conventional test", hook(HOOK, edit(r, "app/src/test/java/com/acme/checkout/CheckoutScreenTest.kt")).decision === "ask");
+    check("CT-8 a conventional test file outside the repository is never allowed", api.checkEdit({ file: join(TMP, `elsewhere-ct-${n}`, VM_TEST), cwd: r.root }).decision === "ask");
   }
 } finally {
   rmSync(TMP, { recursive: true, force: true });

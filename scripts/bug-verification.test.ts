@@ -394,7 +394,10 @@ try {
     // 0.9.5 (Windows CI): these paths pass Windows' 260-character limit, which Git for Windows
     // enforces unless core.longpaths is on. Set in this throwaway repository only — never globally.
     git(r.root, "config", "core.longpaths", "true");
-    git(r.root, "add", "Pods");
+    // With core.autocrlf on (Git for Windows' default), adding 5,000 files prints one line-ending
+    // warning each on stderr — past execFileSync's 1 MiB default (ENOBUFS). This one add gets the
+    // 64 MiB buffer task-resume.test.ts uses; no Git configuration changes.
+    execFileSync("git", ["-C", r.root, "add", "Pods"], { encoding: "utf-8", maxBuffer: 64 * 1024 * 1024 });
     git(r.root, "commit", "-qm", "pods");
     check("large: the fixture's tree listing exceeds 1 MiB", Buffer.byteLength(execFileSync("git", ["-C", r.root, "ls-tree", "-r", "-z", "--full-tree", "HEAD"], { maxBuffer: 64 * 1024 * 1024 })) > 1024 * 1024);
     implemented(r);
@@ -431,7 +434,8 @@ try {
       // 2026-12-03, 0.9.5 — re-pinned on purpose (DEV-21/22): every verdict also requires the bug's lifecycle (closed, record invalid or missing, reactivation without its new cycle → never allow); approve/expand/revoke run under the bug's lock; a same-cycle correction approval (--task); unique temp names. Scope derivation and the per-edit rules are unchanged.
       // 2026-12-07, 0.9.5 — re-pinned on purpose (DEV-26.1): non-goals are read whole (labelledBlock from bug-work-plan.ts), a non-goal path overrides recorded expansions, and INVALID_APPROVAL names the scope paths that changed (scope_changes); everything else is unchanged (scope-nongoals.test.ts, edit-approval.test.ts).
       // 2026-12-07, 0.9.5 — re-pinned on purpose (PR #70 Windows CI): relativeTo reconciles only another spelling of the root itself (a Windows 8.3 short name, a letter case), by directory identity (device and inode) of an ancestor of the resolved file; the path below the root is used as written. Verdicts, scope and records are unchanged (edit-approval.test.ts AL-1–AL-6b).
-      "scripts/edit-approval.ts": "93c4e9e1129c5673b333be3b12473150ee240ad8d5a442f404a8faacfc7f2e65",
+      // 2026-12-08, 0.9.5 — re-pinned on purpose (PR #70 Windows CI, issue A): testsFor builds the conventional test paths with path.posix, so on Windows they are "/" paths that match their scope entries, as on every other platform; the derivation rules, non-goal exclusions, expansions and verdicts are unchanged (edit-approval.test.ts CT-1–CT-8).
+      "scripts/edit-approval.ts": "604e3f882d73da1e718df804fe15448510543c1275a0baed0da831209ce61a77",
       "agents/feature-implementer.md": "052fec8ac10f83b1b78a94eca52a0260be977fcd4c92c629db91fd66d7b49991",
     };
     for (const [f, h] of Object.entries(PINS)) check(`41 ${f} is unchanged (P0.3 and the shared implementer)`, sha(readFileSync(join(REPO_ROOT, f))) === h);
