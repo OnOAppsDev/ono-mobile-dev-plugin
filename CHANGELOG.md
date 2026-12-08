@@ -9,7 +9,9 @@ version below is the plugin's own `version` in
 
 ## [Unreleased]
 
-Bug Flow stabilization (0.9.5, in progress — not released): DEV-21 to DEV-30, with DEV-26.1. Feature Flow shares three of them — validation evidence (DEV-23), the early Pre-PR dependency notice (DEV-24) and the accessibility declaration (DEV-29); its approval architecture is unchanged. The approval fingerprint algorithm, the QA Plugin and the Inspector contracts are unchanged, and no runtime dependency on the Guardian, the Inspector or the QA Plugin is added.
+## [0.9.5] - 2026-12-08
+
+Bug Flow stabilization: DEV-21 to DEV-30, with DEV-26.1. Feature Flow shares three of them — validation evidence (DEV-23), the early Pre-PR dependency notice (DEV-24) and the accessibility declaration (DEV-29); its approval architecture is unchanged. The approval fingerprint algorithm, the QA Plugin and the Inspector contracts are unchanged, and no runtime dependency on the Guardian, the Inspector or the QA Plugin is added.
 
 ### Compatibility and migration
 
@@ -19,7 +21,8 @@ Bug Flow stabilization (0.9.5, in progress — not released): DEV-21 to DEV-30, 
 - **Pre-PR**: `PRE_PR_READY.python` is now `{ command, args, version, command_line }` (was a bare string); `verify`'s `regenerate` carries no interpreter. Python 3.7 or later is required for the PDF.
 - **Evidence snapshots** without `external_url` remain valid; one is recorded only when a snapshot is first written or its evidence changes.
 - **Bug lifecycle**: every lifecycle write needs a git repository (`LOCK_UNAVAILABLE` outside one); `bug-disposition.json`, `approvals/**` and `unapproved/**` are committed with the bug's documents.
-- **Guardian**: the integration contract (`docs/guardian-integration.md` § 11) awaits its owner's confirmation.
+- **Guardian**: use Guardian 0.9.0 or later with this release — its owner confirmed the integration contract (`docs/guardian-integration.md` § 11) against the release candidate. With Guardian 0.8.5, every bug PR is held back until its lifecycle records are committed by hand.
+- **Commit readiness** (`pr-readiness.ts check --boundary staged`) is answered only with `boundary: "staged"`. A plugin older than 0.9.5 ignores the flag and answers the pull-request question with no `boundary` field; consumers must never read such an answer as commit readiness (`docs/pr-readiness-contract.md` § Compatibility).
 
 ### Fixed
 
@@ -50,7 +53,7 @@ Bug Flow stabilization (0.9.5, in progress — not released): DEV-21 to DEV-30, 
 - **Same-cycle correction approval** (`edit-approval.ts approve … --task <id>`): only for a completed cycle, for one task; it never authorises another task, its scope cannot be expanded for another task, and it is consumed when that task completes again.
 - **Transfer coverage is verified:** the cycle's verification generates an `incorporated` item per `Incorporated from` line, and a transfer is valid only with it passed. A developer cycle's checklist gets a `developer-replan` item instead of a bogus "QA re-test of build none".
 - **Lifecycle record rollback:** a record that does not extend its committed or staged copy (an earlier valid prefix put back) is invalid. Lifecycle writes refuse a symlinked bug, approvals or unapproved directory. Outside a git repository (no git common directory) every lifecycle write fails closed (`LOCK_UNAVAILABLE`).
-- **Guardian:** the proposed 0.9.5 integration contract is in `docs/guardian-integration.md` § 11 — not yet confirmed by its owner.
+- **Guardian:** the 0.9.5 integration contract (`docs/guardian-integration.md` § 11) is confirmed by its owner for Guardian 0.9.0.
 
 ## [0.9.4] - 2026-11-29
 

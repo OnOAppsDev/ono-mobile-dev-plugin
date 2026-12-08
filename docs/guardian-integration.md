@@ -168,7 +168,7 @@ The contract version changes only on a breaking change, and the plugin then answ
 
 ## 11. Bug lifecycle — 0.9.5 integration contract (DEV-21 / DEV-22)
 
-**Status: proposed to the Guardian owner; not yet confirmed.** Nothing in the Guardian was changed.
+**Status: confirmed by the Guardian owner for Guardian 0.9.0**, tested against this plugin at `0006862` (the Guardian's `docs/dev-095-integration.md`; combined suite `tests/dev-plugin-integration.sh`). The combined validation on the final 0.9.5 candidate and the Windows session remain release steps.
 The Dev Plugin's guarantees below are deterministic and hold without the Guardian; the Guardian's
 part is listed separately and is a **release** requirement, not an implementation one.
 
@@ -197,7 +197,7 @@ part is listed separately and is a **release** requirement, not an implementatio
 
 **E. Commit and pull-request enforcement.**
 - Plugin: `pr-readiness.ts check --contract 1 --boundary staged` answers the commit question (`ready_for_commit`, `CLOSED_WORK_STAGED`); the default answers the pull-request question (`CLOSED_WORK_IN_PR` …). Neither stages, unstages, reverts or deletes anything.
-- Guardian: query `--boundary staged` **before** committing and refuse on its blockers; keep querying the default before push and pull request. Commit hygiene must include `bug-disposition.json`, `approvals/**` and `unapproved/**` with the bug's documents (`documents.required` lists them), and ignore `.git/ono-locks/` (inside the git directory, never a repository file).
+- Guardian: query `--boundary staged` **before** committing and refuse on its blockers; keep querying the default before push and pull request. Treat an answer as commit readiness only with `boundary: "staged"`, `ready_for_commit: true` and no blockers: a plugin older than 0.9.5 ignores `--boundary staged` and answers the pull-request question with no `boundary` field, which is never a commit answer (`pr-readiness-contract.md` § Compatibility). Commit hygiene must include `bug-disposition.json`, `approvals/**` and `unapproved/**` with the bug's documents (`documents.required` lists them), and ignore `.git/ono-locks/` (inside the git directory, never a repository file).
 - **Limit:** the plugin cannot see a developer's own `git commit`; the commit boundary is enforced only where the Guardian (or the developer) asks it. The pull-request boundary is deterministic.
 
 **F. Version compatibility.** To confirm for Guardian 0.8.5: (1) how it treats unknown outcomes and fields — it must stop, not continue; (2) whether its allowance blocks the new helpers or arguments; (3) whether it can run a pre-commit readiness query; (4) A. Dev Plugin work proceeds independently; routing, allowances, commit blocking and combined validation need both plugins and are release blockers. A coordinated Guardian release is likely.
