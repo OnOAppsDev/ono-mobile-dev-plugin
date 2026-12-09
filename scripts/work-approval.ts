@@ -9,7 +9,11 @@
  * Any edit to them, or a new fix cycle, leaves the approval stale until a human approves
  * again. Approval validity never depends on a clock.
  *
- * One kind today, `bug-work-plan` (docs/bug-work-plan-contract.md, "Approval"). Every
+ * 0.9.6 (DEV-16 B1): the Feature Flow kinds (feature-analysis, dd, feature-plan, feature-qa-handoff)
+ * are defined in feature-approval.ts (docs/feature-approval-contract.md); this CLI hands `--kind
+ * <feature kind>` to it. This module's library functions and the bug kind are unchanged.
+ *
+ * One bug kind, `bug-work-plan` (docs/bug-work-plan-contract.md, "Approval"). Every
  * kind-specific choice is held in PACKAGES, so another work package can be added there:
  *   - how to validate the package;
  *   - which frontmatter fields are bound;
@@ -41,8 +45,8 @@ import { readFileSync, writeFileSync, renameSync, unlinkSync, existsSync, statSy
 import { execFileSync } from "child_process";
 import { createHash, randomBytes } from "crypto";
 import { basename, dirname, join, relative, resolve, sep } from "path";
-import { fingerprintBody, splitDocument, splitValueAndComment } from "./migrate-planning-doc.ts";
-import { canonical } from "./qa-release-gate.ts";
+import { fingerprintBody, splitDocument } from "./migrate-planning-doc.ts";
+import { fingerprintPayload, plainIdentityProblem, rewriteFrontmatterValues } from "./approval-core.ts";
 import { validateBugWorkPlan } from "./bug-work-plan.ts";
 import { sectionFingerprints } from "./task-resume.ts";
 import { readDisposition } from "./bug-disposition.ts";
@@ -52,6 +56,11 @@ import { withBugLocks } from "./lifecycle-lock.ts";
 import { writeStdout } from "./write-output.ts";
 
 const sha = (b: string | Buffer): string => `sha256:${createHash("sha256").update(b).digest("hex")}`;
+
+// 0.9.6 (DEV-16 B1): moved unchanged to approval-core.ts, shared with feature-approval.ts (the only
+// addition, rewriteFrontmatterValues' optional insertAfter, is never used by a bug caller);
+// re-exported here so every existing caller is unchanged.
+export { fingerprintPayload, plainIdentityProblem, rewriteFrontmatterValues };
 
 /** The frontmatter values approval writes, in order. Nothing else is ever written. */
 export const APPROVAL_FIELDS = ["status", "approved_by", "approved_fingerprint", "approved_cycle"] as const;
@@ -116,11 +125,6 @@ export function approvalPayload(buf: Buffer, kind = "bug-work-plan"): { algorith
   return { algorithm: pkg.algorithm, body: fingerprintBody(buf) as string, leading: sha(split.leading), fields };
 }
 
-/** sha256 over the canonical JSON (keys sorted recursively, no whitespace) of the payload. */
-export function fingerprintPayload(payload: Record<string, unknown>): string {
-  return sha(canonical(payload));
-}
-
 export function approvalFingerprint(buf: Buffer, kind = "bug-work-plan"): string | null {
   const p = approvalPayload(buf, kind);
   return p === null ? null : fingerprintPayload(p);
@@ -173,59 +177,8 @@ export function verifyApproval(buf: Buffer, kind = "bug-work-plan"): Record<stri
 
 /* --------------------------------------------------------------- approve */
 
-/**
- * A plain identity that survives a YAML scalar unchanged: a letter or digit first, then
- * letters, digits, spaces, `. _ @ + -`, at most 100 characters. No `#` (a comment), no
- * `:`, no line break, and not a placeholder.
- */
-const APPROVER = /^[A-Za-z0-9][A-Za-z0-9 ._@+-]{0,99}$/;
-const PLACEHOLDERS = new Set(["null", "none", "n/a", "na", "tbd", "todo", "true", "false", "yes", "no"]);
-
-/** Why `by` is not an explicit, plain human identity — or null when it is. Shared by every approval. */
-export function plainIdentityProblem(by: string | undefined): { code: string; message: string } | null {
-  if (by === undefined || by.trim() === "") return { code: "APPROVER_REQUIRED", message: "approval needs an explicit human identity (--by <identity>); the approver is never inferred" };
-  if (by !== by.trim() || !APPROVER.test(by) || PLACEHOLDERS.has(by.toLowerCase())) {
-    return { code: "APPROVER_INVALID", message: `approver ${JSON.stringify(by)} is not a plain identity (letters, digits, spaces, . _ @ + -; at most 100 characters)` };
-  }
-  return null;
-}
-
 function refuse(code: string, message: string, extra: Record<string, unknown> = {}): Record<string, any> {
   return { ok: false, status: "invalid", code, error: message, changed: false, ...extra };
-}
-
-/** Rebuild a document from its split parts the way the migration framework writes one. */
-function assemble(split: { leading: Buffer; open: string; inner: string[]; close: string; body: Buffer; eol: string }, inner: string[]): Buffer {
-  return Buffer.concat([split.leading, Buffer.from([split.open, ...inner, split.close].join(split.eol) + split.eol, "utf-8"), split.body]);
-}
-
-/**
- * Set frontmatter values in place, byte-faithfully: each key must appear exactly once, each
- * line keeps its comment, and the body and the text above the frontmatter are asserted
- * byte-identical. Pure — the caller writes the result. Shared by every approval writer.
- */
-export function rewriteFrontmatterValues(buf: Buffer, values: Record<string, string>): { ok: true; buf: Buffer } | { ok: false; code: string; message: string } {
-  const split = splitDocument(buf);
-  if ("error" in split) return { ok: false, code: "FRONTMATTER_UNREWRITABLE", message: split.error };
-  if (!assemble(split, split.inner).equals(buf)) {
-    return { ok: false, code: "FRONTMATTER_UNREWRITABLE", message: "the frontmatter block cannot be rewritten byte-faithfully (mixed line endings?)" };
-  }
-  const seen: Record<string, number> = {};
-  const inner = split.inner.map((raw) => {
-    const m = /^([A-Za-z_][A-Za-z0-9_]*):(.*)$/.exec(raw);
-    if (!m || !(m[1] in values)) return raw;
-    seen[m[1]] = (seen[m[1]] ?? 0) + 1;
-    const { comment } = splitValueAndComment(m[2]);
-    return `${m[1]}: ${values[m[1]]}${comment ? ` ${comment}` : ""}`;
-  });
-  const wrong = Object.keys(values).filter((f) => seen[f] !== 1);
-  if (wrong.length) return { ok: false, code: "FRONTMATTER_UNREWRITABLE", message: `each field must appear exactly once in the frontmatter: ${wrong.join(", ")}` };
-  const out = assemble(split, inner);
-  const outSplit = splitDocument(out);
-  if ("error" in outSplit || !outSplit.body.equals(split.body) || !outSplit.leading.equals(split.leading)) {
-    return { ok: false, code: "BODY_CHANGED", message: "body-preservation assertion failed" };
-  }
-  return { ok: true, buf: out };
 }
 
 /* ------------------------------------------------- approved-content snapshots */
@@ -473,6 +426,9 @@ export function approveWorkPackage(path: string, options: { by?: string; kind?: 
 
 /* --------------------------------------------------------------------- CLI */
 
+/** The feature kinds the CLI hands to feature-approval.ts (a test pins this equal to its FEATURE_KIND_NAMES). */
+export const FEATURE_KINDS_CLI: ReadonlySet<string> = new Set(["feature-analysis", "dd", "feature-plan", "feature-qa-handoff"]);
+
 function main(): void {
   const args = process.argv.slice(2);
   const flag = (name: string): string | undefined => {
@@ -485,6 +441,12 @@ function main(): void {
   };
   const [cmd, path] = args;
   const kind = flag("kind") ?? "bug-work-plan";
+  // 0.9.6 (DEV-16 B1): the feature kinds live in feature-approval.ts (no bug module on their path);
+  // loaded only for them, so the bug path is unchanged.
+  if (FEATURE_KINDS_CLI.has(kind)) {
+    import("./feature-approval.ts").then((m) => print(m.featureCli(args)));
+    return;
+  }
   if (cmd !== "verify" && cmd !== "approve") print(refuse("UNKNOWN_COMMAND", "usage: work-approval.ts verify <path> | approve <path> --by <identity> --fingerprint <approval_fingerprint> [--kind bug-work-plan]"));
   if (!path || path.startsWith("--")) print(refuse("MISSING_ARGUMENT", `${cmd} needs <path>`));
   if (cmd === "approve") {

@@ -32,13 +32,20 @@
  *              reused pid) is reported with the documented manual procedure; the helper never
  *              decides it.
  *
- * Namespaces: `bug` today. The primitive is keyed by namespace so a future feature-level lock
- * (DEV-16) can reuse it unchanged.
+ * Namespaces: `bug` (0.9.5) and `feature` (0.9.6, DEV-16). The bug namespace is unchanged: its key
+ * is the bug key, folded, and its lock files, outcomes and CLI output are exactly 0.9.5's.
+ * A feature's lock is keyed by a HASH of its slug — featureLockKey(slug) = "f" + the first 32 hex
+ * digits of sha256(fold(slug)) — so every slug a feature may have (up to 128 characters) names one
+ * fixed-length key, and the same feature written in another case shares that lock, as its
+ * task-state file does on a case-insensitive filesystem. Only withFeatureLock (and the CLI's
+ * `feature:<slug>`) compute that key; nothing calls acquire(…, "feature", …) directly. One process
+ * holds at most one acquisition of a feature lock: a nested attempt is LOCK_NESTED at once, never a
+ * wait on itself. The owner record's `op` names `feature:<slug>`, so status shows which feature.
  *
  * Always exits 0 and prints one JSON object.
  *
- *   node --no-warnings scripts/lifecycle-lock.ts status  bug:<bug_key> --root <TARGET_ROOT>
- *   node --no-warnings scripts/lifecycle-lock.ts recover bug:<bug_key> --root <TARGET_ROOT> --expect <sha256 of the lock bytes>
+ *   node --no-warnings scripts/lifecycle-lock.ts status  bug:<bug_key> | feature:<slug> --root <TARGET_ROOT>
+ *   node --no-warnings scripts/lifecycle-lock.ts recover bug:<bug_key> | feature:<slug> --root <TARGET_ROOT> --expect <sha256 of the lock bytes>
  */
 
 import { execFileSync } from "child_process";
@@ -50,7 +57,9 @@ import { writeStdout } from "./write-output.ts";
 
 export const LOCK_SCHEMA = 1;
 const KEY = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
-const NAMESPACES = new Set(["bug"]);
+const NAMESPACES = new Set(["bug", "feature"]);
+/** A feature slug, exactly as feature-docs.ts FEATURE_SLUG (a test pins the two equal; kept here so the lock imports no planning module). */
+export const FEATURE_SLUG = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
 export type LockOwner = { schema: number; token: string; pid: number; host: string; platform: string; pid_ns: string | null; op: string };
 export type LockFailure = { ok: false; outcome: string; reason: string; [k: string]: unknown };
@@ -76,6 +85,12 @@ export function pidNamespace(): string | null {
 /** ASCII-only case folding: two keys a case-insensitive filesystem maps to one file share one lock. */
 export const foldKey = (k: string) => k.replace(/[A-Z]/g, (c) => c.toLowerCase());
 
+/** The lock key of a feature: "f" + 32 hex digits of sha256 over the folded slug. Null for a slug that is not a feature slug. */
+export function featureLockKey(slug: string): string | null {
+  if (typeof slug !== "string" || !FEATURE_SLUG.test(slug)) return null;
+  return `f${createHash("sha256").update(foldKey(slug)).digest("hex").slice(0, 32)}`;
+}
+
 /**
  * The repository's lock directory, <git common dir>/ono-locks — or null when the git common
  * directory cannot be established (not a git repository, git missing, a broken .git). Callers then
@@ -97,6 +112,8 @@ export function lockDir(root: string): string | null {
 /** The lock path for one work item, or null when the key is not path-safe. */
 export function lockPath(dir: string, namespace: string, key: string): string | null {
   if (!NAMESPACES.has(namespace) || !KEY.test(key) || key.includes("..")) return null;
+  // 0.9.6: a feature lock is named only by its hashed key (featureLockKey), never by a raw name.
+  if (namespace === "feature" && !/^f[0-9a-f]{32}$/.test(key)) return null;
   return join(dir, `${namespace}-${foldKey(key)}.lock`);
 }
 
@@ -178,7 +195,11 @@ const busyWait = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuff
 /** Acquires one lock, retrying for at most `waitMs`. Never removes an existing lock. */
 export function acquire(root: string, namespace: string, key: string, op: string, waitMs = 2000): HeldLock | LockFailure {
   const dir = lockDir(root);
-  if (dir === null) return { ok: false, outcome: "LOCK_UNAVAILABLE", reason: `the git common directory of ${root} cannot be established (not a git repository, or git is unavailable) — the Bug Flow's lifecycle state is changed only under its lock there; nothing was written` };
+  if (dir === null) {
+    return namespace === "feature"
+      ? { ok: false, outcome: "LOCK_UNAVAILABLE", reason: `the git common directory of ${root} cannot be established (not a git repository, or git is unavailable) — Feature Flow approval and implementation need a Git repository: a feature's lifecycle state is changed only under its lock there; nothing was written` }
+      : { ok: false, outcome: "LOCK_UNAVAILABLE", reason: `the git common directory of ${root} cannot be established (not a git repository, or git is unavailable) — the Bug Flow's lifecycle state is changed only under its lock there; nothing was written` };
+  }
   const path = lockPath(dir, namespace, key);
   if (path === null) return { ok: false, outcome: "LOCK_KEY_INVALID", reason: `"${namespace}:${key}" cannot name a lock` };
   try {
@@ -247,6 +268,34 @@ export function withBugLocks<T>(root: string, keys: string[], op: string, fn: (h
   }
 }
 
+/** The feature locks this process holds right now, by key: a second acquisition is a programming error. */
+const heldFeatureKeys = new Set<string>();
+
+/**
+ * Runs `fn` holding one feature's lock (0.9.6, DEV-16). Taken only at a CLI entry point, never
+ * inside a library function, for exactly one operation. Fails closed — never runs `fn` unlocked:
+ *   LOCK_KEY_INVALID  the slug is not a feature slug;
+ *   LOCK_NESTED       this process already holds this feature's lock (immediately; no wait on itself);
+ *   LOCK_UNAVAILABLE  no git common directory (Feature Flow needs a Git repository);
+ *   LOCK_BUSY         another helper holds it (bounded wait, then the owner is named — never removed).
+ * Every failure names the feature and the recovery route (`status`, `recover --expect`).
+ */
+export function withFeatureLock<T>(root: string, slug: string, op: string, fn: (held: HeldLock) => T): T | LockFailure {
+  const key = featureLockKey(slug);
+  const route = { status: `lifecycle-lock.ts status feature:${slug} --root <dir>`, recover: `lifecycle-lock.ts recover feature:${slug} --root <dir> --expect <lock_bytes_sha256 from status>` };
+  if (key === null) return { ok: false, outcome: "LOCK_KEY_INVALID", reason: `${JSON.stringify(slug)} is not a feature slug, so it cannot name a lock`, feature: slug };
+  if (heldFeatureKeys.has(key)) return { ok: false, outcome: "LOCK_NESTED", reason: `this process already holds the lock of feature:${slug} — a nested acquisition is a programming error; nothing was done`, feature: slug };
+  const got = acquire(root, "feature", key, `${op} feature:${slug}`);
+  if ("ok" in got) return { ...got, feature: slug, ...(got.outcome === "LOCK_BUSY" ? { route } : {}) };
+  heldFeatureKeys.add(key);
+  try {
+    return fn(got);
+  } finally {
+    heldFeatureKeys.delete(key);
+    release(got);
+  }
+}
+
 /* ------------------------------------------------------------- status · recover */
 
 export function lockStatus(root: string, namespace: string, key: string): Record<string, any> {
@@ -264,17 +313,17 @@ export function lockStatus(root: string, namespace: string, key: string): Record
     lock_path: path,
     lock_bytes_sha256: sha(bytes),
     owner,
-    assessment: assess(owner),
+    assessment: assess(owner, namespace),
     recovery_guard: guard === null ? null : { owner: readOwner(guard) },
   };
 }
 
 /** What the helper can establish about a lock's owner — never more. */
-function assess(owner: LockOwner | null): { owner_state: string; recoverable_by_helper: boolean; manual_procedure: string | null } {
+function assess(owner: LockOwner | null, namespace = "bug"): { owner_state: string; recoverable_by_helper: boolean; manual_procedure: string | null } {
   const manual = (why: string) => ({
     owner_state: why,
     recoverable_by_helper: false,
-    manual_procedure: "Make sure no plugin helper of this repository is running for this bug — on every machine and environment that shares this repository's .git directory (another host, WSL, a container) — then delete the lock file by hand. The plugin never decides this for you.",
+    manual_procedure: `Make sure no plugin helper of this repository is running for this ${namespace === "feature" ? "feature" : "bug"} — on every machine and environment that shares this repository's .git directory (another host, WSL, a container) — then delete the lock file by hand. The plugin never decides this for you.`,
   });
   if (owner === null) return manual("unknown — the lock is empty or its owner record is malformed (interrupted creation, or an older writer)");
   if (owner.host !== hostname()) return manual(`owned on another host (${owner.host}) — a pid there cannot be checked from here`);
@@ -309,7 +358,7 @@ export function recoverLock(root: string, namespace: string, key: string, expect
     if (bytes === null) return { ok: true, outcome: "UNLOCKED", changed: false, reason: "there is no lock to recover" };
     if (sha(bytes) !== expect) return { ok: false, outcome: "STATE_CHANGED", reason: "the lock is not the one that was inspected — check its status again", lock_bytes_sha256: sha(bytes) };
     const owner = readOwner(bytes);
-    const a = assess(owner);
+    const a = assess(owner, namespace);
     if (!a.recoverable_by_helper) return { ok: false, outcome: "LOCK_OWNER_NOT_PROVEN_GONE", reason: a.owner_state, owner, manual_procedure: a.manual_procedure };
     unlinkSync(path);
     return { ok: true, outcome: "LOCK_RECOVERED", changed: true, removed_owner: owner };
@@ -347,13 +396,23 @@ function main(): void {
     process.exit(0);
   };
   const [cmd, work] = args;
-  const m = /^bug:(.+)$/.exec(work ?? "");
+  const usage = "usage: lifecycle-lock.ts status|recover bug:<bug_key> | feature:<slug> --root <dir> [--expect <sha256>]";
+  const m = /^(bug|feature):(.+)$/.exec(work ?? "");
   const root = flag("root");
-  if (!m || !root || !existsSync(root)) print({ ok: false, outcome: "USAGE", reason: "usage: lifecycle-lock.ts status|recover bug:<bug_key> --root <dir> [--expect <sha256>]" });
+  if (!m || !root || !existsSync(root)) print({ ok: false, outcome: "USAGE", reason: usage });
   const r = realpathSync(root as string);
-  if (cmd === "status") print(lockStatus(r, "bug", (m as RegExpExecArray)[1]));
-  if (cmd === "recover") print(recoverLock(r, "bug", (m as RegExpExecArray)[1], flag("expect")));
-  print({ ok: false, outcome: "UNKNOWN_COMMAND", reason: "usage: lifecycle-lock.ts status|recover bug:<bug_key> --root <dir> [--expect <sha256>]" });
+  const [, ns, name] = m as RegExpExecArray;
+  if (ns === "bug") {
+    if (cmd === "status") print(lockStatus(r, "bug", name));
+    if (cmd === "recover") print(recoverLock(r, "bug", name, flag("expect")));
+  } else {
+    // 0.9.6: a feature names its lock by slug; the hashed key is computed only here and in withFeatureLock.
+    const key = featureLockKey(name);
+    if (key === null) print({ ok: false, outcome: "LOCK_KEY_INVALID", reason: `${JSON.stringify(name)} is not a feature slug`, work: `feature:${name}` });
+    if (cmd === "status") print({ work: `feature:${name}`, ...lockStatus(r, "feature", key as string) });
+    if (cmd === "recover") print({ work: `feature:${name}`, ...recoverLock(r, "feature", key as string, flag("expect")) });
+  }
+  print({ ok: false, outcome: "UNKNOWN_COMMAND", reason: usage });
 }
 
 const invokedDirectly = typeof process !== "undefined" && process.argv[1] !== undefined && /lifecycle-lock\.ts$/.test(realpathSync(process.argv[1]));

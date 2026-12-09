@@ -9,6 +9,29 @@ version below is the plugin's own `version` in
 
 ## [Unreleased]
 
+0.9.6 in progress, not released. DEV-16 (Feature Flow approval), package B1: the foundation only. No Feature Flow command uses it yet; feature documents are still approved by setting `status` until B2.
+
+### Added
+- **Feature approval foundation** (`scripts/feature-approval.ts`, [`docs/feature-approval-contract.md`](docs/feature-approval-contract.md)), reached through `work-approval.ts --kind feature-analysis | dd | feature-plan`:
+  - **Content-bound approval:** each document is approved for its content and its upstream's content. Approving a Design binds the analysis it was written from; approving the Dev Plan and Task Breakdown, as one set, binds the Design.
+  - **Statuses:** `legacy_unbound` for documents approved before 0.9.6 (never treated as approved), `partial` for an interrupted set approval, and `APPROVAL_INCOMPLETE` for hand-written approvals.
+  - **Writes:** byte-faithful key insertion; compare-before-write; a set rollback that never overwrites someone else's change (`ROLLBACK_CONFLICT_PRESERVED`).
+  - **`feature-qa-handoff`** is registered and refused until a later package.
+- **Feature lifecycle lock** (`lifecycle-lock.ts`):
+  - namespace `feature`, keyed by a hash of the slug, so every slug length and case shares one lock;
+  - `withFeatureLock` with `LOCK_NESTED`;
+  - `status` and `recover feature:<slug>`;
+  - outside a Git repository, feature approval is `LOCK_UNAVAILABLE`.
+- **`scripts/approval-literals.test.ts`:** the bug approval fingerprint pinned as 0.9.5 literals (LF, CRLF, quoted fields, unsorted surfaces, a lifecycle marker), checked against an independent re-implementation.
+
+### Changed
+- **Shared approval helpers moved, unchanged:** the helpers every approval shares (`fingerprintPayload`, `plainIdentityProblem`, `rewriteFrontmatterValues`) moved byte-for-byte to `scripts/approval-core.ts` and are re-exported by `work-approval.ts`. The bug approval and its fingerprint are unchanged.
+- **Optional key insertion:** `rewriteFrontmatterValues` gained an optional key insertion, used only by feature approvals.
+
+### Limits
+- **Detection only:** feature approval detects changed content but can't restore earlier approved content (snapshots: DEV-32).
+- **External editors:** the lock and compare-before-write don't protect against an editor writing between the final compare and the rename.
+
 ## [0.9.5] - 2026-12-08
 
 Bug Flow stabilization: DEV-21 to DEV-30, with DEV-26.1. Feature Flow shares three of them — validation evidence (DEV-23), the early Pre-PR dependency notice (DEV-24) and the accessibility declaration (DEV-29); its approval architecture is unchanged. The approval fingerprint algorithm, the QA Plugin and the Inspector contracts are unchanged, and no runtime dependency on the Guardian, the Inspector or the QA Plugin is added.
