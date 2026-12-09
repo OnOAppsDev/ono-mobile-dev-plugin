@@ -278,8 +278,8 @@ const SECTIONS = [
   // Existing migration fixtures and templates are byte-identical to before this step.
   const dir = join(HERE, "fixtures/planning-docs");
   const digest = sha(readdirSync(dir).sort().map((f) => `${f}\0${createHash("sha256").update(readFileSync(join(dir, f))).digest("hex")}`).join("\n"));
-  // Re-pinned for the 0.9.4 release: the fixtures' migrated_by stamp follows PLUGIN_VERSION.
-  check("22 existing migration fixtures are byte-identical", digest === "sha256:034130143944ad4cdef0e131f62b6ff12666e774c812dbd9970285bfb61a2097", digest);
+  // Re-pinned for the 0.9.5 release (2026-12-08): only the fixtures' migrated_by stamp moved, as it follows PLUGIN_VERSION.
+  check("22 existing migration fixtures are byte-identical", digest === "sha256:c95c006d11a3ce848986fb61d1c67000f2de17e90a551a3760d88d5dc81294ee", digest);
   const TEMPLATES: Record<string, string> = {
     "feature-analysis-template.md": "2bba7fc13a75acd08f423752f7b9fe41347f98f8b870261cbafa5650cb8f52d9",
     "dd-template.md": "2f8b8229b858c62087485366f6dddc7e1a0139f6a0d2123117b377a884227933",

@@ -849,6 +849,9 @@ const specEvidence = (spec: string, content = "Users unlock with Face ID.") => (
   g("init", "-q", "-b", "main");
   g("config", "user.email", "t@t");
   g("config", "user.name", "t");
+  // 0.9.5 (Windows CI): these paths pass Windows' 260-character limit, which Git for Windows
+  // enforces unless core.longpaths is on. Set in this throwaway repository only — never globally.
+  g("config", "core.longpaths", "true");
   const dir = join(root, "Pods/VendoredSDK.framework/Headers/Internal/Generated");
   mkdirSync(dir, { recursive: true });
   for (let i = 0; i < 5000; i++) writeFileSync(join(dir, `${String(i).padStart(5, "0")}_${"x".repeat(150)}.h`), "// header\n");

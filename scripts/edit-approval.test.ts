@@ -13,12 +13,13 @@
  */
 
 import { execFileSync, spawnSync } from "child_process";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync, existsSync } from "fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync, existsSync } from "fs";
 import { createHash } from "crypto";
 import { tmpdir } from "os";
-import { join, dirname } from "path";
+import { join, dirname, delimiter, isAbsolute } from "path";
 import * as EA from "./edit-approval.ts";
-import { approveWorkPackage } from "./work-approval.ts";
+import { approveWorkPackage, approvalFingerprint } from "./work-approval.ts";
+import { approveThroughHistory, aliasesOf } from "./bug-fixture.ts";
 import { writeTaskState, abandonTask } from "./task-state.ts";
 import { isStoreArtifact } from "./task-resume.ts";
 import { preflight, REQUIRED } from "./node-preflight.mjs";
@@ -81,7 +82,7 @@ function repo(o: { plan?: string; branch?: string } = {}): Repo {
     writeFileSync(join(root, f), "// v0\n");
   }
   writeFileSync(plan, o.plan ?? PLAN1);
-  approveWorkPackage(plan, { by: "dana" });
+  approveThroughHistory(plan);
   git(root, "init", "-q", "-b", o.branch ?? "fix/bug-43");
   git(root, "config", "user.email", "t@t");
   git(root, "config", "user.name", "t");
@@ -114,9 +115,13 @@ const asked = (x: any, outcome?: string) => x?.decision === "ask" && (outcome ==
 // The hook runs whichever `node` is first on PATH, exactly as Claude Code runs it. Put the Node.js
 // running this suite first, so a different `node` on the developer's PATH (an unsupported one, say)
 // cannot change what these tests prove. The unsupported-Node.js cases pass their own PATH.
-const RUNNER_PATH = `${dirname(process.execPath)}:${process.env.PATH ?? ""}`;
+// 0.9.5 (Windows CI): PATH is joined with the platform's delimiter — a native Windows PATH (";"),
+// which Git Bash converts on start-up, as hook-checkout.test.ts passes it — and the hook is named with
+// forward slashes, as Claude Code's `${CLAUDE_PLUGIN_ROOT}/hooks/…` command names it: with
+// backslashes only, the hook cannot find its own directory (and so its library) under Git Bash.
+const RUNNER_PATH = `${dirname(process.execPath)}${delimiter}${process.env.PATH ?? ""}`;
 function hook(script: string, payload: unknown, env: Record<string, string> = {}) {
-  const p = spawnSync("bash", [script], { input: JSON.stringify(payload), encoding: "utf-8", env: { ...process.env, PATH: RUNNER_PATH, CLAUDE_PLUGIN_ROOT: REPO_ROOT, ...env } });
+  const p = spawnSync("bash", [script.replace(/\\/g, "/")], { input: JSON.stringify(payload), encoding: "utf-8", env: { ...process.env, PATH: RUNNER_PATH, CLAUDE_PLUGIN_ROOT: REPO_ROOT, ...env } });
   let json: any = null;
   try {
     json = p.stdout.trim() ? JSON.parse(p.stdout) : null;
@@ -239,7 +244,7 @@ try {
     APPROVE(r);
     writeFileSync(r.plan, readFileSync(r.plan, "utf-8").replace("cart badge, tax rounding", "cart badge, tax rounding, analytics"));
     check("11 a stale plan approval invalidates the edit approval", asked(CHECK(r, TEST), "PLAN_APPROVAL_STALE"), show(CHECK(r, TEST)));
-    approveWorkPackage(r.plan, { by: "dana" });
+    approveWorkPackage(r.plan, { by: "dana", fingerprint: approvalFingerprint(readFileSync(r.plan)) as string });
     check("10 a changed (even re-approved) Bug Work Plan invalidates it", asked(CHECK(r, TEST), "PLAN_CHANGED"), show(CHECK(r, TEST)));
     check("18 resume after a changed plan requires a new approval", STATUS(r)?.active === false && APPROVE(r)?.ok === true && allowed(CHECK(r, TEST)));
   }
@@ -248,7 +253,7 @@ try {
     start(r, "T1");
     APPROVE(r);
     writeFileSync(r.plan, PLAN2);
-    approveWorkPackage(r.plan, { by: "dana" });
+    approveWorkPackage(r.plan, { by: "dana", fingerprint: approvalFingerprint(readFileSync(r.plan)) as string });
     check("12 a fix_cycle change invalidates the approval", asked(CHECK(r, TEST), "CYCLE_CHANGED"), show(CHECK(r, TEST)));
     check("13 a Cycle 1 approval cannot authorize Cycle 2", asked(CHECK(r, BANNER)) && STATUS(r)?.active === false);
     const recPath = join(r.root, "docs/tasks/bugs/BUG-43.cycle-approval.json");
@@ -330,7 +335,7 @@ try {
         "exit 1",
         "",
       ].join("\n"), { mode: 0o755 });
-      return { PATH: `${bin}:${process.env.PATH ?? ""}` };
+      return { PATH: `${bin}${delimiter}${process.env.PATH ?? ""}` };
     };
     const OLD = "/opt/node-20/bin/node";
     const node20 = fakeNode("node-20", JSON.stringify(preflight("20.19.5", OLD)) + "\n", 1);
@@ -487,6 +492,99 @@ try {
     check("guidance: bug work in progress without a cycle approval names implement-task bug:", /Bug work is in progress \(bug:BUG-9\)/.test(EA.workflowGuidance([], ["bug:BUG-9"])));
     const src = read("scripts/edit-approval.ts");
     check("guidance: the helper does no intent routing (no prompt or keyword matching)", !/prompt|intent|keyword/i.test(src.slice(src.indexOf("export function workflowGuidance"), src.indexOf("/** In-progress feature tasks"))));
+  }
+
+  /* ── 0.9.5 (PR #70 Windows CI): another spelling of the repository root ──── */
+  // The same directory may be named two ways — a Windows 8.3 short name against git's long name, or
+  // another letter case on a case-insensitive volume. A legitimate alias of the root must not refuse
+  // an approved edit; reconciling it must never authorise a file the approval does not cover.
+  {
+    const r = repo();
+    start(r, "T1");
+    APPROVE(r);
+    const aliases = aliasesOf(r.root);
+    console.log(`INFO  alias: ${aliases.length ? aliases.map((a) => `${a.kind} ${a.path}`).join(" · ") : `none on this platform/volume (${process.platform}) — the alias cases below did not run`}`);
+    if (process.platform === "win32") check("AL-0 on Windows a genuine alias of the repository root exists (its long name or 8.3 short name)", aliases.some((a) => a.kind.startsWith("Windows")), JSON.stringify(aliases));
+    for (const { kind, path: alias } of aliases) {
+      const at = (rel: string) => api.checkEdit({ file: join(alias, rel), cwd: alias });
+      check(`AL-1 (${kind}) an approved in-scope edit named through the alias is allowed`, allowed(at(TEST)), show(at(TEST)));
+      const viaHook = hook(HOOK, { tool_name: "Edit", tool_input: { file_path: join(alias, TEST), old_string: "a", new_string: "b" }, cwd: alias });
+      check(`AL-1b (${kind}) …and the hook itself allows it`, viaHook.decision === "allow", JSON.stringify(viaHook));
+      check(`AL-2 (${kind}) an out-of-scope file named through the alias still asks (OUT_OF_SCOPE)`, asked(at(OUTSIDE), "OUT_OF_SCOPE"), show(at(OUTSIDE)));
+      check(`AL-3 (${kind}) a non-goal file named through the alias is never allowed`, at(NON_GOAL).decision === "ask", show(at(NON_GOAL)));
+      check(`AL-4 (${kind}) a new file outside the repository, reached from the alias with .., is never allowed`, api.checkEdit({ file: join(alias, "..", `elsewhere-${n}`, TEST), cwd: alias }).decision === "ask");
+      const upper = TEST.replace(/[a-z]/, (c) => c.toUpperCase());
+      check(`AL-5 (${kind}) only the root's spelling is reconciled: another spelling below the root is not re-spelled into scope`, at(upper).decision === "ask", show(at(upper)));
+    }
+    // An in-scope file that is a link to a file outside the repository: outside, through any spelling.
+    const r2 = repo();
+    start(r2, "T1");
+    APPROVE(r2);
+    const outsideDir = join(TMP, `outside-${n}`);
+    mkdirSync(outsideDir, { recursive: true });
+    const target = join(outsideDir, "CheckoutTotalsTest.kt");
+    writeFileSync(target, "// outside\n");
+    let linked = false;
+    try {
+      rmSync(join(r2.root, TEST));
+      symlinkSync(target, join(r2.root, TEST), "file");
+      linked = true;
+    } catch (e) {
+      console.log(`INFO  AL-6 a file symlink cannot be created here (${(e as Error).message}) — the link cases did not run`);
+    }
+    if (linked) {
+      const outsideAsk = (x: any) => asked(x, "NO_ACTIVE_APPROVAL") && /outside its repository/.test(x.reason);
+      check("AL-6 an in-scope name that links outside the repository asks — the file is outside", outsideAsk(CHECK(r2, TEST)), show(CHECK(r2, TEST)));
+      for (const { kind, path: alias } of aliasesOf(r2.root)) {
+        const x = api.checkEdit({ file: join(alias, TEST), cwd: alias });
+        check(`AL-6b (${kind}) …and through the alias too: the alias never moves a linked file inside`, outsideAsk(x), show(x));
+      }
+    }
+  }
+
+  /* ── 0.9.5 (PR #70 Windows CI): conventional test files, through the real hook ── */
+  // Scope paths are repository-relative with "/" on every platform. The derived test paths are built
+  // with path.posix, so on Windows they match too — and the derivation itself is unchanged: exactly
+  // the platform's conventional names, minus anything a non-goal names (exact or nested directory).
+  {
+    const TS = "web/src/checkout/total.ts";
+    const SWIFT = "CheckoutKit/Totals/Totals.swift";
+    const VM_ANDROID = "app/src/androidTest/java/com/acme/checkout/CheckoutViewModelTest.kt";
+    const intended = [VM_TEST, VM_ANDROID, "app/src/androidTest/java/com/acme/checkout/CheckoutTotalsTest.kt", "web/src/checkout/total.test.ts", "web/src/checkout/total.spec.ts", "CheckoutKitTests/TotalsTests.swift"];
+    const excluded = ["web/src/checkout/__tests__/total.test.ts", "CheckoutKitTests/Totals/TotalsTests.swift"];
+    const plan = PLAN1
+      .replace(`- **Affected files / areas:** \`${MAIN}\`, \`${VM}\``, `- **Affected files / areas:** \`${MAIN}\`, \`${VM}\`, \`${TS}\`, \`${SWIFT}\``)
+      .replace(`coupon validation (\`${NON_GOAL}\`)`, `coupon validation (\`${NON_GOAL}\`), web test helpers (\`web/src/checkout/__tests__/\`), the nested Swift suite (\`${excluded[1]}\`)`);
+    const r = repo({ plan });
+    const s = api.cycleScope?.({ root: r.root, work: W });
+    const paths: string[] = (s?.scope ?? []).map((e: any) => e.path);
+    check("CT-1 every scope path is repository-relative with \"/\" — never \"\\\"", paths.length > 0 && paths.every((p) => !p.includes("\\") && !isAbsolute(p)), JSON.stringify(paths));
+    check("CT-2 the conventional test files of every scoped source are in scope, as tests", intended.every((t) => s.scope.find((e: any) => e.path === t)?.kind === "test"), JSON.stringify(paths));
+    check("CT-3 the derivation is not broadened: exactly the intended test files were added", JSON.stringify(s.scope.filter((e: any) => e.kind === "test").map((e: any) => e.path).sort()) === JSON.stringify([...intended].sort()), JSON.stringify(s.scope.filter((e: any) => e.kind === "test")));
+    check("CT-4 a test path a non-goal names (exact, or under a non-goal directory) is never derived", excluded.every((t) => !paths.includes(t)), JSON.stringify(paths));
+    start(r, "T1");
+    APPROVE(r);
+    for (const t of intended) {
+      const h = hook(HOOK, edit(r, t));
+      check(`CT-5 hook: the conventional test file ${t} is allowed`, h.decision === "allow", JSON.stringify(h));
+    }
+    const asks: [string, string][] = [
+      ["web/src/checkout/__tests__/total.test.ts", "a conventional test under a non-goal directory"],
+      ["CheckoutKitTests/Totals/TotalsTests.swift", "a conventional test a non-goal names exactly"],
+      ["app/src/test/java/com/acme/checkout/CheckoutScreenTest.kt", "the test of an out-of-scope source"],
+      ["app/src/test/java/com/acme/coupon/CouponValidatorTest.kt", "the test of a non-goal source"],
+      ["app/src/test/java/com/acme/checkout/CheckoutViewModelTests.kt", "a name that is not the convention"],
+      ["app/src/test/java/com/acme/CheckoutViewModelTest.kt", "the conventional name in another directory"],
+      ["web/src/checkout/total.e2e.ts", "another suffix"],
+    ];
+    for (const [t, why] of asks) {
+      const h = hook(HOOK, edit(r, t));
+      check(`CT-6 hook: ${why} still asks (${t})`, h.decision === "ask", JSON.stringify([h.decision, h.reason.slice(0, 120)]));
+    }
+    const e = EXPAND(r, OUTSIDE);
+    check("CT-7 a recorded expansion covers exactly its file", e?.ok === true && hook(HOOK, edit(r, OUTSIDE)).decision === "allow", JSON.stringify(e));
+    check("CT-7 …never the expanded file's conventional test", hook(HOOK, edit(r, "app/src/test/java/com/acme/checkout/CheckoutScreenTest.kt")).decision === "ask");
+    check("CT-8 a conventional test file outside the repository is never allowed", api.checkEdit({ file: join(TMP, `elsewhere-ct-${n}`, VM_TEST), cwd: r.root }).decision === "ask");
   }
 } finally {
   rmSync(TMP, { recursive: true, force: true });

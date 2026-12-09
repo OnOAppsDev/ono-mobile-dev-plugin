@@ -21,6 +21,10 @@
  *            refused and routed back to /analyze-bug.
  *   revoke   ends the approval early.
  *
+ * 0.9.5 (DEV-21/22): every verdict also requires the bug's lifecycle (bug-lifecycle.ts) — a closed
+ * bug, an unreadable or vanished lifecycle record, or a reactivation waiting for its new cycle never
+ * lets an edit through — and approve / expand / revoke run under the bug's lifecycle lock.
+ *
  * The record is docs/tasks/bugs/<bug_key>.cycle-approval.json, beside the bug's task-state
  * store and, like it, a store artifact (never reviewed code). It is bound to the bug, its fix
  * cycle, the plan's recorded approval fingerprint, the branch and the scope, and it seals
@@ -39,21 +43,23 @@
  *   node --no-warnings scripts/edit-approval.ts check   --file <path> [--cwd <dir>]
  *   node --no-warnings scripts/edit-approval.ts scope   bug:<bug_key> --root <TARGET_ROOT>
  *   node --no-warnings scripts/edit-approval.ts status  bug:<bug_key> --root <TARGET_ROOT>
- *   node --no-warnings scripts/edit-approval.ts approve bug:<bug_key> --root <TARGET_ROOT> --by <approver>
+ *   node --no-warnings scripts/edit-approval.ts approve bug:<bug_key> --root <TARGET_ROOT> --by <approver> [--task <id>]   (--task: a same-cycle correction of a completed cycle, 0.9.5)
  *   node --no-warnings scripts/edit-approval.ts expand  bug:<bug_key> --root <TARGET_ROOT> --file <path> --task <id> --reason <text> --by <approver> [--contradicts-non-goal]
  *   node --no-warnings scripts/edit-approval.ts revoke  bug:<bug_key> --root <TARGET_ROOT>
  */
 
 import { execFileSync } from "child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "fs";
-import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "path";
-import { createHash } from "crypto";
-import { validateBugWorkPlan, bugWorkPlanPath } from "./bug-work-plan.ts";
+import { basename, dirname, extname, isAbsolute, join, posix, relative, resolve, sep } from "path";
+import { createHash, randomBytes } from "crypto";
+import { validateBugWorkPlan, bugWorkPlanPath, labelledBlock } from "./bug-work-plan.ts";
 import { plainIdentityProblem, verifyApproval } from "./work-approval.ts";
 import { bugKeyOf, readTaskState } from "./task-state.ts";
 import { filesFromCell, rowCells } from "./task-resume.ts";
 import { canonical } from "./qa-release-gate.ts";
 import { PLUGIN_NAME } from "./next-command.ts";
+import { lifecycleStop } from "./bug-lifecycle.ts";
+import { withBugLocks } from "./lifecycle-lock.ts";
 
 export const RECORD_SCHEMA = 1;
 /** The code files the require-approval-before-code hook asks about — the same list as the hook. */
@@ -123,8 +129,11 @@ function scopePath(raw: string): string | null {
   return t;
 }
 
-/** The conventional test files for a source file, by platform convention. Exact paths only — never a pattern. */
+/** The conventional test files for a source file, by platform convention. Exact paths only — never a pattern.
+ *  Scope paths are repository-relative with "/" on every platform, so these are built with path.posix: the
+ *  platform join would give "\\" on Windows and the test file would never match its scope entry. */
 function testsFor(p: string): string[] {
+  const { basename, dirname, extname, join } = posix;
   const ext = extname(p);
   const stem = basename(p, ext);
   const dir = dirname(p);
@@ -161,7 +170,10 @@ export function deriveScope(buf: Buffer, v: Record<string, any>) {
   const tasks = (v.tasks as Array<{ id: string; cycle: number }>).filter((t) => t.cycle === cycle).map((t) => t.id);
   const fixDesign = section(text, "Fix Design");
   const block = cycle > 1 ? cycleBlock(text, cycle) : "";
-  const nonGoalText = [labelled(fixDesign, "Non-goals"), labelled(block, "Changed non-goals")].join("\n");
+  // 0.9.5 (DEV-26.1): a non-goal is its whole item — the lead-in and every nested bullet. Before,
+  // only the lead-in line was read, so a path named in a nested bullet could stay in scope. Only
+  // backticked repository paths exclude anything (`backticked` below); prose never does.
+  const nonGoalText = [labelledBlock(fixDesign, "Non-goals") ?? "", block ? labelledBlock(block, "Changed non-goals") ?? "" : ""].join("\n");
   const nonGoalPaths = [...new Set(backticked(nonGoalText).map(scopePath).filter((p): p is string => p !== null))].sort();
   const underNonGoal = (p: string) => nonGoalPaths.some((g) => p === g || (g.endsWith("/") && p.startsWith(g)));
 
@@ -188,7 +200,7 @@ export function deriveScope(buf: Buffer, v: Record<string, any>) {
   return { fix_cycle: cycle, tasks, scope, non_goal_paths: nonGoalPaths, non_goals: nonGoalText.trim(), ignored };
 }
 
-const inScope = (rel: string, scope: ScopeEntry[], expansions: Expansion[]) =>
+export const inScope = (rel: string, scope: ScopeEntry[], expansions: Expansion[]) =>
   scope.some((e) => (e.kind === "dir" ? rel.startsWith(e.path) : rel === e.path)) || expansions.some((x) => x.path === rel);
 
 /* ------------------------------------------------------------- repository */
@@ -205,6 +217,15 @@ const currentBranch = (root: string) => {
   return b === null || b === "" || b === "HEAD" ? null : b;
 };
 
+/** A directory's identity (device and inode), or null when it has none to compare — never a guess. */
+function dirIdentity(p: string): string | null {
+  try {
+    const st = statSync(p, { bigint: true });
+    return st.isDirectory() && st.ino !== 0n ? `${st.dev}:${st.ino}` : null;
+  } catch {
+    return null;
+  }
+}
 /** A file as a path relative to `root`, resolving symlinks of whatever part of it exists; null when it is outside. */
 function relativeTo(root: string, file: string): string | null {
   let existing = file;
@@ -215,10 +236,26 @@ function relativeTo(root: string, file: string): string | null {
     tail.unshift(basename(existing));
     existing = up;
   }
-  const real = join(realpathSync(existing), ...tail);
-  const rel = relative(root, real);
-  if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) return null;
-  return rel.split(sep).join("/");
+  const realExisting = realpathSync(existing);
+  const real = join(realExisting, ...tail);
+  const inside = (base: string): string | null => {
+    const rel = relative(base, real);
+    return rel === "" || rel.startsWith("..") || isAbsolute(rel) ? null : rel.split(sep).join("/");
+  };
+  const direct = inside(root);
+  if (direct !== null) return direct;
+  // 0.9.5 (Windows CI): one directory can be spelled two ways — a Windows 8.3 short name
+  // (C:\Users\RUNNER~1) against git's long name, or another letter case on a case-insensitive
+  // volume — and realpathSync keeps the spelling it was given. Only the root's own spelling is
+  // reconciled: the resolved file (every link already followed) must have an ancestor that IS the
+  // root directory (same device and inode). Below that ancestor the path is used as written, so no
+  // file's name is re-spelled into scope, and a file outside the root still has no such ancestor.
+  const id = dirIdentity(root);
+  if (id === null) return null;
+  for (let a = realExisting; ; a = dirname(a)) {
+    if (dirIdentity(a) === id) return inside(a);
+    if (dirname(a) === a) return null;
+  }
 }
 
 /**
@@ -259,6 +296,8 @@ type Record_ = {
   schema: number; work_id: string; bug_key: string; fix_cycle: number; approved_by: string;
   approved_plan_fingerprint: string; branch: string; status: "active" | "revoked";
   approved_scope: ScopeEntry[]; expansions: Expansion[]; record_fingerprint?: string;
+  /** 0.9.5: a same-cycle correction of a completed task — the completed run it reopens. */
+  correction_of?: { task: string; run_id: string };
 };
 const seal = (r: Record_): Record_ => {
   const { record_fingerprint: _, ...rest } = r;
@@ -266,7 +305,8 @@ const seal = (r: Record_): Record_ => {
 };
 function writeRecord(root: string, key: string, r: Record_) {
   const abs = join(root, recordPath(key));
-  const tmp = join(dirname(abs), `.${key}.cycle-approval.tmp`);
+  // Unique per process and call (0.9.5): two writers never share a temp file.
+  const tmp = join(dirname(abs), `.${key}.${process.pid}.${randomBytes(4).toString("hex")}.cycle-approval.tmp`);
   try {
     // The first Bug Fix Cycle in a repository can be approved before any task state exists,
     // so docs/tasks/bugs/ may not be there yet. Create it; the write stays atomic (temp + rename
@@ -283,7 +323,7 @@ function writeRecord(root: string, key: string, r: Record_) {
     throw e;
   }
 }
-function readRecord(root: string, key: string): { record: Record_ } | { problem: string } | null {
+export function readRecord(root: string, key: string): { record: Record_ } | { problem: string } | null {
   const abs = join(root, recordPath(key));
   if (!existsSync(abs)) return null;
   let r: any;
@@ -302,7 +342,7 @@ function readRecord(root: string, key: string): { record: Record_ } | { problem:
 
 /* --------------------------------------------------------------- evaluate */
 
-type Verdict = { outcome: string; reason: string; record?: Record_; scope?: ReturnType<typeof deriveScope>; work_id: string };
+type Verdict = { outcome: string; reason: string; record?: Record_; scope?: ReturnType<typeof deriveScope>; work_id: string; scope_changes?: { removed: string[]; added: string[] } };
 
 /** Is bug `key`'s cycle approval valid now — and, given `rel`, does it cover that file? Every input is re-read. */
 function evaluate(root: string, key: string, rel?: string): Verdict {
@@ -321,19 +361,47 @@ function evaluate(root: string, key: string, rel?: string): Verdict {
   if (verifyApproval(plan.buf).status !== "approved") return v("PLAN_APPROVAL_STALE", `the Bug Work Plan for ${work_id} is no longer approved as written — re-approve it through /analyze-bug`);
   if (plan.fm.approved_fingerprint !== r.approved_plan_fingerprint) return v("PLAN_CHANGED", `the Bug Work Plan for ${work_id} changed and was approved again since this cycle was approved`);
   const scope = deriveScope(plan.buf, plan.v);
-  if (canonical(scope.scope) !== canonical(r.approved_scope)) return v("INVALID_APPROVAL", "the recorded scope is not the scope the approved plan derives");
+  if (canonical(scope.scope) !== canonical(r.approved_scope)) {
+    // 0.9.5 (DEV-26.1): name what moved, so the developer knows why the cycle needs approving again.
+    const now = new Set(scope.scope.map((e) => e.path));
+    const was = new Set((r.approved_scope as ScopeEntry[]).map((e) => e.path));
+    const removed = [...was].filter((p) => !now.has(p)).sort();
+    const added = [...now].filter((p) => !was.has(p)).sort();
+    const why = [removed.length ? `no longer in scope: ${removed.join(", ")}${removed.some((p) => scope.non_goal_paths.some((g) => p === g || (g.endsWith("/") && p.startsWith(g)))) ? " (named by a non-goal)" : ""}` : "", added.length ? `newly in scope: ${added.join(", ")}` : ""].filter(Boolean).join("; ");
+    return v("INVALID_APPROVAL", `the recorded scope is not the scope the approved plan derives${why ? ` — ${why}` : " (an entry's kind or source changed)"}. Approve fix cycle ${r.fix_cycle} again (/implement-task asks); the plan's own approval is unaffected`, { scope_changes: { removed, added } });
+  }
   const state = readTaskState(root, work_id, plan.abs);
   if (scope.tasks.length > 0 && scope.tasks.every((id) => state.tasks[id]?.deterministicProof === true)) {
+    // A same-cycle correction approved for a completed task waits for that task's new run.
+    const c = r.correction_of;
+    if (c && scope.tasks.includes(c.task) && state.tasks[c.task]?.runId === c.run_id) {
+      return v("WORK_NOT_IN_PROGRESS", `fix cycle ${r.fix_cycle} of ${work_id} is approved for a correction of ${c.task}, which has not started yet`, { record: r, scope });
+    }
     return v("CYCLE_COMPLETE", `fix cycle ${r.fix_cycle} of ${work_id} is complete — its edit approval is consumed`, { record: r, scope });
+  }
+  // A same-cycle correction (0.9.5) authorises its one task only — never the cycle again.
+  const corr = r.correction_of;
+  if (corr && scope.tasks.some((id) => id !== corr.task && state.tasks[id]?.state === "in-progress")) {
+    return v("CORRECTION_TASK_ONLY", `the approval for fix cycle ${r.fix_cycle} of ${work_id} is a correction of ${corr.task} only — another task is in progress`, { record: r, scope });
   }
   if (!scope.tasks.some((id) => state.tasks[id]?.state === "in-progress")) {
     return v("WORK_NOT_IN_PROGRESS", `no task of fix cycle ${r.fix_cycle} of ${work_id} is in progress (not started, or abandoned)`, { record: r, scope });
   }
   const features = featureWorkInProgress(root);
   if (features.length) return v("FEATURE_WORK_ACTIVE", `feature work is in progress (${features.join(", ")}) — the cycle approval covers bug work only`, { record: r, scope });
+  // 0.9.5 (DEV-26.1): a path a non-goal names is never editable under this approval — not through
+  // the derived scope and not through an expansion recorded before the non-goal was read whole.
+  if (rel !== undefined && scope.non_goal_paths.some((g) => rel === g || (g.endsWith("/") && rel.startsWith(g)))) {
+    return v("OUT_OF_SCOPE", `${rel} is named by a non-goal of the approved Fix Design — re-plan through /analyze-bug; no approval or expansion covers it`, { record: r, scope });
+  }
   if (rel !== undefined && !inScope(rel, scope.scope, r.expansions)) {
     return v("OUT_OF_SCOPE", `${rel} is out of the approved scope of ${work_id} fix cycle ${r.fix_cycle} — an out-of-scope edit needs its own approval`, { record: r, scope });
   }
+  // 0.9.5 (DEV-22): a closed bug, an unreadable or vanished lifecycle record, or a reactivation still
+  // waiting for its new cycle never lets an edit through. Checked here, on the only path that can
+  // allow — every other verdict asks anyway — so the hook pays for it once, not once per bug.
+  const life = lifecycleStop(root, key, { planBuf: plan.buf, fixCycle: plan.fm.fix_cycle });
+  if (life !== null) return v(life.outcome, life.reason, { record: r, scope });
   return v("APPROVED", `${work_id} fix cycle ${r.fix_cycle} is approved by ${r.approved_by}${rel !== undefined ? ` and ${rel} is in scope` : ""}`, { record: r, scope });
 }
 
@@ -412,7 +480,14 @@ export function cycleScope(req: { root: string; work: string }): Record<string, 
 export function cycleStatus(req: { root: string; work: string }): Record<string, any> {
   const w = resolveWork(req);
   if ("error" in w) return w.error;
-  const vd = evaluate(w.root, w.key);
+  let vd = evaluate(w.root, w.key);
+  // `reusable` must never be true for a closed bug, an unreadable or vanished record, or a pending
+  // reactivation (the per-edit path checks this only where it could allow).
+  if (vd.outcome === "WORK_NOT_IN_PROGRESS" || vd.outcome === "FEATURE_WORK_ACTIVE" || vd.outcome === "CYCLE_COMPLETE") {
+    const plan = loadPlan(w.root, w.key);
+    const life = plan === null ? null : lifecycleStop(w.root, w.key, { planBuf: plan.buf, fixCycle: plan.fm.fix_cycle });
+    if (life !== null) vd = { outcome: life.outcome, reason: life.reason, work_id: vd.work_id };
+  }
   return {
     ok: true,
     outcome: vd.outcome,
@@ -426,12 +501,13 @@ export function cycleStatus(req: { root: string; work: string }): Record<string,
     fix_cycle: vd.record?.fix_cycle ?? null,
     approved_by: vd.record?.approved_by ?? null,
     expansions: vd.record?.expansions ?? [],
+    ...(vd.scope_changes ? { scope_changes: vd.scope_changes } : {}),
   };
 }
 
 const refuse = (code: string, reason: string, extra: Record<string, unknown> = {}) => ({ ok: false, outcome: "REFUSED", code, reason, ...extra });
 
-export function approveCycle(req: { root: string; work: string; by?: string }): Record<string, any> {
+export function approveCycle(req: { root: string; work: string; by?: string; task?: string }): Record<string, any> {
   const w = resolveWork(req);
   if ("error" in w) return w.error;
   const who = plainIdentityProblem(req.by);
@@ -439,16 +515,32 @@ export function approveCycle(req: { root: string; work: string; by?: string }): 
   const plan = loadPlan(w.root, w.key);
   if (plan === null || !plan.v.ok) return refuse("BUG_PLAN_INVALID", `no valid Bug Work Plan for ${w.key}`, { route: "/analyze-bug <bug-ref>" });
   if (verifyApproval(plan.buf).status !== "approved") return refuse("PLAN_NOT_APPROVED", "the Bug Work Plan is not approved for its current fix cycle — approve it through /analyze-bug first", { route: "/analyze-bug <bug-ref>" });
+  const life = lifecycleStop(w.root, w.key, { planBuf: plan.buf, fixCycle: plan.fm.fix_cycle });
+  if (life !== null) return refuse(life.outcome, life.reason, { route: life.route ?? null });
   const branch = currentBranch(w.root);
   if (branch === null) return refuse("BRANCH_UNKNOWN", "the current branch cannot be read — a cycle approval is bound to a branch");
   if (PROTECTED_BRANCHES.has(branch)) return refuse("BRANCH_PROTECTED", `${branch} is protected — create a fix branch first`);
   const scope = deriveScope(plan.buf, plan.v);
   const state = readTaskState(w.root, `bug:${w.key}`, plan.abs);
-  if (scope.tasks.length === 0 || scope.tasks.every((id) => state.tasks[id]?.deterministicProof === true)) return refuse("CYCLE_COMPLETE", `fix cycle ${scope.fix_cycle} has nothing left to implement`);
+  const complete = scope.tasks.length > 0 && scope.tasks.every((id) => state.tasks[id]?.deterministicProof === true);
+  if (scope.tasks.length === 0) return refuse("CYCLE_COMPLETE", `fix cycle ${scope.fix_cycle} has nothing left to implement`);
+  // 0.9.5 (DEV-21): a complete cycle is approved again only for a same-cycle correction of one named
+  // task — the implementation was wrong, the approved plan still holds (a verification failure
+  // routed back to `implementation`). Anything material is a replan, never this.
+  let correction: { task: string; run_id: string } | undefined;
+  if (!complete && req.task) return refuse("CORRECTION_NOT_NEEDED", `fix cycle ${scope.fix_cycle} is not complete — the cycle approval (without --task) covers its tasks; a correction approval is only for a completed cycle`);
+  if (complete) {
+    if (!req.task) return refuse("CYCLE_COMPLETE", `fix cycle ${scope.fix_cycle} is complete — a same-cycle correction is approved for one task: --task <id>`);
+    if (!scope.tasks.includes(req.task)) return refuse("TASK_NOT_CURRENT", `${req.task} is not a task of fix cycle ${scope.fix_cycle} (${scope.tasks.join(", ")})`);
+    const runId = state.tasks[req.task]?.runId;
+    if (typeof runId !== "string") return refuse("TASK_STATE_UNREADABLE", `${req.task} has no completed run to correct`);
+    correction = { task: req.task, run_id: runId };
+  }
   if (scope.scope.length === 0) return refuse("SCOPE_EMPTY", "the plan names no file or area this cycle may change");
   const record: Record_ = {
     schema: RECORD_SCHEMA, work_id: `bug:${w.key}`, bug_key: w.key, fix_cycle: scope.fix_cycle, approved_by: (req.by as string).trim(),
     approved_plan_fingerprint: plan.fm.approved_fingerprint, branch, status: "active", approved_scope: scope.scope, expansions: [],
+    ...(correction ? { correction_of: correction } : {}),
   };
   try {
     writeRecord(w.root, w.key, record);
@@ -466,8 +558,10 @@ export function expandScope(req: { root: string; work: string; file: string; tas
   if (!req.reason || !req.reason.trim()) return refuse("REASON_REQUIRED", "say why the file must change");
   const vd = evaluate(w.root, w.key);
   if (vd.outcome !== "APPROVED") return refuse("NO_VALID_APPROVAL", `there is no valid cycle approval to expand (${vd.outcome}: ${vd.reason})`);
+  // (the lifecycle is part of `evaluate`: a closed bug never reaches APPROVED)
   const r = vd.record as Record_;
   const scope = vd.scope as ReturnType<typeof deriveScope>;
+  if (r.correction_of && req.task !== r.correction_of.task) return refuse("CORRECTION_TASK_ONLY", `the approval is a correction of ${r.correction_of.task} only — it cannot be expanded for ${req.task}`);
   if (!scope.tasks.includes(req.task)) return refuse("TASK_NOT_CURRENT", `${req.task} is not a task of fix cycle ${r.fix_cycle} (${scope.tasks.join(", ")})`);
   const rel = relativeTo(w.root, isAbsolute(req.file) ? req.file : join(w.root, req.file));
   if (rel === null) return refuse("FILE_OUTSIDE_ROOT", `${req.file} is not inside ${w.root}`);
@@ -519,9 +613,15 @@ if (invokedDirectly) {
     if (cmd === "check") print(checkEdit({ file: flag(args, "--file") ?? "", cwd: flag(args, "--cwd") }));
     else if (cmd === "scope") print(cycleScope({ root, work }));
     else if (cmd === "status") print(cycleStatus({ root, work }));
-    else if (cmd === "approve") print(approveCycle({ root, work, by: flag(args, "--by") }));
-    else if (cmd === "expand") print(expandScope({ root, work, file: flag(args, "--file") ?? "", task: flag(args, "--task") ?? "", reason: flag(args, "--reason") ?? "", by: flag(args, "--by"), contradictsNonGoal: args.includes("--contradicts-non-goal") }));
-    else if (cmd === "revoke") print(revokeCycle({ root, work }));
+    else if (cmd === "approve" || cmd === "expand" || cmd === "revoke") {
+      // 0.9.5: under the bug's lifecycle lock — never interleaved with a close, replan or task start.
+      const key = bugKeyOf(work);
+      const run = () =>
+        cmd === "approve" ? approveCycle({ root, work, by: flag(args, "--by"), task: flag(args, "--task") })
+        : cmd === "expand" ? expandScope({ root, work, file: flag(args, "--file") ?? "", task: flag(args, "--task") ?? "", reason: flag(args, "--reason") ?? "", by: flag(args, "--by"), contradictsNonGoal: args.includes("--contradicts-non-goal") })
+        : revokeCycle({ root, work });
+      print(key === null || !root || !existsSync(root) ? run() : withBugLocks(realpathSync(root), [key], `edit-approval ${cmd}`, run));
+    }
     else print({ ok: false, outcome: "UNKNOWN_COMMAND", reason: "usage: edit-approval.ts check --file <path> [--cwd <dir>] | scope|status|approve|expand|revoke bug:<bug_key> --root <dir> …" });
   } catch (e) {
     // Never fail open: an error is an `ask`.

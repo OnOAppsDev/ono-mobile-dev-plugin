@@ -17,7 +17,8 @@ import { tmpdir } from "os";
 import { join, dirname } from "path";
 import * as Bug from "./analyze-bug.ts";
 import { validateBugWorkPlan } from "./bug-work-plan.ts";
-import { approveWorkPackage, verifyApproval } from "./work-approval.ts";
+import { approveWorkPackage, verifyApproval, approvalFingerprint } from "./work-approval.ts";
+import { approveThroughHistory } from "./bug-fixture.ts";
 import { bugGate, bugWorkStatus } from "./bug-implementation.ts";
 import { reviewContext, writeReviewRecord, verifyReviewRecord } from "./bug-review.ts";
 import { generateVerification, recordVerification } from "./bug-verification.ts";
@@ -26,6 +27,7 @@ import { parseBreakdown, readTaskState, resumeTask, stateFilePath, writeCheckpoi
 import { sectionFingerprints, taskRowsText } from "./task-resume.ts";
 import { splitDocument } from "./migrate-planning-doc.ts";
 import { COMMAND_STEP } from "./node-preflight.mjs";
+import { DEPENDENCY_STEP } from "./pre-pr.ts";
 
 const HERE = import.meta.dirname ?? __dirname;
 const REPO_ROOT = dirname(HERE);
@@ -48,7 +50,8 @@ const sha = (s: string | Buffer) => createHash("sha256").update(s).digest("hex")
 // Node.js preflight: every command that runs a plugin script now opens with the one canonical
 // preflight paragraph (scripts/node-preflight.mjs COMMAND_STEP). Pins are taken without it, so they
 // still prove every other byte of the command is unchanged.
-const withoutPreflight = (b: string | Buffer) => b.toString().replace(`${COMMAND_STEP}\n\n`, "");
+// 0.9.5 (DEV-24): the Pre-PR dependency notice is a verbatim shared step like the preflight, held to its text by pre-pr.test.ts; stripped the same way, so these pins still prove nothing else moved.
+const withoutPreflight = (b: string | Buffer) => b.toString().replace(`${COMMAND_STEP}\n\n`, "").replace(`${DEPENDENCY_STEP}\n\n`, "");
 const api = Bug as any;
 const show = (r: any) => JSON.stringify([r?.outcome ?? r?.status, r?.code, r?.reason, r?.problems?.map((p: any) => p.code), r?.errors?.map((e: any) => e.code)]);
 const git = (root: string, ...args: string[]) => execFileSync("git", ["-C", root, ...args], { encoding: "utf-8" }).trim();
@@ -125,7 +128,7 @@ function cycle1(handed = true): { root: string; plan: string } {
     writeFileSync(join(root, f), "// v0\n");
   }
   writeFileSync(plan, PLAN44);
-  approveWorkPackage(plan, { by: "dana" });
+  approveThroughHistory(plan);
   git(root, "init", "-q", "-b", "fix/bug-44");
   git(root, "config", "user.email", "t@t");
   git(root, "config", "user.name", "t");
@@ -281,7 +284,7 @@ try {
 
   /* ── 29, 44, 30–35. approval and implementation of Cycle 2 ─────────────── */
   {
-    const ap = approveWorkPackage(one.plan, { by: "dana" });
+    const ap = approveWorkPackage(one.plan, { by: "dana", fingerprint: approvalFingerprint(readFileSync(one.plan)) as string });
     check("29 one new approval binds to cycle 2", ap.ok === true && ap.approved_cycle === 2 && verifyApproval(readFileSync(one.plan)).status === "approved", JSON.stringify(ap));
     const s3 = S(one.root);
     check("44 re-running analyze on the approved cycle returns the next task, never appends", s3?.outcome === "BUG_PLAN_APPROVED" && s3.next_action === "/implement-task bug:BUG-44 C2-T1" && /### Cycle 2/.test(readFileSync(one.plan, "utf-8")) && !/### Cycle 3\n/.test(readFileSync(one.plan, "utf-8")), show(s3));
@@ -391,6 +394,44 @@ try {
     check("17 a refreshed plan no longer drifts from intake", CHECK(b.root, QA_CHANGED)?.ok === true, show(CHECK(b.root, QA_CHANGED)));
   }
 
+  /* ── 0.9.5 D1: approved-history integrity on the QA-reopen path; developer cycles vs QA ── */
+  {
+    const { preview, apply } = await import("./bug-transition.ts");
+    const d1 = cycle1();
+    const ok0 = S(d1.root);
+    check("D1-QA1 a valid approved plan still opens QA's next cycle exactly as before", ok0?.outcome === "BUG_CYCLE_NEW" && ok0.next_cycle === 2 && ok0.history_integrity === undefined, show(ok0));
+    const edited = readFileSync(d1.plan, "utf-8").replace("the discounted subtotal is computed but never read.", "the surface is detached twice.");
+    writeFileSync(d1.plan, edited);
+    const s1 = S(d1.root);
+    check("D1-QA2 an approved plan edited after handoff never becomes cycle history (APPROVED_CONTENT_CHANGED)", s1?.outcome === "APPROVED_CONTENT_CHANGED" && s1.recovery?.recoverable === true && s1.recovery.source === "snapshot", show(s1));
+    const ap1 = APPEND(d1.root);
+    check("D1-QA3 append-cycle refuses it and writes nothing", ap1?.ok === false && readFileSync(d1.plan, "utf-8") === edited, show(ap1));
+    const pv = preview({ root: d1.root, work: W, transition: "restore-approved", qaRepo: QA } as any);
+    const rs = apply({ root: d1.root, work: W, transition: "restore-approved", qaRepo: QA, expect: pv.token, by: "dana", reason: "restore before QA's next cycle" } as any);
+    check("D1-QA4 the approved content is restored (the edits preserved) and QA's cycle opens", rs.outcome === "APPROVED_RESTORED" && readFileSync(join(d1.root, pv.preserved), "utf-8") === edited && S(d1.root)?.outcome === "BUG_CYCLE_NEW", show(rs));
+    const ap2 = APPEND(d1.root);
+    check("D1-QA5 the QA cycle is appended on top of the approved history", ap2?.ok === true && ap2.cycle_kind === "qa" && !/the surface is detached twice/.test(readFileSync(d1.plan, "utf-8")), show(ap2));
+
+    // A developer cycle before handoff never answers QA's failed build.
+    const dv = cycle1(false);
+    const pr = preview({ root: dv.root, work: W, transition: "replan", trigger: "decision", qaRepo: QA_PARTIAL } as any);
+    const rp = apply({ root: dv.root, work: W, transition: "replan", trigger: "decision", qaRepo: QA_PARTIAL, expect: pr.token, by: "dana", reason: "the fix needs the screensaver path too" } as any);
+    check("D1-QA6 a developer cycle is appended before any handoff", rp.outcome === "REPLANNED" && rp.cycle === 2, show(rp));
+    writeFileSync(dv.plan, fillCycle(readFileSync(dv.plan, "utf-8"), 2));
+    const apd = approveWorkPackage(dv.plan, { by: "dana", fingerprint: approvalFingerprint(readFileSync(dv.plan)) as string });
+    check("D1-QA7 the developer cycle is approved on cycle 1's approved history", apd.ok === true, show(apd));
+    complete(dv.root, dv.plan, "C2-T1", ["The test fails on the current code for the failed re-test path"], false);
+    complete(dv.root, dv.plan, "C2-T2", [REPRO2, "C2-T1 passes"], true);
+    review(dv.root);
+    handOff(dv.root, QA_PARTIAL);
+    const qa = S(dv.root);
+    check("D1-QA8 QA's reopen (atv-202 failed) is never 'answered' by a developer cycle — QA's next cycle (3) opens", qa?.outcome === "BUG_CYCLE_NEW" && qa.next_cycle === 3, show(qa));
+    const gate = bugGate({ root: dv.root, work: W, task: "C2-T1", qaRepo: QA });
+    check("D1-QA9 and implementation of the developer cycle stops for QA's reopen", gate.outcome === "BUG_REOPENED", show(gate));
+    const handoff = readFileSync(join(dv.root, "docs/qa/bug-BUG-44-qa-handoff.md"), "utf-8");
+    check("D1-QA10 the handoff never claims a failed QA build for the developer cycle", /replaced before QA by a developer replan/.test(handoff) && !/build none/.test(handoff), handoff.slice(0, 1200));
+  }
+
   /* ── 46–50. scope ─────────────────────────────────────────────────────── */
   {
     const after = [QA, QA_DELIVERED, QA_REOPENED2, QA_CHANGED].map(snapshot);
@@ -410,7 +451,7 @@ try {
       "scripts/qa-release-gate.ts": "038fe8499864128dfe59c5cd931121c69df04689bd51d8b299499674ba9ae727",
     };
     for (const [f, h] of Object.entries(PINNED)) check(`49 ${f} is unchanged`, sha(withoutPreflight(readFileSync(join(REPO_ROOT, f)))) === h);
-    check("49 a feature id is never a bug, and feature task ids are unchanged", parseBreakdown("| T3 | a | android | x | T1, C2-T1 | S | y |\n")["T3"].dependsOn.join() === "T1,C2-T1" && stateFilePath("/r", "checkout").endsWith("docs/tasks/checkout-task-state.json"));
+    check("49 a feature id is never a bug, and feature task ids are unchanged", parseBreakdown("| T3 | a | android | x | T1, C2-T1 | S | y |\n")["T3"].dependsOn.join() === "T1,C2-T1" && stateFilePath("/r", "checkout").endsWith(join("docs", "tasks", "checkout-task-state.json")));
     const cmd = read("commands/analyze-bug.md");
     check("the command appends cycles only from a verified reopen", cmd.includes('scripts/analyze-bug.ts" append-cycle') && ["BUG_CYCLE_NEW", "BUG_REOPEN_UNVERIFIED", "BUG_REOPEN_UNMATCHED", "BUG_CYCLE_HANDED_OFF"].every((o) => cmd.includes(`\`${o}\``)) && /verified reopen/i.test(cmd));
     check("the command never rewrites history", /never (edit|rewrite)s? an earlier cycle/i.test(cmd));

@@ -183,8 +183,15 @@ and prints JSON.
 
 ```
 node --no-warnings scripts/work-approval.ts verify  <path>
-node --no-warnings scripts/work-approval.ts approve <path> --by <identity>
+node --no-warnings scripts/work-approval.ts approve <path> --by <identity> --fingerprint <approval_fingerprint>
 ```
+
+**`--fingerprint` is required (0.9.5).** It is the `approval_fingerprint` `verify` reported for the
+content shown to the approver. If the plan's content, identity or cycle differs in any way, nothing
+is approved (`FINGERPRINT_MISMATCH`); an invocation without it — an older caller — is refused with
+`FINGERPRINT_REQUIRED`, which names the current fingerprint. There is no bypass. Existing approved
+plans are unaffected: the algorithm is unchanged, so every recorded approval verifies exactly as
+before; only the *act* of approving needs the fingerprint.
 
 ### The approval fingerprint
 
@@ -317,7 +324,7 @@ syntax is unchanged.
 | `BUG_PLAN_APPROVED` | The plan is approved and current. The next action is `/implement-task bug:<bug_key> T1`. |
 | `BUG_PLAN_INCOMPLETE` | The cycle-1 scaffold of an interrupted run: valid frontmatter naming this bug, `fix_cycle: 1`, a draft with empty approval fields and no task state, whose only problems are analysis not yet written (a Fix Design or Verification Strategy label without content, or no task rows). Resume the analysis with the routing its frontmatter records (`requires_confirmation: false`); never scaffold or ask again. Evidence drift under it is `BUG_PLAN_REGENERATE`, keeping that routing. |
 | `BUG_PLAN_REGENERATE` | The evidence or identity drifted under an unapproved draft with no task state. Regenerate the draft in place. |
-| `BUG_PLAN_STALE` | The evidence drifted under an approved plan, or under one with task state. Stop; reconciliation is a later step. |
+| `BUG_PLAN_STALE` | The evidence or the plan changed under a cycle already handed to QA, or QA and the plan disagree about a failed build. Stop; QA's re-test decides. (0.9.5: under a plan in implementation and not handed off, drift is `BUG_REPLAN_REQUIRED` and edits are `APPROVED_CONTENT_CHANGED`.) |
 | `BUG_PLAN_INVALID` | Never overwritten. Any frontmatter, identity, section-structure or task-row problem — anything beyond an unfinished cycle-1 analysis — is invalid. |
 | `BUG_REOPENED` | QA reopened the bug, and there is no plan to continue. Reported, with intake's reopened evidence. Nothing is created. |
 | `BUG_CYCLE_NEW` | A verified (full-context) reopen of the current cycle's handed-off fix. Proceed to `append-cycle`, with `next_cycle`, `evidence_class` (`unchanged` or `changed`) and `drift`. |
@@ -327,6 +334,11 @@ syntax is unchanged.
 | `BUG_CYCLE_HANDED_OFF` | The current cycle is complete and handed to QA. Nothing to do until QA re-tests. |
 | `BUG_QA_DENIED` | QA's verified denial. |
 | `BUG_INSUFFICIENT_EVIDENCE` | Intake has no reliable evidence. |
+| `BUG_REPLAN_REQUIRED` (0.9.5) | A material replan of a plan already in implementation, not handed to QA: a failed verification naming `replan`, evidence drift, a reactivation, or after `accept-unverified-history`. A developer fix cycle, decided by a human ([Developer fix cycles](#developer-fix-cycles-095)). |
+| `REPLAN_ACTIVE_RUN` (0.9.5) | A replan is needed and a task of the cycle is in progress; abandon or finish it first. |
+| `APPROVED_CONTENT_CHANGED` (0.9.5) | The approved plan was edited after approval and a new cycle would freeze it as history ([Approved-history integrity](#approved-history-integrity-095)). |
+| `BUG_CLOSED` · `SUPERSEDED_TERMINAL` (0.9.5) | The bug is cancelled / abandoned, or superseded ([Lifecycle record](#lifecycle-record-095)). |
+| `BUG_DISPOSITION_INVALID` · `BUG_DISPOSITION_MISSING` (0.9.5) | The lifecycle record does not verify, or it existed and is gone. Fails closed. |
 
 Drift is measured on `bug_evidence_fingerprint`, `qa_bug_id`, `external_ref` and `origin`.
 
@@ -409,7 +421,7 @@ Plan approval says *what* to do; the cycle approval says the developer is ready 
 | `status` | `active` or `revoked` |
 | `record_fingerprint` | Seals the record; a hand edit invalidates it |
 
-There is no timestamp. **Scope:** the current cycle's `files touched`, the Fix Design's affected files (and the cycle's changed affected files), and each scoped source file's conventional test file (Kotlin/Java `src/main/` → `src/test/` and `src/androidTest/` `<Name>Test`; TS/JS `<name>.test|spec.<ext>` and `__tests__/`; Swift `<Top>Tests/…/<Name>Tests.swift`). A directory is in scope only when the plan names it explicitly and it is at least three segments deep; a path a non-goal names never is.
+There is no timestamp. **Scope:** the current cycle's `files touched`, the Fix Design's affected files (and the cycle's changed affected files), and each scoped source file's conventional test file (Kotlin/Java `src/main/` → `src/test/` and `src/androidTest/` `<Name>Test`; TS/JS `<name>.test|spec.<ext>` and `__tests__/`; Swift `<Top>Tests/…/<Name>Tests.swift`). A directory is in scope only when the plan names it explicitly and it is at least three segments deep; a path a non-goal names never is — in the `**Non-goals:**` / `**Changed non-goals:**` line or any bullet nested under it (0.9.5, DEV-26.1), and only as a backticked repository path: prose never excludes anything. It overrides every other source, including a recorded expansion. *Known gap (backlog):* `**Affected files / areas:**` is still read from its own line only, so files listed in nested bullets there are not in scope — the safe direction (the hook asks); widening it is a separate decision.
 
 `edit-approval.ts check` — the `require-approval-before-code` hook's only source of an `allow` — returns `APPROVED` only when the record is intact and active, the branch matches, `fix_cycle` matches, the plan is still approved with the recorded fingerprint, the derived scope equals the recorded one, a task of the cycle is in progress, no feature task is in progress, only one bug has a task in progress, and the file is in scope or an approved expansion. Otherwise it returns `NO_ACTIVE_APPROVAL`, `INVALID_APPROVAL`, `WRONG_BRANCH`, `CYCLE_CHANGED`, `PLAN_APPROVAL_STALE`, `PLAN_CHANGED`, `CYCLE_COMPLETE`, `WORK_NOT_IN_PROGRESS`, `FEATURE_WORK_ACTIVE`, `MULTIPLE_ACTIVE_WORK` or `OUT_OF_SCOPE`, and the hook asks. Every one of those is derived from the files on each call, so the approval lapses on its own; a completed cycle's approval is consumed. It never grants a commit, a push, a merge, or a write the branch and secret hooks block.
 
@@ -431,6 +443,8 @@ external bug source  →  canonical evidence snapshot  →  Bug Work Plan  →  
 
 **Contents** (`schema: bug-evidence-snapshot/v1`): `bug_key`; `identity` — `qa_bug_id`, `external_ref`, `origin`, `found_in_build`, `surfaces`, `capability`, `related_feature`; `evidence` — `title`, `description`, `steps`, `expected`, `actual`, `environment`; `bug_evidence_fingerprint` (bug-intake's own `evidenceFingerprint`, recomputed, never copied); `provenance` — `source_type` (`qa-ledger`, `json-report`, `document`, `manual`), `source_ref` (repository-relative for the QA ledger, the file name for a file — never an absolute local path), `source_fingerprint` (SHA-256 of the source's bytes, provenance only) and, for a QA bug, `qa_repo_hint` (the QA repository relative to the repository root); `snapshot_fingerprint` — SHA-256 over the canonical JSON (keys sorted, no whitespace) of every other field. QA's state is never stored: it stays live.
 
+**External ticket URL** (0.9.5, DEV-30). An external or Dev-discovered report may carry `external_url` — the ticket's own link, copied verbatim, never built from `external_ref`. It must be an absolute http(s) URL without whitespace or credentials (else `INVALID_EXTERNAL_URL`, nothing persisted). It is kept as `provenance.external_url`: sealed with the snapshot, but outside `identity` and outside `bug_evidence_fingerprint`, so it never changes the bug key or whether the plan's evidence is current. PR readiness links it as the bug's source (`provenance.external_url`); the QA handoff shows it beside the external reference. Without it, the key alone is shown, as before. A snapshot already written without it keeps its provenance (same evidence is never rewritten) — the URL is recorded when the snapshot is first written or its evidence changes. QA bugs carry none: QA's ledger is the source.
+
 **Normalization.** Every source goes through `scripts/bug-intake.ts` — `lookupQaBug` for QA, `normalizeBug` for everything else; a document is first extracted once into the JSON report shape, and an incomplete extraction is asked about once before anything is persisted. Two representations that normalize to the same title, steps, expected, actual, surfaces (as a set) and found-in build have the same `bug_evidence_fingerprint`, whatever their formatting, field order, export metadata or bytes; only `source_fingerprint` differs, and it decides nothing.
 
 **Writing it.** `analyze-bug.ts persist-evidence` after a successful `start`, and `scaffold` / `append-cycle` together with the plan they write. Atomic (a temp file renamed into place). Same evidence: `UNCHANGED`, never rewritten — the first provenance is kept, because a second source with identical semantics adds no evidence and rewriting would only churn the file. New evidence: `REPLACED` only when no plan exists yet or the plan already records it (a regenerated draft, an appended cycle with refreshed evidence); otherwise `NEW_EVIDENCE`, and the snapshot is kept until `/analyze-bug`'s existing reconciliation (stale, regenerate, new cycle) accepts it. An identity conflict never writes. A QA reopen with unchanged evidence never rewrites it; fix cycles and their history are never touched.
@@ -450,7 +464,7 @@ Verification is split by what can prove it. **Per task, automatically:** each ta
 - **Results** — `record` merges one result per item and surface: `pass`, `fail`, `blocked` or `not_run`, with notes and evidence. A `fail` names where it goes back to: `implementation` (a task of the cycle) or `replan` (`/analyze-bug`). Outstanding VERIFY-4 developer debt must be accepted explicitly (`--accept-debt`). Results are kept across sessions; a fresh checklist is resumed, never restarted.
 - **Status** — `passed` only when every item passed on every surface and any developer debt was accepted; `failed` when any item failed; `incomplete` while any is blocked, not run or pending.
 - **Freshness** — the checklist binds the bug, its fix cycle, the plan's approval fingerprint, the raw task state and the code content (everything but the bug's documents and the plugin's stores). Any of them moving makes it `stale` (`CYCLE_CHANGED`, `PLAN_CHANGED`, `PLAN_NOT_APPROVED`, `TASK_STATE_CHANGED`, `CODE_CHANGED`); `generate` then replaces it with a new run. No timestamp decides validity. Its state is embedded in the artifact and the rest rendered from it, so a hand edit makes it `invalid`.
-- **Cycles** — each cycle has its own artifact; cycle n's never satisfies cycle n + 1, and earlier ones stay as history. A failed verification never creates a fix cycle: a new QA fix cycle comes only from a verified QA reopen.
+- **Cycles** — each cycle has its own artifact; cycle n's never satisfies cycle n + 1, and earlier ones stay as history. A failed verification never creates a fix cycle: a new QA fix cycle comes only from a verified QA reopen, and a developer fix cycle only from a developer's explicit replan decision ([Developer fix cycles](#developer-fix-cycles-095)) — a `replan` failure is answered by `/analyze-bug`'s `BUG_REPLAN_REQUIRED`, never by a loop back to verification.
 - **Gates** — `/review-code --bug` refuses without a fresh, passed verification (`BUG_VERIFICATION_REQUIRED`), and the QA handoff blocks on it (R10). A fix task's reproduction criterion recorded `deferred_to_cycle_verification` is settled by that same verification — this bug's, this cycle's, fresh and passed — for the review's `reproduction-path` check and R4; it stays `met: false` in task state, and a missing, stale, failed, incomplete or mismatched verification never settles it. The handoff's Developer Verification shows the automated evidence, the consolidated result, the surfaces verified, the regression evidence and VERIFY-4 debt — never per-task verification steps. Recording the review leaves the verification fresh: review records live under `docs/bugs/`, outside the code it binds.
 
 The human gates are: approve the Bug Work Plan, approve the fix cycle's implementation (`scripts/edit-approval.ts`), verify the cycle, hand it to QA. Commits stay the developer's own action.
@@ -504,7 +518,7 @@ A bug fix is handed to QA as `docs/qa/bug-<bug_key>-qa-handoff.md`, from `templa
 
 **Sections, in order.**
 1. Bug Summary
-2. Fix Claim: QA id, external ref, fix cycle, surfaces, the reviewed code identity, and the exact `/register-build <build-id> --fixes bug:<qa_bug_id> --surfaces …` for QA. Without a QA id, an explicit "QA must create or bind a QA bug first". Dev never registers a build.
+2. Fix Claim: QA id, external ref, fix cycle, surfaces, the reviewed code identity, and the exact `/register-build <build-id> --fixes bug:<qa_bug_id> --surfaces …` for QA. Without a QA id, an explicit "QA must create or bind a QA bug first". Dev never registers a build. 0.9.5 (DEV-28): both steps are QA's, run with the QA team's own plugin; the handoff and R9 say so, `check` adds `qa_next_action_owner: "qa"`, and `qa_next_action` is unchanged. Developers do not need the QA Plugin.
 3. Reproduction Scenario: the plan's Reproduction Evidence and Observed vs Expected, verbatim.
 4. Build / Install / Testing Instructions: from the platform lane.
 5. Developer Verification: from task state only. Includes the review result and each Major finding by id.
@@ -562,6 +576,233 @@ The same bug, plan and task-state store carry every cycle.
 | Resume | Basis references include `plan#cycle-<n>`. A Cycle 2 edit invalidates only work citing it; Cycle 1's completed rows are untouched. |
 | `/review-code --bug` | Always reviews the current cycle and writes `review-c<n>.md`. A cycle-1 record is `missing` for cycle 2. |
 | `/create-dev-qa-notes bug:<key>` | Always hands off the current cycle. `fix_cycle`, `review_link` and the input fingerprint move with it, so a previous cycle's `ready-for-qa` is `stale`. A later cycle's handoff carries the failed prior fix, QA's failed re-test and the verification delta. It tells QA to register the **new** build with `--fixes bug:<qa_bug_id>`; QA's lifecycle supersedes the failed claim, and Dev records none of it. |
+
+## Developer fix cycles (0.9.5)
+
+DEV-21. A material change to a plan whose implementation began — the root cause was wrong, the
+Fix Design must change, new evidence invalidates it, tasks must be added or removed — is a **new
+fix cycle of the same plan**, opened by a developer's explicit decision, before any hand-off to
+QA. An implementation-only correction (the approved plan holds; the code is wrong) stays in the
+cycle: the task is re-attempted, with a same-cycle correction approval for that task when the
+cycle was complete (`edit-approval.ts approve --task <id>`). A revision before any task of the
+cycle started is no cycle at all: the plan is revised in place and approved again.
+
+| Case | Route | New cycle |
+|---|---|---|
+| Revise an unapproved draft | edit, `check`, approve | no |
+| Revise an approved plan before any task state | edit → `BUG_PLAN_AWAITING_APPROVAL` → `check` → approve again (the earlier approval never covers the revision) | no |
+| Material replan after task state | `BUG_REPLAN_REQUIRED` → `bug-transition.ts replan` → developer cycle n+1 → approve | yes |
+| Implementation-only correction | re-attempt the task (same-cycle correction approval when the cycle was complete) | no |
+| Replan after a failed verification | `replan --trigger verification` | yes |
+| QA reopen after hand-off | `BUG_CYCLE_NEW` → `append-cycle` (QA cycle) | yes |
+
+A developer cycle carries every cycle label. The five QA labels take fixed developer values —
+`**Failed build:** none — developer replan (not handed to QA)`, `**Failed surfaces:** none`, the
+failed verification artifact (or `none — <trigger>`) as re-test evidence, `**QA notes:** none`,
+`**Previous fix claim:** cycle <n> — not handed to QA` — plus `**Replan decided by:** <name> —
+<trigger>: <reason> (decision <token>)`. The validator classifies each cycle as `qa` or `developer`
+(`CYCLE_LABEL` when the two are mixed). Its fixed `Failed build` never equals a build id, so QA
+reopen matching — `start`'s `answered` and the implementation gate's `QA_REOPEN_RECONCILED` — only
+ever compares QA cycles. A developer replan is refused after the cycle was handed to QA
+(`REPLAN_AFTER_HANDOFF`): QA's re-test decides then. The QA handoff of a cycle that followed a
+developer cycle says the previous cycle was replaced before QA, and never claims a failed QA build
+for it. The QA Plugin reads no `fix_cycle`, so developer cycles change nothing for it.
+
+## Approved-history integrity (0.9.5)
+
+Appending a cycle freezes the plan's current content as history (`HISTORY_CHANGED` keeps it
+frozen). Since 0.9.5 that content must **be** the approved content — on the developer path and on
+the existing QA-reopen path alike:
+
+| Situation | Result |
+|---|---|
+| Evidence drift, approved content unchanged | proceeds; the changed evidence is refreshed and the old evidence quoted, as before |
+| Approved plan edited materially | `APPROVED_CONTENT_CHANGED` — nothing is appended |
+| Approval metadata corrupt | `BUG_PLAN_INVALID` — repaired by hand |
+| Recoverable approved content | `restore-approved`: the current bytes are preserved first under `docs/bugs/<bug_key>/unapproved/<sha12>.md`, then the approved content is restored (compare-before-write) |
+| Unrecoverable approved content | `accept-unverified-history` records the limitation; the next cycle states `**History integrity:** unverified …`; nothing is reconstructed, and no later approval makes the edited history approved |
+| Explicitly authorised new content | always in the new cycle (or an in-place revision before any task state) |
+
+**Approved-content snapshots.** `work-approval.ts approve` writes the exact approved bytes to
+`docs/bugs/<bug_key>/approvals/<approval fingerprint hex>.md` before it replaces the plan
+(content-addressed: identical content is written once; an interrupted approval leaves an unused
+snapshot that nothing trusts). A snapshot is used only when it is a regular file at exactly that
+path inside the repository and its recomputed approval fingerprint equals the recorded approval.
+Where no snapshot exists (approvals before 0.9.5), the approved content is searched in git
+(`git log --all` / `git show`, verified the same way). A stored fingerprint alone is never treated
+as content.
+
+**At approval, from fix cycle 2 on**, `approve` compares cycle 1's tasks and every earlier
+`### Cycle k` with the approved content of the approval it replaces (`HISTORY_CHANGED`), or — when
+that content cannot be recovered — with the sections recorded by an explicit `history-unverified`
+decision (`HISTORY_UNVERIFIABLE` without one).
+
+## Lifecycle record (0.9.5)
+
+DEV-22. `docs/bugs/<bug_key>/bug-disposition.json` is an append-only chain of human-authorised
+lifecycle events, written only by `scripts/bug-transition.ts` under the bug's lock:
+
+```
+{ schema: 1, bug_key, events: [ { seq, type, prev, state, params, token, by, reason, fp } ] }
+```
+
+`fp` is the sha256 of the canonical event without `fp`; `prev` chains it to the previous event;
+`token` is the transition token the decision was given for. Event types: `closed` (`kind`:
+`cancelled` · `abandoned` · `superseded`), `reactivated`, `transferred`, `residual-released`,
+`history-unverified`, `approved-restored`. A broken chain, a foreign key, an unknown event or an
+illegal order (closing a closed bug, reactivating a superseded one, …) is `invalid` and every gate
+fails closed. **No record means active** — every bug before 0.9.5 behaves exactly as before. The
+chain detects corruption and inconsistent history; it does not prove that a human, rather than a
+tool, made a decision.
+
+**A record that disappears.** The first event also writes `lifecycle_record: <first event fp>` into
+the plan's frontmatter (not an approval-bound field: the approval fingerprint never moves). The
+record is `missing` — fail closed, never active — when it is absent but its existence is
+established by that marker, by HEAD's tree or by the index. A record that is present but is not
+the one the marker names is `invalid`. **Not detectable:** a record never committed, lost together
+with a plan whose marker was never committed or was removed with it (for example on another
+machine). Lifecycle is per branch: on a branch where the bug was never closed it is active there.
+
+**Reactivation** of a cancelled or abandoned bug needs no new ticket. If the closed event recorded
+an approval, every gate requires a fix cycle greater than the cycle it was reactivated at, approved
+afresh: the earlier approval and task records stay history and never count as current completion.
+A never-approved draft continues as a draft (no cycle). A superseded bug stays closed
+(`SUPERSEDED_TERMINAL`); its work continues in the superseding bug. A QA reopen of a closed bug is
+reported, never an automatic reactivation; QA-originated semantics and QA reopen matching are
+unchanged.
+
+## Lifecycle transitions (0.9.5)
+
+`scripts/bug-transition.ts preview <transition> bug:<key> --root <dir> [params]` is read-only and
+returns the material state, the consequences and a `token` — sha256 over all of it. `apply …
+--expect <token> --by <name> --reason <text>` recomputes the token under the lock of every bug
+involved; any difference is `STATE_CHANGED` and nothing is written (a new preview and a new decision
+are needed — never an automatic retry). Applying a decision whose commit point is already on disk
+completes its follow-ups and reports `ALREADY_APPLIED`.
+
+| Transition | Token inputs beyond the common ones¹ | Commit point · follow-ups |
+|---|---|---|
+| `replan` | `start`'s outcome, triggers, drift, intake evidence; trigger; the failed verification's artifact | the plan write (`### Cycle n+1`) · the evidence snapshot (re-run reconciles it) |
+| `close` / `supersede` | derived kind; claim set; target key, plan and record head | the record event · revoke the cycle approval, set the plan marker |
+| `reactivate` | close event; whether a new cycle is required; cycle | the record event |
+| `transfer` | receiver plan, record head and task state; incorporation; file blobs (base, HEAD, index); merge base | the source record event (the receiver is never written) |
+| `attest` | active bug's approval, cycle and scope; path; merge base; blobs; the diff | the source record event |
+| `restore-approved` | recorded approval; source (snapshot or commit); recovered bytes | preserved copy → record event → plan restored |
+| `accept-unverified-history` | recorded approval; body fingerprint | the record event |
+
+¹ Common to every token: the transition, the bug key, the record's status and head, the plan's
+bytes, validity, cycle and approval, and the bytes of the task-state store, the cycle approval,
+the current cycle's verification and review records, the QA handoff and the evidence snapshot.
+
+When files disagree after an interruption, the authoritative state is: the record over the cycle
+approval (a closed bug is refused by `edit-approval.ts check` even if the revoke never ran); the
+plan over the evidence snapshot (a pending refresh shows as drift and fails closed); the plan's
+approval fields over snapshots; task state over verification and review records (which go stale).
+
+**Rollback of the record.** A record that is present must extend its copies in HEAD and in the
+index: an earlier valid prefix put back in place of a longer committed or staged chain is `invalid`
+(this is what would otherwise silently reactivate closed work). A chain never committed or staged
+can be rolled back undetected. The self-hashed chain proves neither human provenance nor the
+absence of every rollback. **Recovery routes:** `invalid` / `missing` — restore the record from git
+(`git checkout HEAD -- <record>`, or the commit `git log --all -- <record>` names). A marker with no
+record anywhere (the plugin itself writes the record before the marker, so this is not its own
+interrupted state) is repaired by a human only: confirm no copy exists in any branch, then remove
+the `lifecycle_record` line by hand — the plugin never does it.
+
+**Transfer** is never a shortcut around approval: the receiving bug's approved current cycle must
+state `**Incorporated from bug:<key>:** <behaviour> — files: … — tasks: …` (the validator checks
+that each named task lists each file), and the transfer is valid only while that approval and cycle
+are unchanged, those tasks are complete with deterministic proof, and the receiver's verification
+is fresh and passed — including the `incorporated` checklist item the verification generates for
+each `Incorporated from` line of the current cycle — and its review fresh. A valid transfer is
+classified before the "recorded content" rule, since transferred work usually *is* the closed
+bug's recorded content. Incorporating work into a plan already in implementation
+is a material change, so it goes through a developer cycle. Transfer into feature work is not
+supported.
+
+## Closed work at the commit and pull-request boundaries (0.9.5)
+
+`scripts/bug-claims.ts`. A closed bug's **claim set** is every file its task records changed,
+checkpointed, expected or planned, and its cycle approval's scope and expansions; a store or record
+that cannot be read, a task with no file record, or a claimed directory makes it `unknown` — every
+changed code file is then claimed. Each claimed file is classified against the merge base at a
+boundary — `index` (a commit), `head` (a pull request), `worktree`:
+
+| Class | Rule | Effect |
+|---|---|---|
+| `REMOVED` | identical to the merge base | clean |
+| `KNOWN_REMAINING` | byte-for-byte a version the closed bug recorded (a checkpoint hash), or outside every active bug's approved cycle scope | blocks; never attestable |
+| `TRANSFERRED` | a valid transfer covers it | clean |
+| `RELEASED` | a valid attestation covers exactly this content | clean |
+| `AMBIGUOUS` | differs, matches no recorded version, inside an active bug's approved scope | blocks until reverted, transferred or attested |
+| `UNINSPECTABLE` | git cannot read it | blocks; never attestable |
+
+`pr-readiness.ts check --boundary staged` reports `CLOSED_WORK_STAGED` (and `ready_for_commit`) and
+`CLOSED_WORK_RECORD_NOT_COMMITTED` when a closed bug's current record is not staged with its plan;
+the default (committed / pull request) reports `CLOSED_WORK_IN_PR`, `CLOSED_WORK_OWNERSHIP_UNKNOWN`
+and `CLOSED_WORK_RECORD_NOT_COMMITTED` as blockers, `CLOSED_WORK_UNCOMMITTED` and
+`CLOSED_WORK_HISTORY` as warnings. A closed bug is never a work candidate. Nothing is staged,
+unstaged, reverted or deleted.
+
+**The attestation** (`attest`) is a human decision about an ambiguous residual diff — never
+mechanical proof of line-level ownership. It needs the exact diff shown, an active bug whose
+approved scope covers the file, a name and a reason; it binds the close event, the active bug's
+approval, cycle and scope, the merge base and both blobs, and lapses when any of them changes. It
+never overrides a mechanically established blocker, and never replaces the active bug's approval,
+verification, review or Pre-PR.
+
+## Consistency lock (0.9.5)
+
+Every helper that changes a bug's lifecycle state runs under that bug's lock,
+`<git common dir>/ono-locks/bug-<key>.lock` (`scripts/lifecycle-lock.ts`): shared by worktrees,
+never in the working tree, never committed. When the git common directory cannot be established
+(not a git repository, git unavailable, a broken `.git`), every lifecycle write is refused
+(`LOCK_UNAVAILABLE`) — no weaker lock namespace is ever substituted; the Bug Flow needs a git
+repository (verification, review and readiness already did). Participants: `bug-transition.ts apply`; `work-approval.ts approve`;
+`analyze-bug.ts scaffold`, `reroute`, `append-cycle`, `persist-evidence`; `edit-approval.ts approve`,
+`expand`, `revoke`; every `task-state.ts` write, checkpoint and abandon for bug work;
+`bug-verification.ts generate` / `record`; `bug-review.ts record`; `qa-handoff-gate.ts generate` /
+`approve`. Read-only helpers and the per-edit hook check never lock. Two-bug operations take both
+locks in sorted (ASCII-folded) key order, all before acting; a busy lock is `LOCK_BUSY` after a
+bounded wait, so nothing deadlocks.
+
+The lock is created atomically with its owner record (`{token, pid, host, platform, pid_ns, op}`,
+hard-linked into place; an exclusive create where links are unsupported, in which case an empty
+lock is an unknown owner, held). It is released only by its token. **There is no automatic
+takeover.** `lifecycle-lock.ts recover bug:<key> --expect <sha256 of the lock bytes>` removes a
+lock only under an exclusive recovery guard, when the bytes are the ones inspected and the owner
+record names this host, platform and PID namespace with a pid that does not exist — so it never
+removes a newly acquired lock. A live pid (including a reused one), another host, platform or PID
+namespace, or malformed metadata is reported with the manual procedure: confirm no helper runs for
+the bug anywhere that shares the repository's `.git`, then delete the lock file by hand. Writes are
+compare-before-write with unique temp names, fsync and a bounded Windows rename retry. **Limits:**
+writes outside the helpers (an editor, the Write tool, Bash, git) do not take the lock — a change
+between the final re-read and the rename can be lost; directories are not fsynced.
+
+## Same-cycle correction approval (0.9.5)
+
+`edit-approval.ts approve bug:<key> --by <name> --task <id>`. When every task of the current cycle is
+complete, the cycle's code-edit approval is consumed; a verification failure routed back to
+`implementation` names one task to correct. The correction approval:
+- is refused while the cycle is not complete (`CORRECTION_NOT_NEEDED` — the normal approval covers it);
+- names one task of the current cycle (`TASK_NOT_CURRENT`) and records `correction_of: {task, run_id}`
+  — the completed run it reopens — beside the usual bindings (plan approval fingerprint, cycle,
+  branch, derived scope, seal);
+- authorises that task only: starting any other task is refused by task-state
+  (`CORRECTION_TASK_ONLY`), no edit is allowed while another task is in progress, and it cannot be
+  expanded for another task;
+- is consumed when the corrected task completes again (a new run id), lapses like any cycle
+  approval when the plan, cycle, branch or lifecycle changes, and is refused for closed work;
+- changes the task state, so the cycle's verification and review go stale and are redone.
+It needs the same explicit, named human answer as the cycle approval (instruction-level).
+
+## Retention (0.9.5 minimum for lifecycle correctness)
+
+The plugin never deletes or prunes the lifecycle record, approved-content snapshots or preserved
+unapproved copies. For lifecycle correctness, a bug's lifecycle record and the snapshot of its
+current approval are committed with its other documents (`pr-readiness` requires them when they
+exist, and a closed bug's record when its plan is committed). Long-term storage, archival, pruning
+and Git policy are DEV-32's.
 
 ## Validation results
 

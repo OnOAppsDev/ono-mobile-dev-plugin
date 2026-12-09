@@ -103,7 +103,7 @@ a random component. A `resume` is the same run and never increments it.
 {
   "taskStateSchemaVersion": 1,
   "feature": "biometric-login",
-  "producedBy": { "plugin": "ono-mobile-dev-plugin", "version": "0.9.4" },
+  "producedBy": { "plugin": "ono-mobile-dev-plugin", "version": "0.9.5" },
   "tasks": {
     "T1": {
       "state": "complete",
@@ -227,7 +227,15 @@ missing a required field or carrying a `status` other than `pending`; an `applic
 block with no reason or that cites rules anyway; a check outside Tier 1/2; and any Tier 1/2
 check against a manual-only rule (`A11Y-SR-1`) per `VERIFY-2`. For `complete` specifically,
 an applicable block must cite at least one rule, record at least one check, and contain no
-failing check. **Outstanding verification debt never blocks `complete`** — the plugin proved
+failing check — or, in place of checks (0.9.5, DEV-29), carry
+`noMechanicalCheck: { reason }`: `checks` empty, a specific reason (what was inspected and why
+none of it applies; a placeholder or a reason under 20 characters is refused), a pending
+accessibility `verificationDebt` entry with `owner: "qa"` for **every** cited standard ID, and
+no failed validation in the same report. The declaration with any check, on a non-applicable
+block, or with incomplete coverage is refused. The helper cannot prove the absence of tooling;
+the declaration makes the implementer's statement explicit and hands every cited rule to QA.
+`MANUAL_ONLY_RULE_IDS` (no Tier 1/2 check may be recorded against them) is `A11Y-SR-1` and
+`REACT-TV-UI-7` — listed for what their standards say, never for a repository's missing tooling. **Outstanding verification debt never blocks `complete`** — the plugin proved
 nothing either way, and blocking would tie completion to device availability.
 
 The plugin only ever writes `status: "pending"`, and the record has no field in which a
@@ -285,7 +293,7 @@ content moving; the content is what the work was built against.
 | `expectedFiles` | the row's "files touched" at run start |
 | `plan` | `{ expectedFiles, steps: [{ id, description, files, basis }] }` — the §4 plan |
 | `checkpoints` | completed steps: `{ seq, stepId, stepFingerprint, files: [{path, hash}], basis }` |
-| `validations` | commands that actually ran: `{ seq, kind, command, result, exitCode, covers: [{path, hash}], basis, evidence }` |
+| `validations` | commands that actually ran: `{ seq, kind, command, result, exitCode, covers: [{path, hash}], basis, evidence, summary? }` — `evidence` is `null` or `{ path, hash }` with a non-null hash (0.9.5; see § *Validation evidence*) |
 | `probes` | toolchain probes: `{ seq, name, command, output, outputFingerprint }` |
 | `developerTesting` | the §7a decision `{ seq, developerTesting, verificationDebt }`, recorded before the terminal write |
 | `review` | self-review progress `{ seq, completed, findings, covers }` |
@@ -323,7 +331,7 @@ state is not a kind.
 | `context` | `deviceType`, the `accessibility` applicability decision, `designAttestation` |
 | `plan` | the plan's `expectedFiles` and ordered `steps`, each with its `files` and `basis`. A re-plan replaces the plan; a step whose definition changed no longer matches its checkpoint |
 | `step` | a completed step: the hash of every file it wrote and of every basis reference it cites |
-| `validation` | a command that ran, its `pass`/`fail`, the hashes of the files it `covers` (default: every task-owned file) and its `basis` (default: the basis of the steps whose files it covers, plus `row:acceptance criteria`), and an optional `evidence` path |
+| `validation` | a command that ran, its `pass`/`fail`, the hashes of the files it `covers` (default: every task-owned file) and its `basis` (default: the basis of the steps whose files it covers, plus `row:acceptance criteria`), an optional `evidence` file and an optional informational `summary` (§ *Validation evidence*) |
 | `probe` | a toolchain probe's output, fingerprinted |
 | `developer-testing` | the developer-testing decision, validated exactly as the terminal write validates it, against the run's recorded validations |
 | `review` | self-review items completed and findings, with a snapshot of task-owned files |
@@ -380,11 +388,77 @@ preserved, and the current code is authoritative.
 
 **Validation carry-forward** (Part D). A recorded validation is reusable only while every
 file it `covers` and every reference in its `basis` still hash the same, and its `evidence`
-path (if any) still exists. The latest run of each command is judged; the verdict splits them
+file (if any) is still the same bytes at the same safe location (§ *Validation evidence*). The latest run of each command is judged; the verdict splits them
 into `carried` and `rerun`, each rerun with its exact reason. A developer-testing run stays
 valid only while a carried validation backs it. Nothing is re-run blindly, and no old result
 is trusted blindly: `complete` citing a validation that no longer holds is refused
 (`complete-with-stale-validation`).
+
+### Validation evidence
+
+0.9.5 (DEV-23). One rule, in `scripts/validation-evidence.ts`, judges a validation's `evidence`
+when the checkpoint is recorded and every time the validation is credited (resume, `complete`).
+Before 0.9.5 the checkpoint checked only the shape of the path and completion checked that the
+file existed, so a description such as `"exit 0, 0 errors"` was accepted (`hash: null`) and
+refused later as "evidence … is gone".
+
+| Field | Meaning |
+|---|---|
+| `result`, `exitCode` | the reported outcome of the command. Recorded, never mechanically proven |
+| `summary` | optional, informational: a string, one line, at most 500 characters. Never evidence, never part of freshness or `deterministicProof`, never changes a result |
+| `evidence` | optional: the path of an existing regular file the command wrote. Content-bound when recorded |
+| accessibility `checks[].evidence` | a separate free-text field (§ accessibility), unchanged |
+
+**At the checkpoint**, `evidence` must be a non-empty string that names, inside the repository
+lexically and physically, an existing regular file that can be read; the stored path is its
+physical repository-relative path with forward slashes, and the stored hash is the sha256 of its
+bytes — never null. Refused, with `reason: invalid-checkpoint`, `field: "evidence"`, a `problem`
+code and a recovery route, and with nothing written:
+
+| `problem` | The value |
+|---|---|
+| `EVIDENCE_NOT_STRING` · `EVIDENCE_EMPTY` | is not a string, or is empty or whitespace |
+| `EVIDENCE_UNSAFE_PATH` | contains NUL, is a Windows drive-relative (`C:x`), UNC or device path (`\\server\x`, `\\?\x`, `//x`); on Windows also an alternate data stream (`x:y`), a reserved device name (`NUL`, `COM1.log`) or a component ending in a dot or a space |
+| `EVIDENCE_OUTSIDE_REPOSITORY` | resolves outside the repository, lexically or physically (a session scratch directory) |
+| `EVIDENCE_LINKED` | passes through a symbolic link or junction anywhere on the way, inside the repository or out |
+| `EVIDENCE_MISSING` | names no existing file — including free text |
+| `EVIDENCE_NOT_A_FILE` | is a directory, pipe, socket or device |
+| `EVIDENCE_UNREADABLE` | cannot be read |
+| `EVIDENCE_OUT_OF_SCOPE_CHANGE` | in a run whose baseline was captured in git: a file git reports as changed (untracked and not ignored, or tracked and modified) that the task does not own, that is not an upstream artifact or the store, and that was not already dirty and byte-identical when the run began — exactly what the resume verdict would report as `outside-scope` or `preexisting-changed`. Ignored reports and unchanged tracked files are accepted |
+| `EVIDENCE_GIT_UNINSPECTABLE` | in a git run, `git status` failed: the file is never assumed ignored |
+
+A run that began outside git keeps its earlier behaviour: no git rule applies (resume cannot
+enumerate out-of-scope changes there either). An invalid `summary` is refused the same way with
+`field: "summary"`. The recovery is an immediate retry of the same checkpoint — without
+`evidence`, with the text in `summary`, or with a log the command already wrote. Nothing attaches
+evidence to a checkpoint already recorded.
+
+**When credited**, the recorded evidence is re-inspected with the same rule and must have the same
+content hash. Otherwise the validation is not carried and `complete` citing it is refused, with
+the exact reason: `evidence <p> changed after it was recorded`, `was deleted or moved after it was
+recorded`, `is no longer a regular file`, `can no longer be read`, `no longer resolves safely`
+(a link appeared on the way, or it now resolves elsewhere), or `the recorded evidence is
+malformed`. A fresh validation checkpoint is the only way forward.
+
+**Legacy records.** A record whose evidence is exactly `{ path, hash: null }` was written before
+0.9.5, when a path that named no file was accepted. It never bound any content, so it is credited
+as **no evidence**: the validation stands on its covers, basis and result alone — as one recorded
+without evidence always has — a file created at that path later is never looked at, and the
+verdict carries a warning (`validations.warnings` on resume, `warnings` on the written
+`complete`). The record is never rewritten. Anything else that is not a valid
+`{ path, sha256:<64 hex> }` — a missing `hash` key, a malformed hash, a string, an empty path — is
+malformed and not credited. A legacy record with a real hash is integrity-checked like a new one;
+legacy directory evidence (accepted before 0.9.5) is no longer credited and its validation reruns
+once. Records carry no per-checkpoint writer version, so a `hash: null` cannot be proven to be
+pre-0.9.5; since crediting it as no evidence grants nothing that omitting evidence does not, this
+is not an integrity bypass.
+
+**Completed tasks.** `deterministicProof` is unchanged: a valid `complete` stays proof if its log
+is deleted later. A resumed, restarted or reopened run follows the carry-forward rule above.
+
+**Limitations.** The checks and the read are separate filesystem operations; a file or link
+swapped between them by another process is caught at the next resume or completion, not at that
+instant. Evidence retention beyond the run is out of scope (DEV-32).
 
 ### The upstream chain and the earliest stale stage
 
@@ -514,6 +588,19 @@ The `chain` verdict for a plan names that gate and never reports a stale feature
   - `developerTesting.regression`, either:
     - `{ "command", "failedBefore": true, "passesAfter": true }`, where the command is one of the passing `developerTesting.runs`; or
     - `{ "notFeasibleReason" }`, plus a `VERIFY-4` developer-testing debt owned by `developer`.
+
+## Bug work: direct invocation (0.9.5)
+
+The CLI re-checks bug work itself, so a direct invocation cannot bypass `/implement-task`'s bug gate
+(`scripts/bug-task-gate.ts`, loaded at run time — the library functions and feature work are unchanged):
+
+| Write | Precondition |
+|---|---|
+| `write --state in-progress` (start · restart · resume), `write --state complete` | the full bug gate (`bug-implementation.ts gate`: lifecycle — not closed, record valid and present, a reactivation has its new cycle; plan valid and approved for its current cycle; evidence current; QA's verified state where available; the task is one of the current cycle's) and a valid code-edit approval for the cycle (`edit-approval.ts`) |
+| `checkpoint` | the lifecycle only — evidence of work already done is never refused because a plan went stale mid-run; completion decides whether it counts |
+| `write --state failed` · `blocked`, `abandon` | none — stopping or recovering work never needs a current approval |
+
+Every bug write runs under the bug's lifecycle lock (`docs/bug-work-plan-contract.md` § *Consistency lock*); a refusal is `status: refused` with the gate's outcome as `reason`.
 
 ## Known limitations
 

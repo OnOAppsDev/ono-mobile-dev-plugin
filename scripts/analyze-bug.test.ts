@@ -17,8 +17,9 @@ import { tmpdir } from "os";
 import { join, dirname } from "path";
 import * as Bug from "./analyze-bug.ts";
 import { validateBugWorkPlan, BUG_WORK_PLAN_SECTIONS } from "./bug-work-plan.ts";
-import { approveWorkPackage, verifyApproval } from "./work-approval.ts";
+import { approveWorkPackage, verifyApproval, approvalFingerprint } from "./work-approval.ts";
 import { COMMAND_STEP } from "./node-preflight.mjs";
+import { DEPENDENCY_STEP } from "./pre-pr.ts";
 
 const HERE = import.meta.dirname ?? __dirname;
 const REPO_ROOT = dirname(HERE);
@@ -37,7 +38,8 @@ const sha = (s: string | Buffer) => createHash("sha256").update(s).digest("hex")
 // Node.js preflight: every command that runs a plugin script now opens with the one canonical
 // preflight paragraph (scripts/node-preflight.mjs COMMAND_STEP). Pins are taken without it, so they
 // still prove every other byte of the command is unchanged.
-const withoutPreflight = (b: string | Buffer) => b.toString().replace(`${COMMAND_STEP}\n\n`, "");
+// 0.9.5 (DEV-24): the Pre-PR dependency notice is a verbatim shared step like the preflight, held to its text by pre-pr.test.ts; stripped the same way, so these pins still prove nothing else moved.
+const withoutPreflight = (b: string | Buffer) => b.toString().replace(`${COMMAND_STEP}\n\n`, "").replace(`${DEPENDENCY_STEP}\n\n`, "");
 const api = Bug as any;
 const show = (r: any) => JSON.stringify([r?.outcome, r?.code, r?.reason ?? r?.error, r?.problems?.map((p: any) => p.code)]);
 
@@ -199,7 +201,7 @@ try {
     check("31 rerunning on a draft never regenerates it", sc?.ok === false && sc.outcome === "BUG_PLAN_AWAITING_APPROVAL" && readFileSync(planFile(root43, "BUG-43")).equals(before), show(sc));
     check("30 a declined approval leaves the draft as it was", verifyApproval(readFileSync(planFile(root43, "BUG-43"))).status === "draft");
 
-    const a = approveWorkPackage(planFile(root43, "BUG-43"), { by: "dana" });
+    const a = approveWorkPackage(planFile(root43, "BUG-43"), { by: "dana", fingerprint: approvalFingerprint(readFileSync(planFile(root43, "BUG-43"))) as string });
     check("28 the plan is approved through scripts/work-approval.ts", a.ok === true && a.status === "approved", JSON.stringify(a));
     check("29 the approved plan verifies", verifyApproval(readFileSync(planFile(root43, "BUG-43"))).status === "approved");
     const after = S({ root: root43, ref: "BUG-43", qaRepo: QA });
@@ -521,7 +523,13 @@ try {
         return { code: p.status, json: null, raw: p.stdout + p.stderr };
       }
     };
-    const root = repo([{ feature: "checkout-coupons", status: "approved" }]);
+    // 2026-12-03, 0.9.5 (DEV-21/22): a CLI write runs under the bug's lock in the git common directory — a
+    // target that is not a git repository is refused (LOCK_UNAVAILABLE), never given a weaker lock.
+    const gitInit = (r: string) => { for (const a of [["init", "-q", "-b", "fix/x"], ["config", "user.email", "t@t"], ["config", "user.name", "t"]]) spawnSync("git", ["-C", r, ...a]); return r; };
+    const noGit = repo([{ feature: "checkout-coupons", status: "approved" }]);
+    const refused = run(["scaffold", "qa=BUG-43", "--qa-repo", QA, "--root", noGit, "--date", "2026-10-06"]);
+    check("CLI a lifecycle write in a directory that is not a git repository fails closed (LOCK_UNAVAILABLE), nothing written", refused.json?.outcome === "LOCK_UNAVAILABLE" && !existsSync(planFile(noGit, "BUG-43")) && !existsSync(join(noGit, ".ono-locks")), JSON.stringify(refused.json));
+    const root = gitInit(repo([{ feature: "checkout-coupons", status: "approved" }]));
     const st = run(["start", "BUG-43", "--qa-repo", QA, "--root", root]);
     check("CLI start prints one JSON object, exit 0", st.code === 0 && st.json?.outcome === "BUG_PLAN_NEW", JSON.stringify(st.json?.outcome ?? st.raw));
     const sc = run(["scaffold", "qa=BUG-43", "--qa-repo", QA, "--root", root, "--date", "2026-10-06"]);
@@ -531,7 +539,7 @@ try {
     check("CLI external intake", ext.json?.outcome === "BUG_PLAN_NEW" && ext.json.intake.identity.bug_key === "PAY-1182");
     const dev = run(["start", "--origin", "dev-review", "--report", report(EVIDENCE), "--root", repo()]);
     check("CLI dev-review intake", dev.json?.outcome === "BUG_PLAN_NEW");
-    check("CLI a bad date is refused", run(["scaffold", "--origin", "production", "--report", report(EVIDENCE), "--root", repo(), "--platform", "android", "--device-type", "mobile", "--date", "today"]).json?.code === "INVALID_ARGUMENT");
+    check("CLI a bad date is refused", run(["scaffold", "--origin", "production", "--report", report(EVIDENCE), "--root", gitInit(repo()), "--platform", "android", "--device-type", "mobile", "--date", "today"]).json?.code === "INVALID_ARGUMENT");
     check("CLI an unknown command is refused, exit 0", run(["frobnicate"]).code === 0 && run(["frobnicate"]).json?.ok === false);
   }
 
@@ -643,7 +651,7 @@ try {
       // An approved plan is never re-opened as unfinished, even with its labels emptied afterwards.
       const { root, req } = scaffolded();
       edit(root, "BUG-50", (t) => fill(t, { platform: "ios" }));
-      approveWorkPackage(planFile(root, "BUG-50"), { by: "dana" });
+      approveWorkPackage(planFile(root, "BUG-50"), { by: "dana", fingerprint: approvalFingerprint(readFileSync(planFile(root, "BUG-50"))) as string });
       check("persist fixture: the plan is approved", S({ root, ...req })?.outcome === "BUG_PLAN_APPROVED");
       edit(root, "BUG-50", (t) => t.replace(/^- \*\*Risks:\*\* .*$/m, "- **Risks:**"));
       const s = S({ root, ...req });

@@ -19,7 +19,8 @@ import { join, dirname } from "path";
 import * as P from "./pre-pr.ts";
 import * as FR from "./feature-review.ts";
 import { featureStatus } from "./feature-flow.ts";
-import { approveWorkPackage } from "./work-approval.ts";
+import { approveWorkPackage, approvalFingerprint } from "./work-approval.ts";
+import { approveThroughHistory } from "./bug-fixture.ts";
 import { writeTaskState } from "./task-state.ts";
 import { generateVerification, recordVerification } from "./bug-verification.ts";
 import { writeReviewRecord } from "./bug-review.ts";
@@ -231,7 +232,7 @@ try {
     put(root, MAIN, "fun total() = 0\n");
     put(root, TEST, "// tests\n");
     put(root, "docs/bugs/BUG-43/bug-work-plan.md", PLAN);
-    approveWorkPackage(plan, { by: "dana" });
+    approveThroughHistory(plan);
     git(root, "init", "-q", "-b", "main");
     git(root, "config", "user.email", "t@t");
     git(root, "config", "user.name", "t");

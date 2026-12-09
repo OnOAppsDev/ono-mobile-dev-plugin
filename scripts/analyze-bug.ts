@@ -25,8 +25,10 @@
  *
  * It never reads Project Knowledge (that is the repo-knowledge-consumer skill's job, and
  * Project Knowledge never decides whether a bug exists), never writes a QA repository,
- * never creates task state, never approves (scripts/work-approval.ts does), runs no
- * process and reads no clock.
+ * never creates task state, never approves (scripts/work-approval.ts does) and reads no clock.
+ * Since 0.9.5 the only processes it can cause are read-only git calls made by the helpers it uses
+ * (approved-content recovery, the lifecycle record's committed copies) and, for its CLI writes,
+ * the lock's `git rev-parse --git-common-dir`.
  *
  * Always exits 0 and prints one JSON object; callers branch on `outcome` / `ok`.
  *
@@ -42,15 +44,20 @@
 
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "fs";
 import { dirname, join, relative, resolve, sep } from "path";
+import { randomBytes } from "crypto";
 import { lookupQaBug, normalizeBug, isSafeKey, evidenceFingerprint } from "./bug-intake.ts";
-import { validateBugWorkPlan, bugWorkPlanPath, BUG_WORK_PLAN_FIELDS, BUG_WORK_PLAN_SECTIONS } from "./bug-work-plan.ts";
+import { validateBugWorkPlan, bugWorkPlanPath, BUG_WORK_PLAN_FIELDS, BUG_WORK_PLAN_SECTIONS, DEVELOPER_FAILED_BUILD, DEVELOPER_CYCLE_LABEL, HISTORY_INTEGRITY_LABEL } from "./bug-work-plan.ts";
 import { nextCommand, subagentType } from "./next-command.ts";
-import { afterCycle } from "./bug-verification.ts";
+import { afterCycle, checkVerification } from "./bug-verification.ts";
 import { compareEvidence as compareSnapshot, describeSource, intakeFromSnapshot, readSnapshot, saveSnapshot, snapshotPath } from "./bug-evidence.ts";
-import { rewriteFrontmatterValues, verifyApproval } from "./work-approval.ts";
-import { readFrontmatter, splitDocument } from "./migrate-planning-doc.ts";
+import { ensureSnapshot, recoverApproved, rewriteFrontmatterValues, verifyApproval } from "./work-approval.ts";
+import { deriveScope } from "./edit-approval.ts";
+import { readDisposition, describe as describeDisposition, type Disposition } from "./bug-disposition.ts";
+import { writeAtomic } from "./atomic-file.ts";
+import { withBugLocks } from "./lifecycle-lock.ts";
+import { fingerprintBody, readFrontmatter, splitDocument } from "./migrate-planning-doc.ts";
 import { rowCells, sectionFingerprints } from "./task-resume.ts";
-import { readTaskState, stateFilePath, BUG_REPRO_CRITERION } from "./task-state.ts";
+import { readTaskState, stateFilePath, BUG_REPRO_CRITERION, splitAcceptanceCriteria } from "./task-state.ts";
 import { writeStdout } from "./write-output.ts";
 // 0.9.0 — the single-target routing exception, and nothing else: Project Knowledge is read here
 // only to prove the repository's one routing pair (routing section). It never decides whether
@@ -404,6 +411,11 @@ function assess(req: BugRequest): Record<string, any> {
     task_state_exists: existsSync(taskState),
     knowledge: { capability: it.identity.capability ?? null, capability_source: it.identity.capability ? "qa-intake" : null },
   };
+  // 0.9.5 (DEV-22): the bug's lifecycle comes first — a closed bug is never planned, appended or
+  // approved, and a record that vanished never makes closed work active again.
+  const disposition = readDisposition(root, key, common.plan_exists ? readFileSync(abs) : null);
+  const life = lifecycleOutcome(disposition, key, reopened ? it.reopened : undefined);
+  if (life !== null) return { ...common, ...life };
   if (!common.plan_exists) {
     if (reopened) {
       return { ...common, ok: false, outcome: "BUG_REOPENED", proceed: null, reason: "QA re-tested a fix and it failed, but there is no Bug Work Plan to continue — a reopened bug continues the plan of the fix that failed; nothing is created here", reopened: it.reopened };
@@ -447,7 +459,8 @@ function assess(req: BugRequest): Record<string, any> {
 
   if (reopened) {
     const failed = it.reopened?.failed_fix_build ?? null;
-    const cycles = v.cycles as Array<{ cycle: number; failed_build: string }>;
+    // Only QA's cycles answer a failed build; a developer cycle (0.9.5) never does.
+    const cycles = (v.cycles as Array<{ cycle: number; failed_build: string; kind?: string }>).filter((c) => c.kind !== "developer");
     const answered = cycles.length > 0 && cycles[cycles.length - 1].failed_build === failed;
     const identityDrift = drift.filter((f) => f !== "bug_evidence_fingerprint" && f !== "found_in_build");
     if (!answered && cycles.some((c) => c.failed_build === failed)) {
@@ -457,6 +470,11 @@ function assess(req: BugRequest): Record<string, any> {
       if (identityDrift.length > 0) {
         return { ...withPlan, ok: false, outcome: "BUG_PLAN_STALE", proceed: null, reason: `the bug's identity changed (${identityDrift.join(", ")}) — a new cycle cannot continue a different bug` };
       }
+      // 0.9.5 (D1): a new cycle freezes the plan's current content as approved history — only
+      // content that verifies as approved (or an explicitly recorded unverified-history decision
+      // for exactly this content) may become history.
+      const hist = approvedHistory(root, key, buf, approval, disposition);
+      if (hist !== null && progress.handed_off) return { ...withPlan, ...hist };
       if (!progress.handed_off) {
         return { ...withPlan, ok: false, outcome: "BUG_REOPEN_UNMATCHED", proceed: null, reason: `QA reopened the bug after fix ${failed} failed, but fix cycle ${progress.cycle} of this plan was never handed to QA — this reopen does not follow this plan's fix, so no cycle is appended`, reopened: it.reopened };
       }
@@ -471,12 +489,33 @@ function assess(req: BugRequest): Record<string, any> {
         drift,
         reopened: it.reopened,
         routing: routing(root, it.identity, fm, it.evidence?.environment ?? null, buf.toString("utf-8")),
+        ...(approval.status !== "approved" ? { history_integrity: "unverified" } : {}),
       };
     }
     // The latest cycle already answers this reopen: report that cycle's state below.
   }
 
+  // 0.9.5 (DEV-21/22): a reactivated bug whose plan was approved continues only in a new cycle.
+  const pendingReactivation = disposition.status === "valid" && disposition.state === "reactivated" && disposition.reactivated?.state.requires_new_cycle === true &&
+    fm.fix_cycle <= Number(disposition.reactivated.state.fix_cycle_at);
+  if (pendingReactivation) {
+    const hist = approvedHistory(root, key, buf, approval, disposition);
+    if (hist !== null) return { ...withPlan, ...hist };
+    if (progress.recorded > 0 && progress.cycle === fm.fix_cycle && cycleHasActiveRun(progress)) {
+      return { ...withPlan, ok: false, outcome: "REPLAN_ACTIVE_RUN", proceed: null, reason: "a task of this cycle is in progress — abandon or finish it before a new cycle is planned", route: `/implement-task bug:${key} <task> --abandon` };
+    }
+    return replanRequired(withPlan, key, ["reactivation"], drift, { reason: `bug:${key} was reactivated; its plan had been approved, so work continues only in a new fix cycle (${fm.fix_cycle + 1}), planned and approved afresh` });
+  }
+
   if (drift.length) {
+    // 0.9.5 (DEV-21): new evidence under an approved plan already in implementation, not handed to
+    // QA, is a developer replan — never a dead end. Edited content is recovered first (D1).
+    if (common.task_state_exists && progress.recorded > 0 && !progress.handed_off && approval.status !== "draft") {
+      const hist = approvedHistory(root, key, buf, approval, disposition);
+      if (hist !== null) return { ...withPlan, ...hist };
+      if (cycleHasActiveRun(progress)) return { ...withPlan, ok: false, outcome: "REPLAN_ACTIVE_RUN", proceed: null, reason: "the bug evidence changed, and a task of this cycle is in progress — abandon or finish it before the new cycle is planned", drift, route: `/implement-task bug:${key} <task> --abandon` };
+      return replanRequired(withPlan, key, ["drift"], drift, { reason: `the bug evidence changed (${drift.join(", ")}) under fix cycle ${fm.fix_cycle}, already in implementation and not handed to QA — re-plan it as a new fix cycle with the new evidence` });
+    }
     if (fm.fix_cycle === 1 && approval.status === "draft" && !common.task_state_exists) {
       return { ...withPlan, ok: true, outcome: "BUG_PLAN_REGENERATE", proceed: "regenerate", reason: `the bug evidence changed (${drift.join(", ")}) and the plan is an unapproved draft with no task state — regenerate it in place`, routing: routing(root, it.identity, fm, it.evidence?.environment ?? null, buf.toString("utf-8")) };
     }
@@ -488,6 +527,18 @@ function assess(req: BugRequest): Record<string, any> {
         return { ...withPlan, ok: false, outcome: "BUG_REOPEN_UNVERIFIED", proceed: null, reason: `fix cycle ${progress.cycle} was handed to QA, and QA's state is unavailable (partial context) — whether QA reopened the bug cannot be verified, so a new cycle cannot start; read the bug again once QA's state is available` };
       }
       return { ...withPlan, ok: true, outcome: "BUG_CYCLE_HANDED_OFF", proceed: null, reason: `fix cycle ${progress.cycle} is implemented and handed to QA — QA re-tests it; a new cycle starts only after a verified reopen`, next_action: null };
+    }
+    // 0.9.5 (DEV-21): the cycle's verification failed and the developer said the Fix Design is wrong —
+    // this is where the replan happens (it used to point back at /verify-fix-cycle, a loop).
+    if (!progress.handed_off && progress.recorded > 0) {
+      const vf = checkVerification({ root, work: `bug:${key}` });
+      if (vf.status === "failed" && (vf.failed ?? []).some((f: any) => f.route === "replan")) {
+        if (cycleHasActiveRun(progress)) return { ...withPlan, ok: false, outcome: "REPLAN_ACTIVE_RUN", proceed: null, reason: "verification asked for a replan, and a task of this cycle is in progress — abandon or finish it first", route: `/implement-task bug:${key} <task> --abandon` };
+        return replanRequired(withPlan, key, ["verification"], drift, {
+          reason: `fix cycle ${progress.cycle}'s verification failed and names a replan (${(vf.failed ?? []).filter((f: any) => f.route === "replan").map((f: any) => `${f.id} on ${f.surface}`).join(", ")}) — plan the next fix cycle`,
+          verification: { path: vf.path, failed: (vf.failed ?? []).filter((f: any) => f.route === "replan") },
+        });
+      }
     }
     return {
       ...withPlan,
@@ -504,9 +555,84 @@ function assess(req: BugRequest): Record<string, any> {
     return { ...withPlan, ok: true, outcome: "BUG_PLAN_AWAITING_APPROVAL", proceed: "approve", reason: approval.status === "draft" ? "the plan is a current draft — present it for approval" : `the plan changed after it was approved${fm.fix_cycle > 1 ? ` (fix cycle ${fm.fix_cycle} is new)` : ""} — present it for approval`, routing: routing(root, it.identity, fm, it.evidence?.environment ?? null, buf.toString("utf-8")) };
   }
   if (approval.status === "approval_stale") {
-    return { ...withPlan, ok: false, outcome: "BUG_PLAN_STALE", proceed: null, reason: "the plan changed after approval and this cycle's tasks have task state — reconciling it needs a human decision" };
+    // 0.9.5 (DEV-21 + D1): the approved plan was edited after implementation began. The edits are
+    // never approved in place: recover the approved content (or record that it cannot be), then the
+    // change is planned as a new developer cycle.
+    const hist = approvedHistory(root, key, buf, approval, disposition);
+    if (hist !== null) return { ...withPlan, ...hist };
+    if (progress.handed_off) return { ...withPlan, ok: false, outcome: "BUG_PLAN_STALE", proceed: null, reason: "the plan changed after this cycle was handed to QA — QA's re-test decides the next cycle" };
+    if (cycleHasActiveRun(progress)) return { ...withPlan, ok: false, outcome: "REPLAN_ACTIVE_RUN", proceed: null, reason: "a task of this cycle is in progress — abandon or finish it before the new cycle is planned", route: `/implement-task bug:${key} <task> --abandon` };
+    return replanRequired(withPlan, key, ["history-unverified"], drift, { reason: "the plan changed after approval and its approved content cannot be recovered; that limitation is recorded — plan the change as a new developer cycle" });
   }
   return { ...withPlan, ok: false, outcome: "BUG_PLAN_INVALID", proceed: null, reason: `the plan's approval fields are inconsistent (${(approval.reasons ?? []).map((r: any) => r.code).join(", ")}) — they are written only by scripts/work-approval.ts` };
+}
+
+/* ------------------------------------------------------- lifecycle (0.9.5) */
+
+/** What `start` reports for a bug whose lifecycle stops planning; null when it is active (or reactivated). */
+function lifecycleOutcome(d: Disposition, key: string, reopened?: unknown): Record<string, any> | null {
+  const preview = (t: string) => `node --no-warnings "\${CLAUDE_PLUGIN_ROOT}/scripts/bug-transition.ts" preview ${t} bug:${key} --root <TARGET_ROOT>`;
+  if (d.status === "invalid") return { ok: false, outcome: "BUG_DISPOSITION_INVALID", proceed: null, reason: `${d.reason} — nothing is planned until a verified record is restored (e.g. from git)`, disposition: { status: "invalid", path: d.path } };
+  if (d.status === "missing") return { ok: false, outcome: "BUG_DISPOSITION_MISSING", proceed: null, reason: d.reason, disposition: { status: "missing", path: d.path, evidence: d.evidence } };
+  if (d.status !== "valid" || d.state !== "closed") return null;
+  const kind = String(d.closed?.params.kind);
+  return {
+    ok: false,
+    outcome: kind === "superseded" ? "SUPERSEDED_TERMINAL" : "BUG_CLOSED",
+    proceed: null,
+    reason: `bug:${key} is ${describeDisposition(d)}${kind === "superseded" ? " — a superseded bug stays closed; continue in the superseding bug" : " — it continues only through an explicit reactivation, decided by a human"}`,
+    disposition: { status: "valid", state: "closed", kind, superseded_by: d.closed?.params.superseded_by ?? null, reason: d.closed?.reason ?? null, path: d.path },
+    ...(kind === "superseded" ? {} : { reactivation: { preview: preview("reactivate") } }),
+    ...(reopened !== undefined ? { reopened, note: "QA reopened this bug after it was closed — reopening the bug's work is a developer's explicit reactivation, never automatic" } : {}),
+  };
+}
+
+/** The current cycle has a task in progress (an active run that a replan would orphan). */
+function cycleHasActiveRun(progress: { active?: string[] }): boolean {
+  return (progress.active ?? []).length > 0;
+}
+
+/**
+ * D1 — approved-history integrity. null when the plan's current content may become history: it
+ * verifies as approved, or a recorded `history-unverified` decision names exactly this body.
+ * Otherwise the outcome that stops the new cycle, with the recovery route.
+ */
+export function approvedHistory(root: string, key: string, buf: Buffer, approval: Record<string, any>, d: Disposition): Record<string, any> | null {
+  if (approval.status === "approved") return null;
+  const body = fingerprintBody(buf);
+  if (d.status === "valid" && d.events.some((e) => e.type === "history-unverified" && e.params.body_fingerprint === body)) return null;
+  if (approval.status === "invalid") {
+    return { ok: false, outcome: "BUG_PLAN_INVALID", proceed: null, reason: `the plan's approval fields are inconsistent (${(approval.reasons ?? []).map((r: any) => r.code).join(", ")}) — they are written only by scripts/work-approval.ts; nothing is appended` };
+  }
+  const recorded = approval.recorded?.approved_fingerprint ?? null;
+  const got = recorded === null ? null : recoverApproved(root, key, recorded);
+  const preview = (t: string) => `node --no-warnings "\${CLAUDE_PLUGIN_ROOT}/scripts/bug-transition.ts" preview ${t} bug:${key} --root <TARGET_ROOT>`;
+  return {
+    ok: false,
+    outcome: "APPROVED_CONTENT_CHANGED",
+    proceed: null,
+    reason: approval.status === "draft"
+      ? "the plan is not approved as written — its current content was never approved, so it cannot become a cycle's approved history"
+      : `the plan was edited after it was approved (${(approval.reasons ?? []).map((r: any) => r.code).join(", ")}) — unapproved edits never become approved history by appending a cycle`,
+    recovery: got !== null
+      ? { recoverable: true, source: got.source, ...(got.commit ? { commit: got.commit } : {}), ...(got.path ? { path: got.path } : {}), preview: preview("restore-approved"), note: "the current edits are preserved under docs/bugs/<bug_key>/unapproved/ before the approved content is restored" }
+      : { recoverable: false, recorded_approval: recorded, preview: preview("accept-unverified-history"), note: "the approved content cannot be recovered (no verified snapshot, no matching commit); recording the limitation discloses it — it never makes the edited history approved" },
+  };
+}
+
+/** The developer-replan outcome (0.9.5, DEV-21): a human decides; nothing is appended here. */
+function replanRequired(withPlan: Record<string, any>, key: string, triggers: string[], drift: string[], extra: Record<string, unknown>): Record<string, any> {
+  return {
+    ...withPlan,
+    ok: false,
+    outcome: "BUG_REPLAN_REQUIRED",
+    proceed: "replan",
+    triggers,
+    drift,
+    evidence_class: drift.length > 0 ? "changed" : "unchanged",
+    preview: `node --no-warnings "\${CLAUDE_PLUGIN_ROOT}/scripts/bug-transition.ts" preview replan bug:${key} --root <TARGET_ROOT> --trigger ${triggers[0]}`,
+    ...extra,
+  };
 }
 
 /**
@@ -541,10 +667,11 @@ function cycleProgress(root: string, key: string, planAbs: string, v: Record<str
   const state = readTaskState(root, `bug:${key}`, planAbs);
   const recorded = ids.filter((id) => state.tasks[id] !== undefined && state.tasks[id].state !== "unknown").length;
   const incomplete = ids.filter((id) => state.tasks[id]?.deterministicProof !== true);
+  const active = ids.filter((id) => state.tasks[id]?.state === "in-progress");
   const handoff = join(root, `docs/qa/bug-${key}-qa-handoff.md`);
   const hf = existsSync(handoff) ? readFrontmatter(readFileSync(handoff))?.values ?? {} : {};
   const handedOff = hf.work_type === "bug" && hf.bug_key === key && hf.fix_cycle === String(n) && hf.status === "ready-for-qa";
-  return { cycle: n, tasks: ids, recorded, incomplete, first_incomplete: incomplete[0] ?? null, complete: ids.length > 0 && incomplete.length === 0, handed_off: handedOff };
+  return { cycle: n, tasks: ids, recorded, incomplete, active, first_incomplete: incomplete[0] ?? null, complete: ids.length > 0 && incomplete.length === 0, handed_off: handedOff };
 }
 
 /** The outcomes whose next step is writing plan content — done by the planning subagent, never in the main conversation. */
@@ -725,7 +852,7 @@ function scaffoldText(a: Record<string, any>, route: { platform: string; device_
 /** The helper's only write: a sibling temp file, then a rename. */
 function atomicWrite(abs: string, data: string | Buffer): string | null {
   mkdirSync(dirname(abs), { recursive: true });
-  const tmp = `${abs}.analyze-bug.tmp`;
+  const tmp = `${abs}.${process.pid}.${randomBytes(4).toString("hex")}.analyze-bug.tmp`;
   try {
     writeFileSync(tmp, data);
     renameSync(tmp, abs);
@@ -906,24 +1033,59 @@ export function rerouteDraft(req: BugRequest): Record<string, any> {
  * The approval is left as it was: it no longer matches, so the plan reads `approval_stale`
  * until a human approves the new cycle through work-approval.ts.
  */
-export function appendCycle(req: BugRequest): Record<string, any> {
+/**
+ * A developer-initiated cycle (0.9.5, DEV-21): who decided, why, and what triggered it. Only
+ * scripts/bug-transition.ts passes this, after a human's explicit decision bound to the state.
+ */
+export interface DeveloperCycle {
+  trigger: "verification" | "drift" | "decision" | "reactivation" | "history-unverified";
+  by: string;
+  reason: string;
+  /** The failed verification that asked for the replan (its artifact and the failed items). */
+  verification?: { path: string; artifact_sha256: string; failed: Array<{ id: string; surface: string }> } | null;
+  /** The plan's content must match what the decision was shown (sha256 of the plan bytes). */
+  expectPlan: Buffer;
+}
+
+export function appendCycle(req: BugRequest, developer?: DeveloperCycle): Record<string, any> {
   const a = assess(req);
-  if (a.outcome !== "BUG_CYCLE_NEW") {
-    const { root, ...shown } = a;
-    return { ...shown, ok: false, code: a.context_level === "partial" ? "BUG_REOPEN_UNVERIFIED" : "NOT_APPENDABLE", reason: `${a.outcome}: ${a.reason} — no cycle is appended` };
+  if (developer === undefined) {
+    if (a.outcome !== "BUG_CYCLE_NEW") {
+      const { root, ...shown } = a;
+      return { ...shown, ok: false, code: a.context_level === "partial" ? "BUG_REOPEN_UNVERIFIED" : "NOT_APPENDABLE", reason: `${a.outcome}: ${a.reason} — no cycle is appended` };
+    }
+    if (a.context_level !== "full") return refuse("BUG_REOPEN_UNVERIFIED", "a new fix cycle needs a verified QA reopen (full QA context)");
+  } else {
+    // A developer replan: the outcome that asked for it, or an explicit decision on an approved plan
+    // already in implementation and not handed to QA (never a substitute for a QA reopen).
+    const decided = a.outcome === "BUG_PLAN_APPROVED" && developer.trigger === "decision" && (a.plan?.cycle?.recorded ?? 0) > 0 && a.plan?.cycle?.handed_off !== true;
+    if (!(a.outcome === "BUG_REPLAN_REQUIRED" || decided)) {
+      const { root, ...shown } = a;
+      const why = a.outcome === "BUG_PLAN_APPROVED" && (a.plan?.cycle?.recorded ?? 0) === 0
+        ? "no task of this cycle has started — revise the plan in place and approve it again (no new cycle is needed)"
+        : `${a.outcome}: ${a.reason}`;
+      return { ...shown, ok: false, code: a.outcome === "REPLAN_ACTIVE_RUN" ? "REPLAN_ACTIVE_RUN" : "NOT_APPENDABLE", reason: `${why} — no cycle is appended` };
+    }
+    if ((a.plan?.cycle?.active ?? []).length > 0) return refuse("REPLAN_ACTIVE_RUN", "a task of this cycle is in progress — abandon or finish it before a new cycle is planned");
   }
-  if (a.context_level !== "full") return refuse("BUG_REOPEN_UNVERIFIED", "a new fix cycle needs a verified QA reopen (full QA context)");
   const abs = join(a.root, a.plan_path);
   const buf = readFileSync(abs);
+  if (developer !== undefined && !buf.equals(developer.expectPlan)) return refuse("STATE_CHANGED", "the plan changed since the replan was decided — nothing was appended; preview it again");
+  // The content becoming history is the approved content: keep its snapshot before the plan moves on.
+  const approvedNow = verifyApproval(buf).status === "approved";
+  if (approvedNow) {
+    const snap = ensureSnapshot(a.root, a.bug_key, buf);
+    if (!snap.ok) return refuse(snap.code, `${snap.message} — nothing was appended`);
+  }
   const split = splitDocument(buf) as any;
   let body: string = split.body.toString("utf-8");
   const fm = a.plan.frontmatter;
   const n: number = fm.fix_cycle;
   const next = n + 1;
-  const ro = a.intake.reopened;
-  const latest = ro.latest_retest ?? {};
-  const failed: string = ro.failed_fix_build;
-  const earlier = (ro.previous_fix_claims ?? []).filter((c: any) => c.build !== failed);
+  const ro = developer === undefined ? a.intake.reopened : null;
+  const latest = ro?.latest_retest ?? {};
+  const failed: string = ro?.failed_fix_build ?? "";
+  const earlier = (ro?.previous_fix_claims ?? []).filter((c: any) => c.build !== failed);
   const changed = a.evidence_class === "changed";
   const sectionBody = (name: string) => {
     const start = body.indexOf(`\n## ${name}\n`);
@@ -933,14 +1095,30 @@ export function appendCycle(req: BugRequest): Record<string, any> {
   };
   const quote = (t: string) => t.trim().split("\n").map((l) => (l.trim() === "" ? ">" : `> ${l}`)).join("\n");
 
-  const lines = [
-    `- **Failed build:** ${failed}`,
-    `- **Failed surfaces:** ${(ro.failed_surfaces ?? []).join(", ")}`,
-    `- **Failed re-test evidence:** [evidence: qa-ledger/runs/${latest.run}.jsonl] \`${latest.run}\` — ${latest.outcome} on ${latest.build} / ${latest.surface} / ${latest.device} (${latest.at})`,
-    `- **QA notes:** ${oneLine(latest.notes) || "none"}; evidence: ${(ro.evidence ?? []).length ? ro.evidence.map((e: string) => `\`${e}\``).join(", ") : "none"}`,
-    `- **Previous fix claim:** ${failed} — failed (the cycle ${n} fix)${earlier.length ? `; earlier: ${earlier.map((c: any) => `${c.build} ${c.outcome}`).join(", ")}` : ""}`,
-    ...CYCLE_JUDGEMENT.map((l) => `- **${l}:**`),
-  ];
+  const unverified = !approvedNow;
+  const integrity = unverified
+    ? [`- **${HISTORY_INTEGRITY_LABEL}:** unverified — the approved content of cycle ${n} (${fm.approved_fingerprint ?? "no recorded approval"}) could not be recovered; the earlier sections as of ${fingerprintBody(buf)} were not approved as written (recorded in the bug's disposition record)`]
+    : [];
+  const lines = developer === undefined
+    ? [
+        `- **Failed build:** ${failed}`,
+        `- **Failed surfaces:** ${(ro.failed_surfaces ?? []).join(", ")}`,
+        `- **Failed re-test evidence:** [evidence: qa-ledger/runs/${latest.run}.jsonl] \`${latest.run}\` — ${latest.outcome} on ${latest.build} / ${latest.surface} / ${latest.device} (${latest.at})`,
+        `- **QA notes:** ${oneLine(latest.notes) || "none"}; evidence: ${(ro.evidence ?? []).length ? ro.evidence.map((e: string) => `\`${e}\``).join(", ") : "none"}`,
+        `- **Previous fix claim:** ${failed} — failed (the cycle ${n} fix)${earlier.length ? `; earlier: ${earlier.map((c: any) => `${c.build} ${c.outcome}`).join(", ")}` : ""}`,
+        ...integrity,
+        ...CYCLE_JUDGEMENT.map((l) => `- **${l}:**`),
+      ]
+    : [
+        `- **Failed build:** ${DEVELOPER_FAILED_BUILD}`,
+        "- **Failed surfaces:** none",
+        `- **Failed re-test evidence:** ${developer.verification ? `[evidence: ${developer.verification.path}] \`${developer.verification.artifact_sha256}\` — failed: ${developer.verification.failed.map((f) => `${f.id} on ${f.surface}`).join(", ")}` : `none — ${developer.trigger}`}`,
+        "- **QA notes:** none",
+        `- **Previous fix claim:** cycle ${n} — not handed to QA`,
+        `- **${DEVELOPER_CYCLE_LABEL}:** ${oneLine(developer.by)} — ${developer.trigger}: ${oneLine(developer.reason)}`,
+        ...integrity,
+        ...CYCLE_JUDGEMENT.map((l) => `- **${l}:**`),
+      ];
   const evidenceChange: string[] = [];
   if (changed) {
     const oldRepro = stripComments(sectionBody("Reproduction Evidence").text);
@@ -985,8 +1163,9 @@ export function appendCycle(req: BugRequest): Record<string, any> {
   const moved = kept.filter((k) => before[k] !== after[k]);
   if (moved.length > 0) return refuse("HISTORY_CHANGED", `appending would change ${moved.join(", ")} — earlier cycles are immutable; nothing was written`);
 
-  const failedWrite = atomicWrite(abs, out.buf);
-  if (failedWrite !== null) return refuse("WRITE_FAILED", `could not write ${a.plan_path}: ${failedWrite}`);
+  // Over exactly the bytes assessed: another writer's change is kept, never overwritten.
+  const w = writeAtomic(abs, out.buf, { expect: buf });
+  if (!w.ok) return refuse(w.code === "CONTENT_CHANGED" ? "STATE_CHANGED" : "WRITE_FAILED", w.message);
   // A reopen with unchanged evidence leaves the snapshot alone; refreshed evidence replaces it with the plan.
   const evidence = a.evidence_source === "explicit" ? saveSnapshot(a.root, a.intake, sourceOf(a.root, req, a.intake), { plan: "reconciled" }) : { ok: true, outcome: "UNCHANGED", changed: false };
   return {
@@ -999,6 +1178,8 @@ export function appendCycle(req: BugRequest): Record<string, any> {
     drift: a.drift,
     to_fill: [...CYCLE_JUDGEMENT.map((l) => `Cycle ${next}: ${l}`), `Cycle ${next}: task table (C${next}-T1, …)`, ...(changed ? ["Root Cause and other analysis the changed evidence affects — mark refreshed content"] : [])],
     approval: "stale — the new cycle needs one human approval (work-approval.ts)",
+    cycle_kind: developer === undefined ? "qa" : "developer",
+    ...(unverified ? { history_integrity: "unverified" } : {}),
   };
 }
 
@@ -1036,7 +1217,7 @@ export function checkPlan(req: BugRequest): Record<string, any> {
   const tasks: Array<{ id: string; cycle: number }> = v.tasks ?? [];
   const ids = new Set(tasks.filter((t) => t.cycle === cycleNo).map((t) => t.id));
   const text = buf.toString("utf-8");
-  const criteria = [...ids].map((id) => (rowCells(text, id)?.["acceptance criteria"] ?? "").split(/;|<br\s*\/?>/i)[0].trim());
+  const criteria = [...ids].map((id) => splitAcceptanceCriteria(rowCells(text, id)?.["acceptance criteria"] ?? "")[0] ?? "");
   if (!criteria.some((c) => c.toLowerCase().startsWith(REPRO_CRITERION.toLowerCase()))) {
     problems.push({ code: "REPRO_CRITERION", message: `the fix task's first acceptance criterion must begin "${REPRO_CRITERION}"${cycleNo > 1 ? ` — in cycle ${cycleNo}, the failed re-test path is mandatory acceptance evidence` : ""}` });
   }
@@ -1058,7 +1239,15 @@ export function checkPlan(req: BugRequest): Record<string, any> {
     const repro = stripComments(sectionText(body, "Reproduction Evidence"));
     for (const w of a.warnings) if (!repro.includes(`\`${w.code}\``)) problems.push({ code: "PARTIAL_WARNINGS", message: `Reproduction Evidence must keep the intake warning ${w.code}` });
   }
-  return { ok: problems.length === 0, outcome: a.outcome, plan_path: a.plan_path, problems };
+  // 0.9.5 (DEV-26.1): a non-blocking warning — a path a non-goal names that the plan also lists for
+  // editing. The non-goal wins (it is never in the approved scope); the author should resolve it.
+  const warnings: Array<{ code: string; message: string; path: string; source: string }> = [];
+  if (v.ok) {
+    for (const ig of deriveScope(buf, v).ignored) {
+      if (/non-goal/.test(ig.why)) warnings.push({ code: "NON_GOAL_SCOPE_CONFLICT", path: ig.path, source: ig.source, message: `${ig.path} is listed for editing (${ig.source}) but a non-goal names it — it stays out of the approved scope; remove one of the two` });
+    }
+  }
+  return { ok: problems.length === 0, outcome: a.outcome, plan_path: a.plan_path, problems, warnings };
 }
 
 /* --------------------------------------------------------------------- CLI */
@@ -1094,12 +1283,21 @@ function main(): void {
     sourceType: flags["source-type"],
     key: flags.key,
   };
+  // 0.9.5 (DEV-21/22): every write runs under the bug's lifecycle lock, so it never interleaves
+  // with an approval, a close, a replan or a task start on the same bug.
+  const locked = (fn: (r: BugRequest) => Record<string, any>): Record<string, any> => {
+    const got = req.root && existsSync(req.root) ? runIntake({ ...req, root: realpathSync(req.root) }) : null;
+    const key = got?.result?.identity?.bug_key;
+    if (typeof key !== "string" || !isSafeKey(key)) return fn(req);
+    const r = withBugLocks(realpathSync(req.root), [key], `analyze-bug ${cmd}`, () => fn(req));
+    return r as Record<string, any>;
+  };
   if (cmd === "start") print(startBug(req));
-  if (cmd === "scaffold") print(scaffoldPlan(req));
+  if (cmd === "scaffold") print(locked(scaffoldPlan));
   if (cmd === "check") print(checkPlan(req));
-  if (cmd === "append-cycle") print(appendCycle(req));
-  if (cmd === "reroute") print(rerouteDraft(req));
-  if (cmd === "persist-evidence") print(persistEvidence(req));
+  if (cmd === "append-cycle") print(locked((r) => appendCycle(r)));
+  if (cmd === "reroute") print(locked(rerouteDraft));
+  if (cmd === "persist-evidence") print(locked(persistEvidence));
   if (cmd === "compare-evidence") print(compareEvidence(req));
   print({ ok: false, outcome: "UNKNOWN_COMMAND", reason: "usage: analyze-bug.ts start|scaffold|check|append-cycle|reroute|persist-evidence|compare-evidence <ref-args> --root <TARGET_ROOT> [--source-document <file>] [--source-type manual]" });
 }

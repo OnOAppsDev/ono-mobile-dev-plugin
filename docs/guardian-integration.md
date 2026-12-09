@@ -166,6 +166,66 @@ The contract version changes only on a breaking change, and the plugin then answ
 - The updated closer reads `pre_pr.status` from the readiness result instead of running one; the session log's "pre-PR" line comes from `pre_pr.counts` (`must` / `should`) or "not run".
 - Ship the Guardian change in the same release window as 0.8.0.
 
+## 11. Bug lifecycle — 0.9.5 integration contract (DEV-21 / DEV-22)
+
+**Status: confirmed by the Guardian owner for Guardian 0.9.0**, tested against this plugin at `0006862` (the Guardian's `docs/dev-095-integration.md`; combined suite `tests/dev-plugin-integration.sh`). The combined validation on the final 0.9.5 candidate and the Windows session remain release steps.
+The Dev Plugin's guarantees below are deterministic and hold without the Guardian; the Guardian's
+part is listed separately and is a **release** requirement, not an implementation one.
+
+**A. Human authorization.**
+- Read-only, never needing a decision: `bug-transition.ts preview …`, `analyze-bug.ts start`, `work-approval.ts verify`, `pr-readiness.ts check`, `lifecycle-lock.ts status`.
+- State-changing, needing an explicit human decision to the plugin's own question: `bug-transition.ts apply <replan|close|supersede|reactivate|transfer|attest|restore-approved|accept-unverified-history> bug:<key> --root <dir> … --expect <token> --by <name> --reason <text>` (the lifecycle transitions live in `scripts/bug-transition.ts`, not in `analyze-bug.ts`); `work-approval.ts approve <path> --by <name> --fingerprint <approval_fingerprint>`; `edit-approval.ts approve bug:<key> --by <name> [--task <id>]` (with `--task`: a same-cycle correction of one completed task — never a cycle-wide authorisation) and `expand`; `qa-handoff-gate.ts approve`; `lifecycle-lock.ts recover bug:<key> --expect <sha256>`.
+- Plugin guarantee: the token / fingerprint binds the decision to the exact state shown; any change is `STATE_CHANGED` / `FINGERPRINT_MISMATCH`. `--by` is a plain identity only. **The plugin cannot prove that a human, rather than a tool, answered.**
+- Guardian, please confirm: can you tie a state-changing helper call to the user turn that chose that specific option (and record it)? Generic continuation ("Continue", a bare "yes", silence) must never authorise these calls, and the identity and reason must come from the human's answer.
+
+**B. Helper permissions.**
+- Allow the subcommands above with their arguments; `--fingerprint` is now **mandatory** for plan approval — an older invocation without it fails with `FINGERPRINT_REQUIRED` (no bypass), so the Guardian's own approval call, if any, must pass it.
+- Protect from direct writes (helpers only): `docs/bugs/*/bug-disposition.json`, `docs/bugs/*/approvals/**`, `docs/bugs/*/unapproved/**`, the plan's `status` / `approved_*` / `lifecycle_record` fields and its `**Replan decided by:**` / `**History integrity:**` lines.
+- Always allow the stop and recovery operations: `task-state.ts write --state failed|blocked`, `task-state.ts abandon`, `edit-approval.ts revoke`.
+
+**C. Outcomes** (names final for 0.9.5):
+
+| Kind | Outcomes | Expected handling |
+|---|---|---|
+| Blocking | `BUG_CLOSED`, `SUPERSEDED_TERMINAL`, `BUG_DISPOSITION_INVALID` (a broken, replaced or rolled-back record), `BUG_DISPOSITION_MISSING` (a record that existed and is gone), `BUG_PLAN_INVALID`, `CLOSED_WORK_STAGED`, `CLOSED_WORK_IN_PR`, `CLOSED_WORK_RECORD_NOT_COMMITTED`, `LOCK_UNAVAILABLE` (no git common directory — the Bug Flow needs a git repository), `CORRECTION_TASK_ONLY` | stop; never continue the work; for the record outcomes, restore it from git |
+| Needs a human decision | `BUG_REPLAN_REQUIRED`, `APPROVED_CONTENT_CHANGED`, `CLOSED_WORK_OWNERSHIP_UNKNOWN` / attestable `CLOSED_WORK_IN_PR`, a pending reactivation | show the plugin's preview and ask its question |
+| Recoverable, no decision | `REPLAN_ACTIVE_RUN` (abandon or finish the run), `CYCLE_APPROVAL_REQUIRED` (the cycle's code-edit question) | follow the route |
+| Never retried automatically | `STATE_CHANGED`, `FINGERPRINT_MISMATCH`, `FINGERPRINT_REQUIRED`, `LOCK_BUSY`, `LOCK_LOST`, `RECOVERY_BUSY`, `LOCK_OWNER_NOT_PROVEN_GONE`, `RESTORE_CONFLICT` | report; re-preview or recover explicitly |
+| Information | `CLOSED_WORK_UNCOMMITTED`, `CLOSED_WORK_HISTORY`, `ALREADY_APPLIED` | show |
+
+**D. Session recovery.** Derive the bug's state from `analyze-bug.ts start` and `pr-readiness.ts check`, never from conversation memory. Closed and superseded bugs are never offered as continuation candidates. A reactivation and a pending replan need their explicit decision.
+
+**E. Commit and pull-request enforcement.**
+- Plugin: `pr-readiness.ts check --contract 1 --boundary staged` answers the commit question (`ready_for_commit`, `CLOSED_WORK_STAGED`); the default answers the pull-request question (`CLOSED_WORK_IN_PR` …). Neither stages, unstages, reverts or deletes anything.
+- Guardian: query `--boundary staged` **before** committing and refuse on its blockers; keep querying the default before push and pull request. Treat an answer as commit readiness only with `boundary: "staged"`, `ready_for_commit: true` and no blockers: a plugin older than 0.9.5 ignores `--boundary staged` and answers the pull-request question with no `boundary` field, which is never a commit answer (`pr-readiness-contract.md` § Compatibility). Commit hygiene must include `bug-disposition.json`, `approvals/**` and `unapproved/**` with the bug's documents (`documents.required` lists them), and ignore `.git/ono-locks/` (inside the git directory, never a repository file).
+- **Limit:** the plugin cannot see a developer's own `git commit`; the commit boundary is enforced only where the Guardian (or the developer) asks it. The pull-request boundary is deterministic.
+
+**F. Version compatibility.** To confirm for Guardian 0.8.5: (1) how it treats unknown outcomes and fields — it must stop, not continue; (2) whether its allowance blocks the new helpers or arguments; (3) whether it can run a pre-commit readiness query; (4) A. Dev Plugin work proceeds independently; routing, allowances, commit blocking and combined validation need both plugins and are release blockers. A coordinated Guardian release is likely.
+
+**G. Validation checkpoint evidence (DEV-23; Feature Flow and Bug Flow).**
+- A validation checkpoint's optional `evidence` is the path of an existing regular file inside the repository, reached through no link, readable, and in a git run not a change resume would report as out of scope. It is never a description. Anything else is refused **at the checkpoint**, and nothing is written.
+- The outcome codes are unchanged (`invalid-checkpoint`; `complete-with-stale-validation` later). New additive fields:
+  - `field` (`evidence` | `summary`) and `problem` (`EVIDENCE_*`) on the refusal;
+  - `warnings` on a written `complete`;
+  - `validations.warnings` in a resume verdict.
+- Recovery is the agent's immediate retry of the same checkpoint, without `evidence` or with a log the command already wrote. Nothing attaches evidence to an earlier checkpoint. A changed or deleted log means rerunning the validation.
+- New optional `summary` (a string, one line, at most 500 characters). It is descriptive text only: never evidence, freshness or proof, and it never changes a result.
+- Legacy `{ path, hash: null }` evidence (written before 0.9.5) is credited as no evidence, with a warning, and the record is never rewritten.
+- Guardian, please confirm:
+  1. whether you validate checkpoint payload schemas (if so, allow `summary`);
+  2. that unknown additive result fields are passed through, not stripped;
+  3. that a refused checkpoint is never "repaired" on the developer's behalf by stripping fields.
+
+  Guardian's source was not available for this review, so these are open questions.
+
+**H. Pre-PR dependencies (DEV-24; Feature Flow and Bug Flow).**
+- `node --no-warnings scripts/pre-pr.ts deps` is a read-only, bounded inspection (Python 3.7+ by running `--version`; a browser **file**, never launched). It needs no work and always exits 0 with `blocking: false`: `PRE_PR_DEPENDENCIES_DISCOVERED` (discovery readiness, not a built PDF) · `PRE_PR_DEPENDENCIES_MISSING` (`notices[]`: dependency, status, found, why, fix) · `PRE_PR_DEPENDENCY_INSPECTION_FAILED` (unknown, never success) · `USAGE`.
+- `/analyze-bug`, `/analyze-feature` and `/implement-task` show its warnings and **continue**. `/pre-pr` re-runs the same inspection and stops on `PRE_PR_DEPENDENCY_MISSING` (unchanged; additive `notices`, `recheck`, `pdf_missing`).
+- The resolved interpreter is structured — `{ command, args, version, command_line }`, e.g. `py -3` — in `PRE_PR_READY.python`; it was a bare string before 0.9.5.
+- **No Guardian change is required**, and the plugin works without the Guardian. If the Guardian's start report wants to mention these dependencies, it may call `deps` instead of probing on its own (please do not add a second, different probe). It must treat `PRE_PR_DEPENDENCIES_MISSING` as information, never as a stop, and never install anything on the developer's behalf.
+
+**Lock recovery.** `lifecycle-lock.ts recover` removes a stale lock only when its owner provably does not exist on this host, platform and PID namespace; otherwise the documented manual procedure applies. The Guardian should never delete lock files itself.
+
 ## Unchanged
 
 The Guardian's protected-branch rules (`main`/`master` and the central branch), write guards, secret scanning and commit hygiene for everything not listed above. This plugin's own `block-main-branch-changes`, `protect-secrets` and `require-approval-before-code` hooks keep their behaviour; the code-edit hook's ask now names the Ono command that starts or continues the work, and it never routes.

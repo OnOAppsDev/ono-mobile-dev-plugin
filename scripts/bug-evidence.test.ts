@@ -21,7 +21,8 @@ import { join, dirname, basename } from "path";
 import * as BE from "./bug-evidence.ts";
 import * as AB from "./analyze-bug.ts";
 import { lookupQaBug, evidenceFingerprint } from "./bug-intake.ts";
-import { approveWorkPackage } from "./work-approval.ts";
+import { approveWorkPackage, approvalFingerprint } from "./work-approval.ts";
+import { approveThroughHistory } from "./bug-fixture.ts";
 import { bugGate } from "./bug-implementation.ts";
 import { reviewContext } from "./bug-review.ts";
 import { handoffCheck } from "./qa-handoff-gate.ts";
@@ -84,7 +85,7 @@ function planned(kind: "qa" | "ext"): { root: string; qa: string; work: string; 
     writeFileSync(join(w.root, f), "// v0\n");
   }
   writeFileSync(plan, kind === "qa" ? PLAN_QA : PLAN_EXT);
-  approveWorkPackage(plan, { by: "dana" });
+  approveThroughHistory(plan);
   git(w.root, "config", "user.email", "t@t");
   git(w.root, "config", "user.name", "t");
   git(w.root, "add", "-A");
@@ -298,7 +299,11 @@ try {
       // 0.8.0: Tier A CODE_EXTENSIONS and workflowGuidance() for the no-approval ask — on purpose; re-pinned.
       // 2026-11-26, 0.9.3 — re-pinned on purpose (DEV-09): isCode uses the hook's name forms and glob (nameForms); approvals, scope and records are unchanged (edit-approval.test.ts parity).
       // 2026-11-29, 0.9.4 — re-pinned on purpose (DEV-17): nameForms adds the APFS-folded spellings and isCode compares ASCII case only, as the hook does; approvals, scope and records are unchanged (edit-approval.test.ts parity).
-      "scripts/edit-approval.ts": "59042fe6270d51fd3a295e97a416ca74fb14fcf9fddc9b340e92a44b2595da8e",
+      // 2026-12-03, 0.9.5 — re-pinned on purpose (DEV-21/22): every verdict also requires the bug's lifecycle (closed, record invalid or missing, reactivation without its new cycle → never allow); approve/expand/revoke run under the bug's lock; a same-cycle correction approval (--task); unique temp names. Scope derivation and the per-edit rules are unchanged.
+      // 2026-12-07, 0.9.5 — re-pinned on purpose (DEV-26.1): non-goals are read whole (labelledBlock from bug-work-plan.ts), a non-goal path overrides recorded expansions, and INVALID_APPROVAL names the scope paths that changed (scope_changes); everything else is unchanged (scope-nongoals.test.ts, edit-approval.test.ts).
+      // 2026-12-07, 0.9.5 — re-pinned on purpose (PR #70 Windows CI): relativeTo reconciles only another spelling of the root itself (a Windows 8.3 short name, a letter case), by directory identity (device and inode) of an ancestor of the resolved file; the path below the root is used as written. Verdicts, scope and records are unchanged (edit-approval.test.ts AL-1–AL-6b).
+      // 2026-12-08, 0.9.5 — re-pinned on purpose (PR #70 Windows CI, issue A): testsFor builds the conventional test paths with path.posix, so on Windows they are "/" paths that match their scope entries, as on every other platform; the derivation rules, non-goal exclusions, expansions and verdicts are unchanged (edit-approval.test.ts CT-1–CT-8).
+      "scripts/edit-approval.ts": "604e3f882d73da1e718df804fe15448510543c1275a0baed0da831209ce61a77",
       "agents/feature-implementer.md": "052fec8ac10f83b1b78a94eca52a0260be977fcd4c92c629db91fd66d7b49991",
     };
     for (const [f, h] of Object.entries(PINS)) check(`37 ${f} is unchanged`, sha(readFileSync(join(REPO_ROOT, f))) === h);

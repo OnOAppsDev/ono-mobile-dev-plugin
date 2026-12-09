@@ -26,6 +26,7 @@ import { join, isAbsolute, relative, resolve, sep } from "path";
 import { createHash } from "crypto";
 import { execFileSync } from "child_process";
 import { splitDocument, fingerprintBody } from "./migrate-planning-doc.ts";
+import { evidenceCredit } from "./validation-evidence.ts";
 
 /* --------------------------------------------------------------- hashing */
 
@@ -881,7 +882,13 @@ export interface ValidationRecord {
   exitCode: number | null;
   covers: FileHash[];
   basis: Record<string, string | null>;
+  /**
+   * The optional supporting file, content-bound when recorded. Since 0.9.5 (DEV-23) the hash is
+   * never null; a null hash is a record written before 0.9.5 (validation-evidence.ts evidenceCredit).
+   */
   evidence: { path: string; hash: string | null } | null;
+  /** DEV-23: informational one-line text about the result. Never evidence, never proof, never freshness. */
+  summary?: string;
 }
 
 export interface ProbeRecord {
@@ -1003,6 +1010,8 @@ export interface ValidationVerdict {
   reasons: string[];
   /** Basis references that could not be verified; the result is neither carried nor rerun. */
   unverified: string[];
+  /** DEV-23: legacy evidence credited as no evidence. Informational; never makes a result valid. */
+  warnings: string[];
 }
 
 /** Part D: a result is reusable only while its files AND its planning basis are unchanged. */
@@ -1015,8 +1024,12 @@ export function validationVerdicts(
   return latestValidations(ex.validations).map((v) => {
     const d = drift(root, v.covers, v.basis, now, unver);
     const reasons = [...d.changed, ...d.unverified.map((r) => `basis ${r} is unverifiable: its external source was not read`)];
-    if (v.evidence !== null && hashRel(root, v.evidence.path) === null) reasons.push(`evidence ${v.evidence.path} is gone`);
-    return { record: v, valid: reasons.length === 0, reasons, unverified: d.unverified };
+    // DEV-23: the evidence is judged by the same rule the checkpoint applied, and must be the same bytes.
+    const ev = evidenceCredit(root, v.evidence);
+    const warnings: string[] = [];
+    if (ev.kind === "invalid") reasons.push(ev.reason);
+    else if (ev.kind === "legacy-unbound") warnings.push(ev.warning);
+    return { record: v, valid: reasons.length === 0, reasons, unverified: d.unverified, warnings };
   });
 }
 
@@ -1069,6 +1082,8 @@ export interface ResumeVerdict {
     carried: Array<{ seq: number; command: string; kind: string; result: string }>;
     rerun: Array<{ seq: number; command: string; kind: string; reason: string }>;
     unverified: Array<{ seq: number; command: string; kind: string; refs: string[] }>;
+    /** DEV-23: legacy evidence that is not credited (the validation itself is judged as usual). */
+    warnings: Array<{ seq: number; command: string; kind: string; warning: string }>;
   };
   developerTesting: { block: DeveloperTestingCheckpoint["developerTesting"]; verificationDebt: unknown[]; runs: Array<{ command: string; result: string; valid: boolean }> } | null;
   review: { completed: string[]; valid: boolean } | null;
@@ -1120,7 +1135,7 @@ export function evaluateExecution(input: EvaluateInput): ResumeVerdict {
     checkpoints: { valid: [], invalidated: [], unverified: [] },
     nextStep: { kind: "plan", stepId: null },
     partialFiles: [],
-    validations: { carried: [], rerun: [], unverified: [] },
+    validations: { carried: [], rerun: [], unverified: [], warnings: [] },
     developerTesting: null,
     review: null,
     upstream,
@@ -1273,6 +1288,7 @@ export function evaluateExecution(input: EvaluateInput): ResumeVerdict {
   const vv = validationVerdicts(root, ex, now, unver);
   for (const v of vv) {
     const r = v.record;
+    for (const w of v.warnings) verdict.validations.warnings.push({ seq: r.seq, command: r.command, kind: r.kind, warning: w });
     if (v.valid) verdict.validations.carried.push({ seq: r.seq, command: r.command, kind: r.kind, result: r.result });
     else if (v.reasons.length === v.unverified.length) {
       verdict.validations.unverified.push({ seq: r.seq, command: r.command, kind: r.kind, refs: v.unverified });

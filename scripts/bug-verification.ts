@@ -55,6 +55,8 @@ import { cycleStatus } from "./edit-approval.ts";
 import { canonical } from "./qa-release-gate.ts";
 import { nextCommand, type NextCommand } from "./next-command.ts";
 import { writeStdout } from "./write-output.ts";
+import { lifecycleStop } from "./bug-lifecycle.ts";
+import { withBugLocks } from "./lifecycle-lock.ts";
 
 export const VERIFICATION_SCHEMA = 1;
 export const RESULTS = ["pass", "fail", "blocked", "not_run"] as const;
@@ -67,7 +69,7 @@ const oneLine = (s: unknown) => String(s ?? "").replace(/\s*\r?\n\s*/g, " ").tri
 const norm = (s: string) => s.toLowerCase().replace(/\s+/g, " ").replace(/[.\s]+$/, "").trim();
 const isRepro = (c: string) => c.toLowerCase().startsWith(BUG_REPRO_CRITERION.toLowerCase());
 
-export type Item = { id: string; kind: "reproduction" | "failed-retest" | "verification-delta" | "criterion" | "scope-expansion"; title: string; detail: string[]; sources: string[]; surfaces: string[] };
+export type Item = { id: string; kind: "reproduction" | "failed-retest" | "developer-replan" | "verification-delta" | "criterion" | "scope-expansion" | "incorporated"; title: string; detail: string[]; sources: string[]; surfaces: string[] };
 type Result = { result: (typeof RESULTS)[number]; notes: string | null; evidence: string | null; route: (typeof ROUTES)[number] | null; task: string | null; by: string };
 type State = {
   schema: number; bug_key: string; fix_cycle: number;
@@ -118,7 +120,9 @@ function buildState(l: Loaded, binding: State["binding"]): State {
   const text = l.buf.toString("utf-8");
   const raw = (readState(l.root, l.key)?.tasks ?? {}) as Record<string, any>;
   const base: string[] = (l.fm.surfaces ?? []).length ? [...l.fm.surfaces] : [String(l.fm.platform)];
-  const failedSurfaces: string[] = cc ? (Array.isArray(cc.failed_surfaces) ? cc.failed_surfaces : String(cc.failed_surfaces ?? "").split(",")).map((x: string) => x.trim()).filter(Boolean) : [];
+  // A developer cycle (0.9.5) has no QA re-test: its fixed "none" values are never surfaces.
+  const devCycle = cc?.kind === "developer";
+  const failedSurfaces: string[] = cc && !devCycle ? (Array.isArray(cc.failed_surfaces) ? cc.failed_surfaces : String(cc.failed_surfaces ?? "").split(",")).map((x: string) => x.trim()).filter(Boolean) : [];
   const surfaces = [...base, ...failedSurfaces.filter((x) => !base.includes(x))];
   const lines = (s: string) => s.split("\n").map((x) => x.trim()).filter(Boolean);
   const expected = lines(ctx.observed_vs_expected).find((x) => /\*\*Expected:\*\*/.test(x)) ?? "";
@@ -133,7 +137,16 @@ function buildState(l: Loaded, binding: State["binding"]): State {
     surfaces: [...surfaces],
   };
   items.push(repro);
-  if (cc) {
+  if (cc && devCycle) {
+    items.push({
+      kind: "developer-replan",
+      title: `Confirm what the developer replan of cycle ${l.fm.fix_cycle} set out to fix`,
+      detail: [`Replan: ${oneLine(cc.replan_decided_by)}`, `Trigger evidence: ${oneLine(cc.failed_retest_evidence)}`, `Why the previous fix was insufficient: ${oneLine(cc.why_insufficient)}`],
+      sources: [`Cycle ${l.fm.fix_cycle}`],
+      surfaces: [...surfaces],
+    });
+    items.push({ kind: "verification-delta", title: `Cycle ${l.fm.fix_cycle} verification delta`, detail: [oneLine(cc.verification_delta)], sources: [`Cycle ${l.fm.fix_cycle}`], surfaces: [...surfaces] });
+  } else if (cc) {
     items.push({
       kind: "failed-retest",
       title: `Repeat QA's re-test that failed the previous fix (build ${oneLine(cc.failed_build)})`,
@@ -161,6 +174,12 @@ function buildState(l: Loaded, binding: State["binding"]): State {
     }
   }
   items.push(...byKey.values());
+  // Work explicitly incorporated from a closed bug (0.9.5, DEV-22 transfer): its behaviour is
+  // verified here, as its own item — a transfer is valid only with this item passed.
+  for (const inc of (l.v.incorporations ?? []) as Array<{ cycle: number; source: string; behaviour: string; files: string[]; tasks: string[] }>) {
+    if (inc.cycle !== l.fm.fix_cycle) continue;
+    items.push({ kind: "incorporated", title: `Confirm the work incorporated from ${inc.source}: ${inc.behaviour}`, detail: [`Files: ${inc.files.join(", ")}`, `Tasks: ${inc.tasks.join(", ")}`], sources: [inc.source, ...inc.tasks], surfaces: [...surfaces] });
+  }
   const approval = cycleStatus({ root: l.root, work: `bug:${l.key}` });
   const expansions = approval.fix_cycle === l.fm.fix_cycle ? (approval.expansions ?? []).map((x: any) => ({ path: x.path, task: x.task, reason: x.reason })) : [];
   for (const x of expansions) items.push({ kind: "scope-expansion", title: `Check what changed outside the planned scope: ${x.path}`, detail: [`${x.task}: ${x.reason}`], sources: [x.task], surfaces: [...surfaces] });
@@ -349,6 +368,10 @@ export function afterCycle(root: string, key: string): NextCommand {
 export function generateVerification(req: { root: string; work: string }): Record<string, any> {
   const l = load(req);
   if ("stop" in l) return l.stop;
+  // 0.9.5 (DEV-22): closed work is never verified as current. (Evidence freshness is the
+  // implementation gate's — evidenceDrift, which tolerates a QA-context change of the same evidence.)
+  const life = lifecycleStop(l.root, l.key, { planBuf: l.buf, fixCycle: l.fm.fix_cycle });
+  if (life !== null) return life;
   if (verifyApproval(l.buf).status !== "approved") return { ok: false, outcome: "PLAN_NOT_APPROVED", reason: "the Bug Work Plan is not approved for its current fix cycle", route: "/analyze-bug <bug-ref>" };
   const left = incomplete(l);
   if (left.length) return { ok: false, outcome: "CYCLE_INCOMPLETE", reason: `fix cycle ${l.fm.fix_cycle} is not complete: ${left.join(", ")}`, next_command: nextCommand("implement-task", `bug:${l.key} ${left[0]}`) };
@@ -378,6 +401,8 @@ export function recordVerification(req: { root: string; work: string; results: u
   const refuse = (code: string, reason: string) => ({ ok: false, outcome: "REFUSED", code, reason });
   const l = load(req);
   if ("stop" in l) return l.stop;
+  const life = lifecycleStop(l.root, l.key, { planBuf: l.buf, fixCycle: l.fm.fix_cycle });
+  if (life !== null) return { ...life, code: life.outcome };
   const who = plainIdentityProblem(req.by);
   if (who) return refuse(who.code, who.message);
   const c = checkVerification(req);
@@ -424,7 +449,12 @@ const invokedDirectly = typeof process !== "undefined" && process.argv[1] !== un
 if (invokedDirectly) {
   const [cmd, work = "", ...args] = process.argv.slice(2);
   const root = flag(args, "--root") ?? "";
-  if (cmd === "generate") print(generateVerification({ root, work }));
+  // 0.9.5: generate and record run under the bug's lifecycle lock.
+  const locked = (fn: () => Record<string, any>) => {
+    const key = bugKeyOf(work);
+    return key === null || !root || !existsSync(root) ? fn() : withBugLocks(realpathSync(root), [key], `bug-verification ${cmd}`, fn);
+  };
+  if (cmd === "generate") print(locked(() => generateVerification({ root, work })));
   else if (cmd === "check") print(checkVerification({ root, work, cycle: flag(args, "--cycle") ? Number(flag(args, "--cycle")) : undefined }));
   else if (cmd === "verify") print(verifyVerification({ root, work }));
   else if (cmd === "record") {
@@ -436,6 +466,6 @@ if (invokedDirectly) {
       print({ ok: false, outcome: "REFUSED", code: "RESULTS_UNREADABLE", reason: `${file} is not a JSON array of results` });
       process.exit(0);
     }
-    print(recordVerification({ root, work, results, by: flag(args, "--by"), acceptDebt: args.includes("--accept-debt") }));
+    print(locked(() => recordVerification({ root, work, results, by: flag(args, "--by"), acceptDebt: args.includes("--accept-debt") })));
   } else print({ ok: false, outcome: "UNKNOWN_COMMAND", reason: "usage: bug-verification.ts generate|check|record|verify bug:<bug_key> --root <dir> …" });
 }

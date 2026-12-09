@@ -33,7 +33,7 @@
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "path";
 import { createHash } from "crypto";
-import { DEV_ORIGINS, deriveBugKey, evidenceFingerprint, isSafeKey, lookupQaBug, normalizeBug } from "./bug-intake.ts";
+import { DEV_ORIGINS, deriveBugKey, evidenceFingerprint, externalUrlProblem, isSafeKey, lookupQaBug, normalizeBug } from "./bug-intake.ts";
 import { canonical } from "./qa-release-gate.ts";
 
 export const SNAPSHOT_SCHEMA = "bug-evidence-snapshot/v1";
@@ -48,7 +48,7 @@ export function snapshotPath(key: string): string | null {
   return isSafeKey(key) ? `docs/bugs/${key}/bug-report.json` : null;
 }
 
-export interface Source { source_type: (typeof SOURCE_TYPES)[number]; source_ref: string | null; source_fingerprint: string | null; qa_repo_hint?: string }
+export interface Source { source_type: (typeof SOURCE_TYPES)[number]; source_ref: string | null; source_fingerprint: string | null; qa_repo_hint?: string; /** 0.9.5 (DEV-30): the ticket URL the source gave; absent when it gave none. */ external_url?: string }
 export interface Snapshot {
   schema: string;
   bug_key: string;
@@ -78,7 +78,9 @@ export function buildSnapshot(intake: Record<string, any>, source: Source): Snap
       environment: ev.environment === null || ev.environment === undefined ? null : text(ev.environment),
     },
     bug_evidence_fingerprint: intake.bug_evidence_fingerprint,
-    provenance: { ...source },
+    // DEV-30: provenance only — outside the identity and the evidence fingerprint, so a URL never
+    // changes which bug this is or whether its evidence is current.
+    provenance: { ...source, ...(typeof intake.external_url === "string" ? { external_url: intake.external_url } : {}) },
   };
   return { ...body, snapshot_fingerprint: seal(body) };
 }
@@ -104,6 +106,7 @@ export function readSnapshot(root: string, key: string): { status: "missing" } |
   if (!id || !ORIGINS.includes(id.origin) || !strOrNull(id.qa_bug_id) || !strOrNull(id.external_ref) || !strOrNull(id.found_in_build) || !strOrNull(id.capability) || !strOrNull(id.related_feature) || !Array.isArray(id.surfaces)) return bad("IDENTITY", "the identity is incomplete");
   if (!ev || !text(ev.title) || !Array.isArray(ev.steps) || ev.steps.length === 0 || !ev.steps.every((x: unknown) => typeof x === "string" && text(x)) || !text(ev.expected) || !text(ev.actual)) return bad("EVIDENCE", "required evidence (title, steps, expected, actual) is missing");
   if (!pv || !(SOURCE_TYPES as readonly string[]).includes(pv.source_type) || !strOrNull(pv.source_ref) || !strOrNull(pv.source_fingerprint)) return bad("PROVENANCE", "the provenance is incomplete");
+  if (pv.external_url !== undefined && externalUrlProblem(pv.external_url) !== null) return bad("PROVENANCE", `the recorded external_url is not valid: ${externalUrlProblem(pv.external_url)}`);
   const derived = deriveBugKey({ qa_bug_id: id.qa_bug_id, external_ref: id.external_ref, origin: id.origin, title: text(ev.title), steps: ev.steps.map(text) });
   if (derived !== s.bug_key) return bad("IDENTITY_MISMATCH", `its identity derives bug key ${derived}, not ${s.bug_key}`);
   if (evidenceFingerprint({ ...ev, surfaces: id.surfaces, found_in_build: id.found_in_build }) !== s.bug_evidence_fingerprint) return bad("FINGERPRINT_MISMATCH", "the evidence does not match its bug_evidence_fingerprint");

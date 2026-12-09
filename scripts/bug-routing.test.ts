@@ -33,7 +33,7 @@ import { join, dirname } from "path";
 import * as Bug from "./analyze-bug.ts";
 import * as Reader from "./read-repo-knowledge.ts";
 import { BUG_WORK_PLAN_FIELDS } from "./bug-work-plan.ts";
-import { approveWorkPackage, verifyApproval } from "./work-approval.ts";
+import { approveWorkPackage, verifyApproval, approvalFingerprint } from "./work-approval.ts";
 import { stateFilePath } from "./task-state.ts";
 import { bugGate } from "./bug-implementation.ts";
 import { readFrontmatter } from "./migrate-planning-doc.ts";
@@ -386,7 +386,7 @@ try {
     writeFileSync(planPath(root), filled);
     const awaiting = S(ext(root, { surfaces: ["android-tv"], actual: "Focus jumps to the first row and the list flickers" }));
     check("8 a finished draft awaits approval with its routing and recorded source", awaiting.outcome === "BUG_PLAN_AWAITING_APPROVAL" && awaiting.routing.recorded?.source === "repo-single-target", `${awaiting.outcome} ${show(awaiting)}`);
-    const ap = approveWorkPackage(planPath(root), { by: "dana" });
+    const ap = approveWorkPackage(planPath(root), { by: "dana", fingerprint: approvalFingerprint(readFileSync(planPath(root))) as string });
     check("8 the plan is approved once, through the existing approval", ap.ok === true && verifyApproval(readFileSync(planPath(root))).status === "approved", JSON.stringify(ap).slice(0, 200));
     const tampered = readFileSync(planPath(root), "utf-8").replace("resolved from Project Knowledge", "decided by someone");
     writeFileSync(join(TMP, "tampered.md"), tampered);
@@ -432,7 +432,7 @@ try {
     const r3 = repoWith();
     SC(ext(r3));
     writeFileSync(planPath(r3), fill(readFileSync(planPath(r3), "utf-8"), "android"));
-    approveWorkPackage(planPath(r3), { by: "dana" });
+    approveWorkPackage(planPath(r3), { by: "dana", fingerprint: approvalFingerprint(readFileSync(planPath(r3))) as string });
     const approved = readFileSync(planPath(r3), "utf-8");
     const no3 = RR({ ...ext(r3), platform: "android", deviceType: "mobile" });
     check("9 an approved plan is never modified through the correction path", no3.ok === false && no3.code === "REROUTE_NOT_ALLOWED" && readFileSync(planPath(r3), "utf-8") === approved && verifyApproval(Buffer.from(approved)).status === "approved", JSON.stringify(no3));
@@ -440,7 +440,7 @@ try {
     const r7 = repoWith();
     SC(ext(r7));
     writeFileSync(planPath(r7), fill(readFileSync(planPath(r7), "utf-8"), "android"));
-    approveWorkPackage(planPath(r7), { by: "dana" });
+    approveWorkPackage(planPath(r7), { by: "dana", fingerprint: approvalFingerprint(readFileSync(planPath(r7))) as string });
     writeFileSync(planPath(r7), readFileSync(planPath(r7), "utf-8").replace("- None.", "- Is the wrap also wrong on the first row?"));
     const stale = readFileSync(planPath(r7), "utf-8");
     const st7 = S(ext(r7));
@@ -844,7 +844,7 @@ try {
     writeFileSync(planPath(root), fill(text, "android"));
     const s3 = S(req);
     check("14.8 after analysis the draft awaits approval with the corrected, developer-confirmed routing", s3.outcome === "BUG_PLAN_AWAITING_APPROVAL" && s3.routing.source === "existing-plan" && s3.routing.recorded?.source === "developer" && s3.routing.device_type === "mobile", show(s3));
-    const ap = approveWorkPackage(planPath(root), { by: "dana" });
+    const ap = approveWorkPackage(planPath(root), { by: "dana", fingerprint: approvalFingerprint(readFileSync(planPath(root))) as string });
     const approved = readFileSync(planPath(root), "utf-8");
     check("14.9 the plan is approved once, through the existing approval", ap.ok === true && verifyApproval(Buffer.from(approved)).status === "approved", JSON.stringify(ap).slice(0, 200));
     check("14.10 the approval binds the corrected routing: changing the platform, the device type or the routing line makes it stale",

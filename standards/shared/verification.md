@@ -64,6 +64,13 @@ both directions.
   either way, and blocking would make completion depend on hardware availability rather
   than on the state of the code.
 
+**When no mechanical check exists** (0.9.5). A requirement that applies but that no tool in the
+repository can reach is recorded as debt for every rule it cites, with an explicit statement of
+what was inspected and why none of it applies (`accessibility.noMechanicalCheck`). That statement
+is never a substitute for a check that exists, and an unrelated or stand-in check — one that
+proves something other than the rule it is recorded against — is never recorded to satisfy a
+gate: it is evidence of nothing the rule asks, which is what `VERIFY-2` forbids.
+
 Recorded debt is discharged by the party named as its owner, through that party's own
 process. The plugin never marks debt discharged on its own authority: doing so would
 convert an unproven obligation into an apparent proof, which is exactly what `VERIFY-2`

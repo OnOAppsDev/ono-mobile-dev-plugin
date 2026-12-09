@@ -49,7 +49,9 @@ const put = (content: string | Buffer): string => {
   return p;
 };
 const V = (doc: string | Buffer) => api.verifyApproval?.(Buffer.isBuffer(doc) ? doc : Buffer.from(doc, "utf-8"));
-const A = (p: string, by?: string) => api.approveWorkPackage?.(p, by === undefined ? {} : { by });
+/** Approves with the fingerprint of the content as it is now — what a caller shows the approver (0.9.5: required). */
+const fpOf = (p: string) => (existsSync(p) ? (api.approvalFingerprint?.(readFileSync(p)) ?? undefined) : undefined);
+const A = (p: string, by?: string) => api.approveWorkPackage?.(p, by === undefined ? { fingerprint: fpOf(p) } : { by, fingerprint: fpOf(p) });
 const codes = (r: any): string[] => (r?.reasons ?? []).map((x: any) => x.code);
 const show = (r: any) => JSON.stringify([r?.status, codes(r), r?.error ?? r?.errors]);
 const bodyOf = (b: Buffer) => (splitDocument(b) as any).body as Buffer;
@@ -300,7 +302,10 @@ try {
   {
     const src = read("scripts/work-approval.ts").replace(/\/\*\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
     check("27 the helper never touches a QA repository, Inspector or Project Knowledge", !/qa-ledger|ono-plugin-qa|project-inspector|repo-knowledge|\.ono\b/.test(src));
-    check("27 the helper runs no process and reads no clock", !/child_process|new Date|Date\.now|Math\.random|randomUUID/.test(src));
+    // 2026-12-03, 0.9.5 — changed on purpose (DEV-21/22 approved-history integrity): the helper may run git,
+    // read-only, to recover approved content from history (`git log` / `git show`); it still reads no clock.
+    check("27 the helper reads no clock", !/new Date|Date\.now|Math\.random|randomUUID/.test(src));
+    check("27 the only process the helper runs is a read-only git log / git show", [...src.matchAll(/execFileSync\("git", \["-C", root, "(\w+)"/g)].every((m) => m[1] === "log" || m[1] === "show") && /execFileSync\("git"/.test(src));
     check("27 the helper writes only through its one atomic write", (src.match(/writeFileSync\(/g) ?? []).length === 1 && (src.match(/renameSync\(/g) ?? []).length === 1);
 
     const fa = join(HERE, "fixtures/planning-docs/fa-v3-stamped.md");
@@ -319,8 +324,8 @@ try {
     for (const [f, h] of Object.entries(TEMPLATES)) check(`28 ${f} is unchanged`, createHash("sha256").update(readFileSync(join(REPO_ROOT, "templates", f))).digest("hex") === h);
     const dir = join(HERE, "fixtures/planning-docs");
     const digest = sha(readdirSync(dir).sort().map((f) => `${f}\0${createHash("sha256").update(readFileSync(join(dir, f))).digest("hex")}`).join("\n"));
-    // Re-pinned for the 0.9.4 release: the fixtures' migrated_by stamp follows PLUGIN_VERSION.
-    check("29 existing migration fixtures are byte-identical", digest === "sha256:034130143944ad4cdef0e131f62b6ff12666e774c812dbd9970285bfb61a2097", digest);
+    // Re-pinned for the 0.9.5 release (2026-12-08): only the fixtures' migrated_by stamp moved, as it follows PLUGIN_VERSION.
+    check("29 existing migration fixtures are byte-identical", digest === "sha256:c95c006d11a3ce848986fb61d1c67000f2de17e90a551a3760d88d5dc81294ee", digest);
     const bwpDir = join(HERE, "fixtures/bug-work-plans");
     check("29 the bug-work-plan fixtures are still drafts (approval tests work on copies)", ["bwp-cycle1.md", "bwp-cycle2.md"].every((f) => readFileSync(join(bwpDir, f), "utf-8").includes("status: draft\n")));
     // Step 4 added /analyze-bug, which approves through this helper; no other command calls it.
@@ -348,8 +353,17 @@ try {
     const p = put(CYCLE1);
     const v1 = run(["verify", p]);
     check("CLI verify prints one JSON object, exit 0", v1.code === 0 && v1.json?.status === "draft");
-    const a = run(["approve", p, "--by", "dana"]);
-    check("CLI approve --by writes the approval", a.code === 0 && a.json?.status === "approved" && a.json.changed === true);
+    // 2026-12-03, 0.9.5 (DEV-21/22): approval needs the fingerprint of the content presented — an older
+    // invocation without it fails safely with an actionable outcome, and a different fingerprint never approves.
+    const draftBytes = readFileSync(p);
+    const older = run(["approve", p, "--by", "dana"]);
+    check("CLI approve without --fingerprint (an older caller) is refused with FINGERPRINT_REQUIRED, file untouched",
+      older.code === 0 && older.json?.code === "FINGERPRINT_REQUIRED" && older.json.approval_fingerprint === v1.json?.approval_fingerprint && readFileSync(p).equals(draftBytes), JSON.stringify(older.json));
+    const wrong = run(["approve", p, "--by", "dana", "--fingerprint", `sha256:${"0".repeat(64)}`]);
+    check("CLI approve with another content's fingerprint is refused with FINGERPRINT_MISMATCH, file untouched", wrong.json?.code === "FINGERPRINT_MISMATCH" && readFileSync(p).equals(draftBytes), JSON.stringify(wrong.json));
+    check("CLI a malformed fingerprint is refused", run(["approve", p, "--by", "dana", "--fingerprint", "abc"]).json?.code === "FINGERPRINT_INVALID");
+    const a = run(["approve", p, "--by", "dana", "--fingerprint", v1.json?.approval_fingerprint]);
+    check("CLI approve --by --fingerprint writes the approval", a.code === 0 && a.json?.status === "approved" && a.json.changed === true, JSON.stringify(a.json));
     check("CLI verify after approve is approved", run(["verify", p, "--kind", "bug-work-plan"]).json?.status === "approved");
     const noBy = run(["approve", p]);
     check("CLI approve without --by is refused", noBy.code === 0 && noBy.json?.code === "APPROVER_REQUIRED");

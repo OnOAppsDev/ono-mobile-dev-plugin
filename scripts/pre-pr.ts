@@ -35,12 +35,14 @@
  */
 
 import { spawnSync, execFileSync } from "child_process";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "fs";
+import { accessSync, constants as fsConstants, copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "path";
 import { homedir } from "os";
 import { createHash } from "crypto";
 import { bugKeyOf } from "./task-state.ts";
 import { verifyReviewRecord, readReviewRecord } from "./bug-review.ts";
+import { validateBugWorkPlan } from "./bug-work-plan.ts";
+import { lifecycleStop, planBytes } from "./bug-lifecycle.ts";
 import { verifyVerification } from "./bug-verification.ts";
 import { verifyFeatureReview } from "./feature-review.ts";
 import { resolveFeatureDocs, isFeatureDocPath, FEATURE_SLUG } from "./feature-docs.ts";
@@ -152,12 +154,15 @@ export function browserCandidates(script = PDF_SCRIPT): { paths: string[]; names
   return { paths, names };
 }
 
+/** PATH lookup as Python's shutil.which does it on POSIX (a regular, executable file); on Windows a bare name with no extension, exactly as asked. */
 function which(name: string): string | null {
   for (const dir of (process.env.PATH ?? "").split(process.platform === "win32" ? ";" : ":")) {
     if (!dir) continue;
     const p = join(dir, name);
     try {
-      if (statSync(p).isFile()) return p;
+      if (!statSync(p).isFile()) continue;
+      if (process.platform !== "win32") accessSync(p, fsConstants.X_OK);
+      return p;
     } catch {
       /* next */
     }
@@ -167,23 +172,286 @@ function which(name: string): string | null {
 
 /** The same lookup md_to_pdf_open.py makes: PRE_PR_BROWSER, the known install paths, then PATH. */
 export function findBrowser(): string | null {
-  const env = process.env.PRE_PR_BROWSER;
-  if (env && existsSync(env)) return env;
-  const { paths, names } = browserCandidates();
-  for (const c of paths) if (existsSync(c)) return c;
-  for (const n of names) {
-    const p = which(n);
-    if (p) return p;
-  }
-  return null;
+  return locateBrowser().path;
 }
 
-export function findPython(): string | null {
-  for (const cmd of process.platform === "win32" ? ["python", "python3"] : ["python3", "python"]) {
-    const r = spawnSync(cmd, ["--version"], { encoding: "utf-8" });
-    if (r.status === 0 && /Python 3\./.test(`${r.stdout}${r.stderr}`)) return cmd;
+/** findBrowser with where the candidate came from. Throws only if the script's own list cannot be read. */
+function locateBrowser(script = PDF_SCRIPT): { path: string | null; source: "PRE_PR_BROWSER" | "known-path" | "PATH" | null; checked: string[] } {
+  const env = process.env.PRE_PR_BROWSER;
+  if (env && existsSync(env)) return { path: env, source: "PRE_PR_BROWSER", checked: [env] };
+  const { paths, names } = browserCandidates(script);
+  if (paths.length === 0 && names.length === 0) throw new Error("the browser candidate list could not be read from md_to_pdf_open.py");
+  for (const c of paths) if (existsSync(c)) return { path: c, source: "known-path", checked: [c] };
+  for (const n of names) {
+    const p = which(n);
+    if (p) return { path: p, source: "PATH", checked: [n] };
   }
-  return null;
+  return { path: null, source: null, checked: [...(env ? [`PRE_PR_BROWSER=${env} (does not exist)`] : []), ...paths, ...names.map((n) => `${n} on PATH`)] };
+}
+
+/* ------------------------------------------------ Python (DEV-24, 0.9.5) */
+
+/**
+ * The Python the PDF script runs on: one executable plus its argument prefix, never a shell
+ * string. `py -3` is { command: "py", args: ["-3"] }.
+ */
+export interface PythonInterpreter {
+  command: string;
+  args: string[];
+  version: string;
+}
+
+export type PythonAttemptResult =
+  | "ok"
+  | "not-found"
+  | "permission-denied"
+  | "store-alias"
+  | "store-alias-suspected"
+  | "failed"
+  | "timeout"
+  | "malformed-version"
+  | "python2"
+  | "version-unsupported"
+  | "error";
+
+export interface PythonAttempt {
+  command: string;
+  args: string[];
+  result: PythonAttemptResult;
+  version: string | null;
+  detail: string;
+}
+
+export type PythonStatus = "available" | "missing" | "unusable" | "version-unsupported" | "timeout" | "discovery-failed";
+
+export interface PythonProbe {
+  status: PythonStatus;
+  interpreter: PythonInterpreter | null;
+  attempts: PythonAttempt[];
+}
+
+/** The technical minimum: md_to_pdf_open.py calls subprocess.run(capture_output=…), new in 3.7. Not a recommendation. */
+export const PYTHON_MIN: readonly [number, number] = [3, 7];
+/** Each candidate's `--version` is bounded; the whole probe is at most candidates × this. */
+export const PYTHON_PROBE_TIMEOUT_MS = 3000;
+
+/** The candidates, in order. On Windows the launcher `py -3` comes before `python3`, which there is usually only the Store alias. */
+export function pythonCandidates(platform: NodeJS.Platform = process.platform): Array<{ command: string; args: string[] }> {
+  return platform === "win32"
+    ? [{ command: "python", args: [] }, { command: "py", args: ["-3"] }, { command: "python3", args: [] }]
+    : [{ command: "python3", args: [] }, { command: "python", args: [] }];
+}
+
+const STORE_ALIAS_TEXT = /Microsoft Store|run without arguments to install/i;
+
+/** Classifies one `--version` run. Pure: the process result in, the verdict out. */
+export function classifyPythonRun(
+  cand: { command: string; args: string[] },
+  r: { status: number | null; stdout: string; stderr: string; error?: NodeJS.ErrnoException | null; timedOut?: boolean },
+  platform: NodeJS.Platform = process.platform,
+): PythonAttempt {
+  const base = { command: cand.command, args: cand.args };
+  const out = `${r.stdout ?? ""}${r.stderr ?? ""}`.trim();
+  if (r.timedOut) return { ...base, result: "timeout", version: null, detail: `no answer to --version within ${PYTHON_PROBE_TIMEOUT_MS / 1000} s` };
+  if (r.error) {
+    const code = r.error.code;
+    if (code === "ENOENT") return { ...base, result: "not-found", version: null, detail: "not found on PATH" };
+    if (code === "EACCES" || code === "EPERM") return { ...base, result: "permission-denied", version: null, detail: `cannot be executed (${code})` };
+    return { ...base, result: "error", version: null, detail: `could not be started (${code ?? r.error.message})` };
+  }
+  if (STORE_ALIAS_TEXT.test(out)) return { ...base, result: "store-alias", version: null, detail: "the Microsoft Store app-execution alias, not an installed Python (it printed the Store message)" };
+  if (r.status !== 0) {
+    if (platform === "win32" && r.status === 9009) return { ...base, result: "store-alias-suspected", version: null, detail: "exit 9009 — most likely the Microsoft Store alias or a missing program" };
+    return { ...base, result: "failed", version: null, detail: `--version exited ${r.status}${out ? `: ${out.split(/\r?\n/)[0].slice(0, 120)}` : ""}` };
+  }
+  const m = /^Python (\d+)\.(\d+)(?:\.(\d+))?([A-Za-z0-9+.-]*)$/.exec(out);
+  if (m === null) return { ...base, result: "malformed-version", version: null, detail: `unexpected --version output: ${JSON.stringify(out.slice(0, 120))}` };
+  const major = Number(m[1]);
+  const minor = Number(m[2]);
+  const version = `${m[1]}.${m[2]}${m[3] !== undefined ? `.${m[3]}` : ""}${m[4]}`;
+  if (major === 2) return { ...base, result: "python2", version, detail: `Python ${version} is Python 2` };
+  if (major !== 3 || minor < PYTHON_MIN[1]) return { ...base, result: "version-unsupported", version, detail: `Python ${version} is older than ${PYTHON_MIN.join(".")}` };
+  return { ...base, result: "ok", version, detail: `Python ${version}` };
+}
+
+/** Runs each candidate's `--version` directly (no shell), bounded, and returns the first compatible one. Never cached. */
+export function probePython(opts: { platform?: NodeJS.Platform; timeoutMs?: number; candidates?: Array<{ command: string; args: string[] }> } = {}): PythonProbe {
+  const platform = opts.platform ?? process.platform;
+  const attempts: PythonAttempt[] = [];
+  for (const cand of opts.candidates ?? pythonCandidates(platform)) {
+    let a: PythonAttempt;
+    try {
+      const r = spawnSync(cand.command, [...cand.args, "--version"], { encoding: "utf-8", timeout: opts.timeoutMs ?? PYTHON_PROBE_TIMEOUT_MS, killSignal: "SIGKILL", stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+      const err = (r.error ?? null) as NodeJS.ErrnoException | null;
+      const timedOut = err?.code === "ETIMEDOUT";
+      a = classifyPythonRun(cand, { status: r.status, stdout: r.stdout ?? "", stderr: r.stderr ?? "", error: timedOut ? null : err, timedOut }, platform);
+    } catch (e) {
+      a = { command: cand.command, args: cand.args, result: "error", version: null, detail: `could not be started (${(e as Error).message})` };
+    }
+    attempts.push(a);
+    if (a.result === "ok") return { status: "available", interpreter: { command: cand.command, args: cand.args, version: a.version as string }, attempts };
+  }
+  const has = (...rs: PythonAttemptResult[]) => attempts.some((a) => rs.includes(a.result));
+  const status: PythonStatus =
+    has("python2", "version-unsupported") ? "version-unsupported"
+    : has("timeout") ? "timeout"
+    : has("store-alias", "store-alias-suspected", "failed", "malformed-version", "permission-denied") ? "unusable"
+    : has("error") ? "discovery-failed"
+    : "missing";
+  return { status, interpreter: null, attempts };
+}
+
+/** The pre-0.9.5 API: the bare command of a compatible Python, or null. (`py -3` needs its prefix: use probePython.) */
+export function findPython(): string | null {
+  const p = probePython();
+  return p.interpreter === null ? null : p.interpreter.command;
+}
+
+/** POSIX single-quoting for the Bash tool (Git Bash on Windows included): every element one argument. */
+export function shellQuote(argv: string[]): string {
+  return argv.map((a) => (/^[A-Za-z0-9_@%+=:,./-]+$/.test(a) ? a : `'${a.replace(/'/g, `'\\''`)}'`)).join(" ");
+}
+
+/* --------------------------------------------- browser and the shared report */
+
+export type BrowserStatus = "candidate-found" | "missing" | "discovery-failed";
+export interface BrowserProbe {
+  status: BrowserStatus;
+  path: string | null;
+  source: "PRE_PR_BROWSER" | "known-path" | "PATH" | null;
+  /** Always false: discovery finds a file; only the PDF build launches it. */
+  launch_verified: false;
+  detail: string;
+}
+
+/** `script` exists for tests only (a script whose candidate list cannot be read); the PDF script is the default. */
+export function probeBrowser(script = PDF_SCRIPT): BrowserProbe {
+  try {
+    const b = locateBrowser(script);
+    return b.path === null
+      ? { status: "missing", path: null, source: null, launch_verified: false, detail: `none of the PDF script's candidates exists (checked: ${b.checked.join("; ")})` }
+      : { status: "candidate-found", path: b.path, source: b.source, launch_verified: false, detail: `${b.path} (from ${b.source}) exists; it is launched only when the PDF is built` };
+  } catch (e) {
+    return { status: "discovery-failed", path: null, source: null, launch_verified: false, detail: (e as Error).message };
+  }
+}
+
+/** The dependency probes, replaceable through the function API (tests); the CLI always uses the real ones. */
+export interface Probes {
+  /** A PythonProbe — or, as before 0.9.5, a bare command string (available) or null (missing). */
+  python: () => PythonProbe | string | null;
+  /** A BrowserProbe — or, as before 0.9.5, a path (candidate found) or null (missing). */
+  browser: () => BrowserProbe | string | null;
+}
+const REAL_PROBES: Probes = { python: () => probePython(), browser: () => probeBrowser() };
+
+function asPython(v: PythonProbe | string | null): PythonProbe {
+  if (v === null) return { status: "missing", interpreter: null, attempts: [] };
+  if (typeof v === "string") return { status: "available", interpreter: { command: v, args: [], version: "3" }, attempts: [] };
+  return v;
+}
+function asBrowser(v: BrowserProbe | string | null): BrowserProbe {
+  if (v === null) return { status: "missing", path: null, source: null, launch_verified: false, detail: "no candidate found" };
+  if (typeof v === "string") return { status: "candidate-found", path: v, source: null, launch_verified: false, detail: `${v} exists; launch not verified` };
+  return v;
+}
+
+const isWin = () => process.platform === "win32";
+const PYTHON_WHY = "the Pre-PR PDF is built by md_to_pdf_open.py, which needs Python 3.7 or later";
+function pythonFix(p: PythonProbe): string {
+  const alias = p.attempts.some((a) => a.result === "store-alias");
+  const suspected = p.attempts.some((a) => a.result === "store-alias-suspected");
+  if (isWin()) {
+    return (
+      (alias ? "`python`/`python3` here is only the Microsoft Store alias, which is not an installed Python. " : suspected ? "`python` exited 9009, which usually means the Microsoft Store alias or no Python at all. " : "") +
+      "Install a current Python 3 from python.org (tick \"Add python.exe to PATH\") or with `winget install Python.Python.3.<minor>` — a current release, not 3.7 specifically — and, if the Store alias remains, turn off the python.exe / python3.exe App execution aliases in Windows Settings. Then restart Claude Code (and the editor hosting it) so the new PATH is seen."
+    );
+  }
+  if (process.platform === "darwin") return "Install a current Python 3 (python.org, or `brew install python`) so `python3` is on PATH, then restart Claude Code if PATH changed.";
+  return "Install a current Python 3 with your distribution's package manager (for example `apt install python3`) so `python3` is on PATH, then restart Claude Code if PATH changed.";
+}
+const BROWSER_FIX = "Install Chrome, Edge, Brave or Chromium in a location the PDF script checks, or set PRE_PR_BROWSER to the browser's executable (for example a per-user Chrome install). Restart Claude Code after changing the environment.";
+
+export interface DependencyNotice {
+  dependency: "python" | "browser";
+  status: PythonStatus | BrowserStatus;
+  found: string | null;
+  why: string;
+  fix: string;
+}
+
+/**
+ * The one dependency inspection behind both `deps` (early, informational) and the gate
+ * (mandatory). Read-only: it runs `--version` on Python candidates, checks that browser files
+ * exist, writes nothing, launches no browser and caches nothing.
+ */
+export function inspectDependencies(probes: Probes = REAL_PROBES): {
+  discovery_ready: boolean;
+  python: PythonProbe;
+  browser: BrowserProbe;
+  notices: DependencyNotice[];
+  missing: string[];
+} {
+  const python = asPython(probes.python());
+  const browser = asBrowser(probes.browser());
+  const notices: DependencyNotice[] = [];
+  const missing: string[] = [];
+  if (python.status !== "available") {
+    const seen = python.attempts.filter((a) => a.result !== "not-found").map((a) => `${shellQuote([a.command, ...a.args])}: ${a.detail}`);
+    notices.push({ dependency: "python", status: python.status, found: seen.length ? seen.join("; ") : null, why: PYTHON_WHY, fix: pythonFix(python) });
+    missing.push(`python3 (Python ${PYTHON_MIN.join(".")}+: ${python.status}${seen.length ? ` — ${seen.join("; ")}` : ""})`);
+  }
+  if (browser.status !== "candidate-found") {
+    notices.push({ dependency: "browser", status: browser.status, found: null, why: "the Pre-PR PDF is printed by a Chromium-based browser", fix: BROWSER_FIX });
+    missing.push(`a Chromium-based browser (Chrome, Edge, Brave or Chromium — or set PRE_PR_BROWSER to its executable)${browser.status === "discovery-failed" ? ` — discovery failed: ${browser.detail}` : ""}`);
+  }
+  return { discovery_ready: notices.length === 0, python, browser, notices, missing };
+}
+
+const RECHECK = `node --no-warnings "${join(PLUGIN_ROOT, "scripts", "pre-pr.ts")}" deps`;
+
+/**
+ * DEV-24. The early notice, carried verbatim by /analyze-bug, /analyze-feature and /implement-task
+ * as the paragraph right after the Node.js preflight (pre-pr.test.ts holds them to it, and the
+ * pinned-command checks strip it exactly as they strip the preflight). Once per invocation; never a stop.
+ */
+export const DEPENDENCY_STEP =
+  "**Pre-PR dependency notice — once, right after the Node.js preflight; never a stop.** Run `node --no-warnings \"${CLAUDE_PLUGIN_ROOT}/scripts/pre-pr.ts\" deps`. " +
+  "It is read-only and bounded: it runs `--version` on the Python candidates and looks for a browser file — it installs, writes and launches nothing. " +
+  "On `PRE_PR_DEPENDENCIES_DISCOVERED` say nothing. On `PRE_PR_DEPENDENCIES_MISSING` show one short warning per entry of `notices` (the `dependency`, what was `found`, `why` and `fix`), then: " +
+  "\"This command continues. `/pre-pr` needs this to build its mandatory PDF, so resolve it before then; recheck with `<recheck>`.\" " +
+  "On any other result, or if the command fails, warn in one line that the Pre-PR dependencies could not be checked and that `/pre-pr` checks them again. " +
+  "In every case continue with this command — nothing below depends on the result.";
+
+/**
+ * `pre-pr.ts deps` (DEV-24): the early, non-blocking notice. Needs no work id, no repository and
+ * no plan. PRE_PR_DEPENDENCIES_DISCOVERED means discovery found a compatible Python (its
+ * `--version` ran) and a browser file — not that a PDF was or will be built (the browser is not
+ * launched). The calling command continues in every case.
+ */
+export function prePrDependencies(probes: Probes = REAL_PROBES): Record<string, any> {
+  let d: ReturnType<typeof inspectDependencies>;
+  try {
+    d = inspectDependencies(probes);
+  } catch (e) {
+    return { ok: false, outcome: "PRE_PR_DEPENDENCY_INSPECTION_FAILED", blocking: false, reason: `the dependency inspection itself failed (${(e as Error).message}) — nothing is known about Python or the browser; /pre-pr checks again`, recheck: RECHECK };
+  }
+  const base = {
+    blocking: false,
+    python: { status: d.python.status, interpreter: d.python.interpreter, command_line: d.python.interpreter ? shellQuote([d.python.interpreter.command, ...d.python.interpreter.args]) : null, attempts: d.python.attempts },
+    browser: d.browser,
+    recheck: RECHECK,
+  };
+  if (d.discovery_ready) {
+    return { ok: true, outcome: "PRE_PR_DEPENDENCIES_DISCOVERED", ...base, reason: `Python ${d.python.interpreter?.version} and a browser candidate were found; the browser is launched only when /pre-pr builds the PDF` };
+  }
+  return {
+    ok: false,
+    outcome: "PRE_PR_DEPENDENCIES_MISSING",
+    ...base,
+    notices: d.notices,
+    reason: `/pre-pr will not be able to build its mandatory PDF: ${d.notices.map((n) => `${n.dependency} ${n.status}`).join(", ")}. This command continues; resolve it before /pre-pr, then recheck with \`${RECHECK}\`.`,
+  };
 }
 
 /* ------------------------------------------------------------ the checklist */
@@ -285,6 +553,11 @@ export function workState(req: { root: string; work: string; base?: string | nul
   if (!req.root || !existsSync(req.root)) return { ok: false, outcome: "PRE_PR_ROOT_INVALID", reason: `repository root ${req.root ?? ""} does not exist` };
   const root = realpathSync(req.root);
   if (bug !== null) {
+    // 0.9.5 (DEV-22): a closed bug (or an unreadable / vanished lifecycle record, or a reactivation
+    // still waiting for its new cycle) has no Pre-PR — it is not work a pull request carries.
+    const planBuf = planBytes(root, bug);
+    const life = lifecycleStop(root, bug, { planBuf, fixCycle: planBuf === null ? null : validateBugWorkPlan(planBuf).frontmatter?.fix_cycle ?? null });
+    if (life !== null) return { ok: false, outcome: life.outcome, reason: life.reason };
     const v = verifyReviewRecord({ root, work });
     let fp: string | null = null;
     const cycle = /review-c(\d+)\.md$/.exec(v.record_path ?? "")?.[1];
@@ -378,7 +651,9 @@ export function verifyPrePr(req: { root: string; work: string; data?: string | n
   if (w.scope.branch !== rec.branch) reasons.push({ code: "PRE_PR_BRANCH_CHANGED", message: `this Pre-PR was recorded on ${rec.branch ?? "a detached HEAD"}; the current branch is ${w.scope.branch ?? "a detached HEAD"}` });
 
   const pdfOk = existsSync(pdf) && pdfPageCount(readFileSync(pdf)) === 1;
-  const regenerate = { command: `python3 "${PDF_SCRIPT}" "${md}" --no-open`, then: `node --no-warnings "${join(PLUGIN_ROOT, "scripts", "pre-pr.ts")}" verify ${w.work} --root "${w.root}" --data "${data.dir}"` };
+  // DEV-24: the interpreter is not chosen here — verify is read by readiness and must not probe.
+  // The gate adds the runnable command with the Python it resolved.
+  const regenerate = { script: PDF_SCRIPT, script_args: [md, "--no-open"], then: `node --no-warnings "${join(PLUGIN_ROOT, "scripts", "pre-pr.ts")}" verify ${w.work} --root "${w.root}" --data "${data.dir}"` };
   const status = reasons.length > 0 ? "stale" : pdfOk ? "fresh" : "pdf-missing";
   return {
     ok: status === "fresh",
@@ -399,13 +674,6 @@ export function verifyPrePr(req: { root: string; work: string; data?: string | n
 
 /* --------------------------------------------------------------------- gate */
 
-/** The dependency probes, replaceable through the function API (tests); the CLI always uses the real ones. */
-export interface Probes {
-  python: () => string | null;
-  browser: () => string | null;
-}
-const REAL_PROBES: Probes = { python: findPython, browser: findBrowser };
-
 export function prePrGate(req: { root: string; work: string; data?: string | null; base?: string | null; doc?: string | null }, probes: Probes = REAL_PROBES): Record<string, any> {
   const w = workState(req);
   if (!w.ok) return w;
@@ -417,12 +685,28 @@ export function prePrGate(req: { root: string; work: string; data?: string | nul
 
   const existing = verifyPrePr(req, w);
   if (existing.status === "fresh") return { ok: true, outcome: "PRE_PR_FRESH", reason: "an unchanged Pre-PR is already recorded for exactly this code and review — nothing to rerun", pdf_path: existing.pdf_path, checklist_path: existing.checklist_path, counts: existing.counts, next: readyNext(w), pre_pr_line: prePrLine({ work: w.work, head: w.scope.head, counts: existing.counts, pdf: existing.pdf_path, checklist: existing.checklist_path }) };
-  if (existing.status === "pdf-missing") return { ok: true, outcome: "PRE_PR_PDF_MISSING", reason: existing.reasons[0].message, regenerate: existing.regenerate, checklist_path: existing.checklist_path, pdf_path: existing.pdf_path };
 
-  const python = probes.python();
-  const browser = probes.browser();
-  const missing = [python === null && "python3 (Python 3)", browser === null && "a Chromium-based browser (Chrome, Edge, Brave or Chromium — or set PRE_PR_BROWSER to its executable)"].filter(Boolean);
-  if (missing.length > 0) return { ok: false, outcome: "PRE_PR_DEPENDENCY_MISSING", reason: `the Pre-PR PDF is mandatory and cannot be built without ${missing.join(" and ")}`, missing };
+  // DEV-24: probed once per gate, never cached — a dependency that vanished since an early
+  // notice still stops here, and one installed since is found.
+  const deps = inspectDependencies(probes);
+  if (!deps.discovery_ready) {
+    return {
+      ok: false,
+      outcome: "PRE_PR_DEPENDENCY_MISSING",
+      reason: `the Pre-PR PDF is mandatory and cannot be built without ${deps.missing.join(" and ")}${existing.status === "pdf-missing" ? " (the recorded checklist is still valid — only its PDF must be rebuilt, once these are available)" : ""}`,
+      missing: deps.missing,
+      notices: deps.notices,
+      ...(existing.status === "pdf-missing" ? { pdf_missing: true } : {}),
+      recheck: RECHECK,
+    };
+  }
+  const interp = deps.python.interpreter as PythonInterpreter;
+  const pyArgv = [interp.command, ...interp.args];
+  const python = { command: interp.command, args: interp.args, version: interp.version, command_line: shellQuote(pyArgv) };
+  if (existing.status === "pdf-missing") {
+    const argv = [...pyArgv, existing.regenerate.script, ...existing.regenerate.script_args];
+    return { ok: true, outcome: "PRE_PR_PDF_MISSING", reason: existing.reasons[0].message, regenerate: { argv, command: shellQuote(argv), then: existing.regenerate.then }, python, browser: deps.browser, checklist_path: existing.checklist_path, pdf_path: existing.pdf_path };
+  }
 
   const code = w.scope.files.filter((f) => f.class === "code");
   return {
@@ -430,7 +714,9 @@ export function prePrGate(req: { root: string; work: string; data?: string | nul
     outcome: "PRE_PR_READY",
     work: w.work,
     stale_reasons: existing.status === "stale" ? existing.reasons : [],
+    // 0.9.5 (DEV-24): structured — { command, args, version, command_line }. Before, a bare command string.
     python,
+    browser: deps.browser,
     skill: { name: "regression-checklist", qualified: `${PLUGIN_NAME}:regression-checklist`, script: PDF_SCRIPT },
     scope: {
       branch: w.scope.branch,
@@ -545,10 +831,11 @@ function main(): void {
   };
   const [cmd, work] = positional;
   const req = { root: flags.root ?? "", work: work ?? "", data: flags.data || null, base: flags.base || null, doc: flags.doc || null };
+  if (cmd === "deps") print(positional.length === 1 ? prePrDependencies() : { ok: false, outcome: "USAGE", blocking: false, reason: "usage: pre-pr.ts deps (no other arguments) — this is not a dependency result" });
   if (cmd === "gate") print(prePrGate(req));
   if (cmd === "record") print(recordPrePr({ ...req, checklist: flags.checklist ?? "", pdf: flags.pdf ?? "" }));
   if (cmd === "verify") print(verifyPrePr(req));
-  print({ ok: false, outcome: "UNKNOWN_COMMAND", reason: "usage: pre-pr.ts gate|record|verify <bug:<key>|feature:<feature>> --root <dir> --data <plugin data dir> [--checklist <md> --pdf <pdf>] [--base <branch>]" });
+  print({ ok: false, outcome: "UNKNOWN_COMMAND", reason: "usage: pre-pr.ts deps | gate|record|verify <bug:<key>|feature:<feature>> --root <dir> --data <plugin data dir> [--checklist <md> --pdf <pdf>] [--base <branch>]" });
 }
 
 const invokedDirectly = typeof process !== "undefined" && process.argv[1] !== undefined && /pre-pr\.ts$/.test(realpathSync(process.argv[1]));

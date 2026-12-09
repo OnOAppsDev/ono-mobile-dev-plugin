@@ -18,25 +18,37 @@
  *
  *   verify   read-only. One of `draft` | `approved` | `approval_stale` | `invalid`, with
  *            the reasons. A stale plan is reported, never rewritten back to draft.
- *   approve  needs an explicit human identity (--by); the approver is never inferred.
+ *   approve  needs an explicit human identity (--by); the approver is never inferred. Needs
+ *            the approval fingerprint of the content the human was shown (--fingerprint, from
+ *            `verify`); any other content is refused (0.9.5, DEV-21/22). For a bug's plan it also
+ *            refuses a closed bug, a reactivated bug without a new cycle, and — from fix cycle 2
+ *            on — earlier cycles that differ from the approved content (approved-history
+ *            integrity), and it keeps a content-addressed snapshot of what it approved.
  *            Writes exactly four frontmatter values: status, approved_by,
  *            approved_fingerprint, approved_cycle. It then asserts:
  *              - the body and the text above the frontmatter are byte-identical;
  *              - the result verifies as approved;
- *            and writes atomically. Same content and same approver is an idempotent no-op.
+ *            and writes atomically, over exactly the bytes it checked. Same content and same
+ *            approver is an idempotent no-op. The fingerprint algorithm is unchanged.
  *
  * Always exits 0 and prints one JSON object; callers branch on `status`.
  *
  *   node --no-warnings scripts/work-approval.ts verify  <path> [--kind bug-work-plan]
- *   node --no-warnings scripts/work-approval.ts approve <path> --by <identity> [--kind bug-work-plan]
+ *   node --no-warnings scripts/work-approval.ts approve <path> --by <identity> --fingerprint <approval_fingerprint> [--kind bug-work-plan]
  */
 
-import { readFileSync, writeFileSync, renameSync, unlinkSync, existsSync, statSync, openSync, fsyncSync, closeSync, realpathSync } from "fs";
-import { createHash } from "crypto";
-import { basename, dirname, join } from "path";
+import { readFileSync, writeFileSync, renameSync, unlinkSync, existsSync, statSync, openSync, fsyncSync, closeSync, realpathSync, lstatSync } from "fs";
+import { execFileSync } from "child_process";
+import { createHash, randomBytes } from "crypto";
+import { basename, dirname, join, relative, resolve, sep } from "path";
 import { fingerprintBody, splitDocument, splitValueAndComment } from "./migrate-planning-doc.ts";
 import { canonical } from "./qa-release-gate.ts";
 import { validateBugWorkPlan } from "./bug-work-plan.ts";
+import { sectionFingerprints } from "./task-resume.ts";
+import { readDisposition } from "./bug-disposition.ts";
+import { lifecycleStop } from "./bug-lifecycle.ts";
+import { containedPath, writeOnce } from "./atomic-file.ts";
+import { withBugLocks } from "./lifecycle-lock.ts";
 import { writeStdout } from "./write-output.ts";
 
 const sha = (b: string | Buffer): string => `sha256:${createHash("sha256").update(b).digest("hex")}`;
@@ -216,7 +228,155 @@ export function rewriteFrontmatterValues(buf: Buffer, values: Record<string, str
   return { ok: true, buf: out };
 }
 
-export function approveWorkPackage(path: string, options: { by?: string; kind?: string }): Record<string, any> {
+/* ------------------------------------------------- approved-content snapshots */
+
+/**
+ * Content-addressed copies of approved Bug Work Plans (DEV-21 / DEV-22, approved-history
+ * integrity): docs/bugs/<bug_key>/approvals/<approval fingerprint hex>.md holds the exact bytes of
+ * the plan as approved. A fingerprint alone is not recoverable content; the snapshot is. It is
+ * written before the plan itself is replaced, so an interrupted approval leaves at most an unused
+ * snapshot — which is never used, because a snapshot is trusted only when its recomputed approval
+ * fingerprint equals an approval actually recorded. Identical content is written once.
+ *
+ * Retention (minimum for lifecycle correctness): the plugin never deletes or prunes these files.
+ * They are committed with the bug's other artifacts so a plan edited after approval stays
+ * recoverable on another machine. Long-term storage, archival and pruning belong to DEV-32.
+ */
+const FP_HEX = /^sha256:([0-9a-f]{64})$/;
+const KEY = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+
+/** The repository root and bug key of a plan at its canonical place (docs/bugs/<key>/bug-work-plan.md), or null. */
+export function canonicalPlan(path: string): { root: string; key: string; rel: string } | null {
+  let abs: string;
+  try {
+    abs = realpathSync(path);
+  } catch {
+    return null;
+  }
+  const dir = dirname(abs);
+  const key = basename(dir);
+  if (basename(abs) !== "bug-work-plan.md" || !KEY.test(key) || key.includes("..")) return null;
+  if (basename(dirname(dir)) !== "bugs" || basename(dirname(dirname(dir))) !== "docs") return null;
+  return { root: resolve(dir, "../../.."), key, rel: `docs/bugs/${key}/bug-work-plan.md` };
+}
+
+export const snapshotRel = (key: string, fingerprint: string): string | null => {
+  const m = FP_HEX.exec(fingerprint);
+  return m && KEY.test(key) && !key.includes("..") ? `docs/bugs/${key}/approvals/${m[1]}.md` : null;
+};
+
+/** A verified snapshot's bytes: path-contained, a regular file, and recomputing to `fingerprint`. Null otherwise. */
+export function readApprovedSnapshot(root: string, key: string, fingerprint: string): Buffer | null {
+  const rel = snapshotRel(key, fingerprint);
+  if (rel === null) return null;
+  const abs = join(root, rel);
+  try {
+    if (!lstatSync(abs).isFile()) return null;
+    const realRoot = realpathSync(root);
+    if (relative(realRoot, realpathSync(abs)).split(sep).join("/") !== rel) return null;
+    const buf = readFileSync(abs);
+    return approvalFingerprint(buf) === fingerprint ? buf : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The exact content approved as `fingerprint`, from its snapshot or — for an approval older than
+ * snapshots — from a commit (any ref) whose plan recomputes to that fingerprint. Never
+ * reconstructed: a candidate is used only when its approval fingerprint verifies.
+ */
+export function recoverApproved(root: string, key: string, fingerprint: string): { source: "snapshot" | "git"; bytes: Buffer; path?: string; commit?: string } | null {
+  const snap = readApprovedSnapshot(root, key, fingerprint);
+  if (snap !== null) return { source: "snapshot", bytes: snap, path: snapshotRel(key, fingerprint) as string };
+  const rel = `docs/bugs/${key}/bug-work-plan.md`;
+  let commits: string[];
+  try {
+    commits = execFileSync("git", ["-C", root, "log", "--all", "--format=%H", "-n", "300", "--", rel], { stdio: ["ignore", "pipe", "ignore"], maxBuffer: 1 << 24 }).toString().trim().split("\n").filter(Boolean);
+  } catch {
+    return null;
+  }
+  for (const c of commits) {
+    try {
+      const bytes = execFileSync("git", ["-C", root, "show", `${c}:${rel}`], { stdio: ["ignore", "pipe", "ignore"], maxBuffer: 1 << 26 });
+      if (approvalFingerprint(bytes) === fingerprint) return { source: "git", bytes, commit: c };
+    } catch {
+      /* the path is not in that commit */
+    }
+  }
+  return null;
+}
+
+/** Writes the snapshot of approved bytes (no-op when an identical-content snapshot exists). */
+export function ensureSnapshot(root: string, key: string, approvedBytes: Buffer): { ok: true; path: string; written: boolean } | { ok: false; code: string; message: string } {
+  const fp = approvalFingerprint(approvedBytes);
+  const rel = fp === null ? null : snapshotRel(key, fp);
+  if (fp === null || rel === null) return { ok: false, code: "SNAPSHOT_INVALID", message: "the content has no approval fingerprint" };
+  if (readApprovedSnapshot(root, key, fp) !== null) return { ok: true, path: rel, written: false };
+  const abs = containedPath(root, rel);
+  if (abs === null) return { ok: false, code: "SNAPSHOT_UNSAFE", message: `${rel} does not resolve to its place inside the repository (a symlink?) — nothing was written` };
+  if (existsSync(abs)) return { ok: false, code: "SNAPSHOT_CONFLICT", message: `${rel} exists but does not verify as the approved content — it is kept, never overwritten` };
+  const w = writeOnce(abs, approvedBytes);
+  return w.ok ? { ok: true, path: rel, written: w.written } : { ok: false, code: w.code, message: w.message };
+}
+
+/** The anchors frozen once cycle `n` is current: cycle 1's tasks and every earlier `### Cycle k`. */
+export function protectedAnchors(n: number): string[] {
+  return ["tasks", ...Array.from({ length: Math.max(0, n - 2) }, (_, i) => `cycle-${i + 2}`)];
+}
+
+/** Which protected anchors differ between two plan bodies. */
+export function historyMoved(beforeBuf: Buffer, afterBuf: Buffer, n: number): string[] {
+  const body = (b: Buffer) => ((splitDocument(b) as any).body as Buffer).toString("utf-8");
+  const a = sectionFingerprints(body(beforeBuf)), b = sectionFingerprints(body(afterBuf));
+  return protectedAnchors(n).filter((k) => a[k] !== b[k]);
+}
+
+/**
+ * Approved-history integrity at approval: from fix cycle 2 on, the earlier cycles must be exactly
+ * what was approved before. The reference is the content of the approval being replaced (its
+ * snapshot or a verified commit). When that content cannot be recovered, only an explicit,
+ * recorded `history-unverified` decision bound to this exact body lets the approval proceed — it
+ * discloses the limitation and never claims the earlier history was approved.
+ */
+export function historyCheck(root: string, key: string, buf: Buffer, recordedFp: string | null, cycle: number): { ok: true; basis: string } | { ok: false; code: string; message: string; moved?: string[] } {
+  if (cycle < 2) return { ok: true, basis: "cycle 1 has no earlier history" };
+  const body = fingerprintBody(buf);
+  if (recordedFp !== null) {
+    const got = recoverApproved(root, key, recordedFp);
+    if (got !== null) {
+      const moved = historyMoved(got.bytes, buf, cycle);
+      if (moved.length) return { ok: false, code: "HISTORY_CHANGED", message: `approving would make changed history look approved: ${moved.join(", ")} differ from the approved content (${got.source}) — earlier cycles are immutable; restore them or plan the change as a new cycle`, moved };
+      return { ok: true, basis: `the approved content of ${recordedFp} (${got.source})` };
+    }
+  }
+  // An explicitly recorded unverified-history decision binds the history as it was accepted: the
+  // protected sections must still be exactly those (a later cycle may be added and filled on top).
+  const d = readDisposition(root, key, buf);
+  const accepted = d.status === "valid" ? [...d.events].reverse().find((e) => e.type === "history-unverified" && (e.state as any).recorded_approval === recordedFp) : undefined;
+  if (accepted !== undefined) {
+    const now = sectionFingerprints((((splitDocument(buf) as any).body ?? Buffer.alloc(0)) as Buffer).toString("utf-8"));
+    const then = (accepted.params.anchors ?? {}) as Record<string, string>;
+    const moved = protectedAnchors(cycle).filter((k) => k in then && then[k] !== now[k]);
+    if (moved.length) return { ok: false, code: "HISTORY_CHANGED", message: `the history accepted as unverified changed since (${moved.join(", ")}) — nothing was written`, moved };
+    if (accepted.params.body_fingerprint === body || protectedAnchors(cycle).some((k) => k in then)) return { ok: true, basis: "a recorded history-unverified decision; the earlier cycles are unchanged since it" };
+  }
+  return {
+    ok: false,
+    code: "HISTORY_UNVERIFIABLE",
+    message: `the earlier cycles of this plan cannot be verified against approved content (${recordedFp ?? "no recorded approval"} has no snapshot and no matching commit) — record the limitation explicitly with bug-transition.ts accept-unverified-history, or restore the approved content; nothing was written`,
+  };
+}
+
+/* --------------------------------------------------------------- approve */
+
+/**
+ * Approves the package. `fingerprint` is REQUIRED: the approval fingerprint of the content the
+ * human was shown (from `verify`). If the document's content, identity or cycle differs in any way,
+ * nothing is approved (FINGERPRINT_MISMATCH) — a helper can never approve content other than the
+ * content presented. An invocation without it (an older caller) fails with FINGERPRINT_REQUIRED.
+ */
+export function approveWorkPackage(path: string, options: { by?: string; kind?: string; fingerprint?: string }): Record<string, any> {
   const kind = options.kind ?? "bug-work-plan";
   const by = options.by;
   const who = plainIdentityProblem(by);
@@ -229,11 +389,28 @@ export function approveWorkPackage(path: string, options: { by?: string; kind?: 
   if (now.status === "invalid" && now.reasons.some((r: Reason) => r.code === "PLAN_INVALID")) {
     return refuse("PLAN_INVALID", now.reasons[0].message, { errors: now.errors });
   }
+  if (options.fingerprint === undefined || options.fingerprint === "") {
+    return refuse("FINGERPRINT_REQUIRED", "approval needs --fingerprint <approval_fingerprint>: the fingerprint `verify` reports for the content shown to the approver — so only that exact content can be approved. Run verify, present the plan, ask, then approve with its fingerprint; nothing was approved", { route: "work-approval.ts verify <path>", approval_fingerprint: now.approval_fingerprint ?? null });
+  }
+  if (!FP_HEX.test(options.fingerprint)) return refuse("FINGERPRINT_INVALID", `--fingerprint must be sha256:<64 hex>, not ${JSON.stringify(options.fingerprint)}`);
   const fingerprint = now.approval_fingerprint as string;
+  if (fingerprint !== options.fingerprint) {
+    return refuse("FINGERPRINT_MISMATCH", `the document is not the content that was presented: its approval fingerprint is ${fingerprint}, not ${options.fingerprint} — present the current plan again and ask again; nothing was approved`, { approval_fingerprint: fingerprint });
+  }
   const cycle = now.cycle as number;
+
+  // A plan at its canonical place is a bug's plan: its lifecycle and history apply.
+  const where = kind === "bug-work-plan" ? canonicalPlan(path) : null;
+  if (where !== null) {
+    const stop = lifecycleStop(where.root, where.key, { planBuf: buf, fixCycle: cycle });
+    if (stop !== null) return refuse(stop.outcome, stop.reason, { route: stop.route ?? null });
+    const h = historyCheck(where.root, where.key, buf, now.recorded.approved_fingerprint ?? null, cycle);
+    if (!h.ok) return refuse(h.code, h.message, h.moved ? { moved: h.moved } : {});
+  }
+
   const body = (splitDocument(buf) as any).body as Buffer;
   const bodySha = createHash("sha256").update(body).digest("hex");
-  const result = (changed: boolean, previous: Record<string, unknown> | null) => ({
+  const result = (changed: boolean, previous: Record<string, unknown> | null, snapshot: Record<string, unknown> | null) => ({
     ok: true,
     status: "approved" as ApprovalStatus,
     kind,
@@ -242,11 +419,16 @@ export function approveWorkPackage(path: string, options: { by?: string; kind?: 
     approved_by: by,
     approved_cycle: cycle,
     previous,
+    snapshot,
     body_sha256: { before: bodySha, after: bodySha },
   });
 
   // Idempotent: the same approver already approved exactly this content and cycle.
-  if (now.status === "approved" && now.recorded.approved_by === by) return result(false, null);
+  if (now.status === "approved" && now.recorded.approved_by === by) {
+    const s = where === null ? null : ensureSnapshot(where.root, where.key, buf);
+    if (s !== null && !s.ok) return refuse(s.code, s.message);
+    return result(false, null, s === null ? null : { path: (s as any).path, written: (s as any).written });
+  }
 
   const values: Record<string, string> = { status: "approved", approved_by: by as string, approved_fingerprint: fingerprint, approved_cycle: String(cycle) };
   const rewritten = rewriteFrontmatterValues(buf, values);
@@ -254,8 +436,17 @@ export function approveWorkPackage(path: string, options: { by?: string; kind?: 
   const out = rewritten.buf;
   if (verifyApproval(out, kind).status !== "approved") return refuse("APPROVAL_SELF_CHECK", "the rewritten document does not verify as approved — nothing was written");
 
-  // Atomic and durable, as in the migration framework: temp sibling, fsync, rename.
-  const tmp = join(dirname(path), `.${basename(path)}.${process.pid}.work-approval.tmp`);
+  // The snapshot first: an interruption leaves an unused snapshot, never an unrecoverable approval.
+  let snapshot: Record<string, unknown> | null = null;
+  if (where !== null) {
+    const s = ensureSnapshot(where.root, where.key, out);
+    if (!s.ok) return refuse(s.code, `${s.message} — nothing was approved`);
+    snapshot = { path: s.path, written: s.written };
+  }
+
+  // Atomic and durable, as in the migration framework: temp sibling, fsync, rename — and only over
+  // exactly the bytes that were checked (another writer's change is kept, never overwritten).
+  const tmp = join(dirname(path), `.${basename(path)}.${process.pid}.${randomBytes(4).toString("hex")}.work-approval.tmp`);
   try {
     writeFileSync(tmp, out);
     const fd = openSync(tmp, "r+");
@@ -263,6 +454,10 @@ export function approveWorkPackage(path: string, options: { by?: string; kind?: 
       fsyncSync(fd);
     } finally {
       closeSync(fd);
+    }
+    if (!readFileSync(path).equals(buf)) {
+      unlinkSync(tmp);
+      return refuse("CONTENT_CHANGED", `${path} changed while it was being approved — nothing was approved; present it again`);
     }
     renameSync(tmp, path);
   } catch (err) {
@@ -273,7 +468,7 @@ export function approveWorkPackage(path: string, options: { by?: string; kind?: 
     }
     return refuse("WRITE_FAILED", `could not write ${path}: ${(err as Error).message} — nothing was written`);
   }
-  return result(true, now.recorded.status === "approved" ? now.recorded : null);
+  return result(true, now.recorded.status === "approved" ? now.recorded : null, snapshot);
 }
 
 /* --------------------------------------------------------------------- CLI */
@@ -290,9 +485,17 @@ function main(): void {
   };
   const [cmd, path] = args;
   const kind = flag("kind") ?? "bug-work-plan";
-  if (cmd !== "verify" && cmd !== "approve") print(refuse("UNKNOWN_COMMAND", "usage: work-approval.ts verify <path> | approve <path> --by <identity> [--kind bug-work-plan]"));
+  if (cmd !== "verify" && cmd !== "approve") print(refuse("UNKNOWN_COMMAND", "usage: work-approval.ts verify <path> | approve <path> --by <identity> --fingerprint <approval_fingerprint> [--kind bug-work-plan]"));
   if (!path || path.startsWith("--")) print(refuse("MISSING_ARGUMENT", `${cmd} needs <path>`));
-  if (cmd === "approve") print({ path, ...approveWorkPackage(path, { by: flag("by"), kind }) });
+  if (cmd === "approve") {
+    const run = () => approveWorkPackage(path, { by: flag("by"), kind, fingerprint: flag("fingerprint") });
+    // A bug's plan is approved under its lifecycle lock, so an approval never interleaves with a
+    // close, a replan or a task start on the same bug.
+    const where = kind === "bug-work-plan" && existsSync(path) ? canonicalPlan(path) : null;
+    if (where === null) print({ path, ...run() });
+    const r = withBugLocks((where as { root: string }).root, [(where as { key: string }).key], "work-approval approve", run);
+    print({ path, ...(("ok" in r && r.ok === false && "outcome" in r) ? refuse(String((r as any).outcome), String((r as any).reason), { lock: r }) : r) });
+  }
   if (!existsSync(path) || !statSync(path).isFile()) print(refuse("UNREADABLE", `file not found: ${path}`));
   print({ path, ...verifyApproval(readFileSync(path), kind) });
 }
