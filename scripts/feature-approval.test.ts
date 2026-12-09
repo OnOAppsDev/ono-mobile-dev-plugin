@@ -12,7 +12,7 @@
  */
 
 import { spawn, spawnSync, execFileSync } from "child_process";
-import { copyFileSync, mkdirSync, readFileSync, readdirSync, writeFileSync, rmSync } from "fs";
+import { closeSync, copyFileSync, mkdirSync, openSync, readFileSync, readdirSync, writeFileSync, rmSync } from "fs";
 import { join, dirname } from "path";
 import { pathToFileURL } from "url";
 import * as A from "./feature-approval.ts";
@@ -445,23 +445,51 @@ try {
 
   /* ── 12. Windows: a held document (sharing violation) — retried, then fail closed ── */
   if (process.platform === "win32") {
+    // The holder is what an indexer or antivirus scanner does: the file open for reading, shared for
+    // reading only — others may read it (so the approval can verify it) but not write, delete or
+    // replace it (so the rename over it is refused until the holder lets go). "held" is printed only
+    // after the open succeeded; a failed open says why and exits non-zero (a .NET exception does not
+    // stop the next PowerShell statement on its own). The hold is then PROVEN before it is relied on:
+    // opening the document for writing must be refused — otherwise the case fails, never passes vacuously.
+    const hold = (abs: string, ms: number) => {
+      const c = spawn("powershell", ["-NoProfile", "-NonInteractive", "-Command", `try { $f = [IO.File]::Open('${abs.replace(/'/g, "''")}', 'Open', 'Read', 'Read'); Write-Output held } catch { Write-Output ('hold-failed: ' + $_.Exception.Message); exit 3 }; Start-Sleep -Milliseconds ${ms}; $f.Close()`], { stdio: ["ignore", "pipe", "pipe"] });
+      let err = "";
+      c.stderr.on("data", (d) => (err += d));
+      const first = new Promise<string>((res) => { c.stdout.once("data", (d) => res(String(d).trim())); c.once("exit", (code) => res(`exited ${code}: ${err.trim()}`)); });
+      return { c, first, err: () => err };
+    };
+    const writeRefused = (abs: string): string => {
+      try {
+        closeSync(openSync(abs, "r+"));
+        return "opened for writing — the hold is not in effect";
+      } catch (e) {
+        return (e as NodeJS.ErrnoException).code ?? "error";
+      }
+    };
+    const exited = (c: ReturnType<typeof spawn>) => new Promise<void>((done) => (c.exitCode !== null ? done() : c.once("exit", () => done())));
+
     const r = fresh();
     const abs = P(r.root, FA);
-    const hold = (ms: number) => spawn("powershell", ["-NoProfile", "-Command", `$f=[IO.File]::Open('${abs.replace(/'/g, "''")}','Open','Read','None'); Write-Output held; Start-Sleep -Milliseconds ${ms}; $f.Close()`], { stdio: ["ignore", "pipe", "pipe"] });
-    const h1 = hold(300);
-    await new Promise<void>((res) => h1.stdout.once("data", () => res()));
-    const a = A.approveFeature(r.root, "feature-analysis", abs, { by: "dana", fingerprint: fpOf(r.root, "feature-analysis") });
-    await new Promise<void>((done) => h1.once("exit", () => done()));
+    const fp1 = fpOf(r.root, "feature-analysis");
+    const h1 = hold(abs, 400);
+    const said1 = await h1.first;
+    const probe1 = writeRefused(abs);
+    check("W0 Windows: the holder really holds the document — it reports held and a write-open from another process is refused", said1 === "held" && ["EBUSY", "EPERM", "EACCES"].includes(probe1), `holder: ${said1}; probe: ${probe1}`);
+    const a = A.approveFeature(r.root, "feature-analysis", abs, { by: "dana", fingerprint: fp1 });
+    await exited(h1.c);
     check("W1 Windows: the document held open briefly by another process — the replace is retried and succeeds", a.ok === true && verify(r.root, "feature-analysis").status === "approved", JSON.stringify(a));
+
     const s = fresh();
     const abs2 = P(s.root, FA);
     const before = readFileSync(abs2, "utf-8");
-    const h2 = hold(8000);
-    await new Promise<void>((res) => h2.stdout.once("data", () => res()));
-    const b = A.approveFeature(s.root, "feature-analysis", abs2, { by: "dana", fingerprint: fpOf(s.root, "feature-analysis") });
-    h2.kill();
-    await new Promise<void>((done) => h2.once("exit", () => done()));
-    check("W2 Windows: held for longer than the bounded retry — WRITE_FAILED, the document as it was, no temp file left", b.ok === false && b.code === "WRITE_FAILED" && readFileSync(abs2, "utf-8") === before && readdirSync(join(s.root, "docs/login")).every((f) => !f.endsWith(".tmp")), JSON.stringify(b));
+    const fp2 = fpOf(s.root, "feature-analysis");
+    const h2 = hold(abs2, 8000);
+    const said2 = await h2.first;
+    const probe2 = writeRefused(abs2);
+    const b = A.approveFeature(s.root, "feature-analysis", abs2, { by: "dana", fingerprint: fp2 });
+    h2.c.kill();
+    await exited(h2.c);
+    check("W2 Windows: held for longer than the bounded retry — WRITE_FAILED, the document as it was, no temp file left", said2 === "held" && ["EBUSY", "EPERM", "EACCES"].includes(probe2) && b.ok === false && b.code === "WRITE_FAILED" && readFileSync(abs2, "utf-8") === before && readdirSync(join(s.root, "docs/login")).every((f) => !f.endsWith(".tmp")), `holder: ${said2}; probe: ${probe2}; result: ${JSON.stringify(b)}`);
   }
 } finally {
   rmSync(TMP, { recursive: true, force: true });
