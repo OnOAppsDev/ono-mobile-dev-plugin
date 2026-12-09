@@ -442,9 +442,10 @@ try {
     }
     const PINNED: Record<string, string> = {
       // 0.8.0 Feature Flow continuity: the feature planning commands end with the Continue step (feature-flow.test.ts pins it) — re-pinned on purpose.
-      "commands/analyze-feature.md": "ca20531ae3af3f4a71060b3cbe437036e17fd24b5df1344ac1d1f853b3c60767",
-      "commands/dev-design-start.md": "c622eb62919d4ed9ae6d3ab725cbb411ead112df8d9f1dbd31d4799e1cca9982",
-      "commands/dev-feature-start.md": "5d896e065dabc243120b58dac21466fce130f99f98b29c8d012021b0d922c5d9",
+      // Re-pinned for 0.9.6 DEV-16 B2 (2026-12-09): the feature planning commands ask for approval in the chat and record it through the helper, on purpose; planning-approval.test.ts (D3/D4) pins the new steps.
+      "commands/analyze-feature.md": "d5cad117eccb97f24eb00acdc06560041e77cb04e523a384d96fce21f5f4d00a",
+      "commands/dev-design-start.md": "a2f4f79cd8dfa98308283fc1607075d46506edb58149436e859057b1daa76e8e",
+      "commands/dev-feature-start.md": "a827640c77dc86559b5d421524927405a85598b645c7fffde24b8e52201732b2",
       "commands/prepare-mobile-release.md": "7f7d431309a77e4af4f7485b236cf2205616f2afed3b06de94cf2a0acbf327e4",
       "templates/qa-handoff-template.md": "3203b0e0ffd0a3e0c67044cc18dcdaf752047a2c61f1e5cd7538cf1b16cfb564",
       // stdout reliability: the result is written completely before process.exit() (scripts/write-output.ts) — output unchanged; re-pinned.

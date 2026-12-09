@@ -15,6 +15,7 @@ import { dirname, join } from "path";
 import { fingerprintBody } from "./migrate-planning-doc.ts";
 import { readFrontmatter } from "./task-resume.ts";
 import { writeTaskState } from "./task-state.ts";
+import { approveFeature, contentFingerprint, type FeatureApprovalKind } from "./feature-approval.ts";
 
 export const FEATURE = "login";
 export const FIGMA = "https://www.figma.com/design/AbC123/Login?node-id=42-7";
@@ -64,8 +65,33 @@ export interface FeatureRepo {
   tb: string;
 }
 
-/** A repository on `feature/login` with the planning documents (approved unless stated) committed on the branch. */
-export function featureRepo(tmp: string, name: string, o: { fa?: string; dd?: string; tb?: string; plan?: string; only?: Array<"fa" | "dd" | "tb" | "plan">; faRaw?: string } = {}): FeatureRepo {
+/**
+ * 0.9.6 (DEV-16 B2): approve the documents written as `approved` the way the Feature Flow does —
+ * through the approval helper, in chain order (analysis, Design, then the plan set), as `dana`. A
+ * document whose upstream is not approved, or that the helper refuses (an older schema, say), keeps
+ * its hand-written `status: approved`: legacy_unbound, never approved.
+ */
+export const ALL_APPROVED = { fa: "approved", dd: "approved", tb: "approved", plan: "approved" } as const;
+export function approveWritten(root: string, want: { fa?: string; dd?: string; tb?: string; plan?: string }, by = "dana"): void {
+  const steps: Array<[FeatureApprovalKind, string, boolean]> = [
+    ["feature-analysis", FA, want.fa === "approved"],
+    ["dd", DD, want.dd === "approved"],
+    ["feature-plan", TB, want.tb === "approved" && want.plan === "approved"],
+  ];
+  for (const [kind, rel, yes] of steps) {
+    if (!yes) continue;
+    const c = contentFingerprint(root, kind, join(root, rel));
+    if (!c.ok) continue;
+    approveFeature(root, kind, join(root, rel), { by, fingerprint: c.fingerprint });
+  }
+}
+
+/**
+ * A repository on `feature/login` with the planning documents committed on the branch. Documents
+ * are approved unless stated — through the approval helper (0.9.6); `legacy: true` keeps every
+ * `approved` as a hand-set status with no binding, as a document approved before 0.9.6 is.
+ */
+export function featureRepo(tmp: string, name: string, o: { fa?: string; dd?: string; tb?: string; plan?: string; only?: Array<"fa" | "dd" | "tb" | "plan">; faRaw?: string; legacy?: boolean } = {}): FeatureRepo {
   const root = join(tmp, name);
   mkdirSync(root, { recursive: true });
   git(root, "init", "-q", "-b", "main");
@@ -83,6 +109,10 @@ export function featureRepo(tmp: string, name: string, o: { fa?: string; dd?: st
   if (only.includes("dd")) put(root, DD, dd);
   if (only.includes("tb")) put(root, TB, tbText(dd, o.tb));
   if (only.includes("plan")) put(root, PLAN, planText(o.plan, dd));
+  if (!o.legacy) {
+    const st = (x: string | undefined, has: boolean) => (has ? (x ?? "approved") : undefined);
+    approveWritten(realpathSync(root), { fa: st(o.faRaw ? undefined : o.fa, only.includes("fa")) ?? (o.faRaw && only.includes("fa") ? "approved" : undefined), dd: st(o.dd, only.includes("dd")), tb: st(o.tb, only.includes("tb")), plan: st(o.plan, only.includes("plan")) });
+  }
   git(root, "add", "-A");
   git(root, "commit", "-qm", "planning");
   return { root: realpathSync(root), tb: join(realpathSync(root), TB) };

@@ -315,11 +315,12 @@ try {
     check("28 a feature planning document is never approved through this helper", faR?.ok === false && faR.status === "invalid" && readFileSync(faCopy).equals(faBefore), show(faR));
     const faM = migratePlanningDoc(fa, { kind: "feature-analysis", check: true });
     check("28 feature planning documents behave as before (stamped v3 is current)", faM.status === "current");
+    // Re-pinned for 0.9.6 DEV-16 B2 (2026-12-09): the four feature templates gained null approval keys and helper-only approval comments, on purpose; planning-approval.test.ts (D6) pins the new content.
     const TEMPLATES: Record<string, string> = {
-      "feature-analysis-template.md": "2bba7fc13a75acd08f423752f7b9fe41347f98f8b870261cbafa5650cb8f52d9",
-      "dd-template.md": "2f8b8229b858c62087485366f6dddc7e1a0139f6a0d2123117b377a884227933",
-      "dev-plan-template.md": "cbb9d0e4110708b54a7444aae189cac69b2b62783879bf7fa6ce86612aa910a2",
-      "task-breakdown-template.md": "51de43491f82963e2c52b53df0829177304fddcd12ea212501cbde6ef4796a89",
+      "feature-analysis-template.md": "812f9124fdc61b4c7294f8929213926769d1ac7af6ecae39b102032cb02ef5d8",
+      "dd-template.md": "184306c3940ce4702e8ca328f387579b0d7ad0ff8b43f5aada11e0ede548d29d",
+      "dev-plan-template.md": "d56d754206e89306fb82a6bee21ac1cadae2cfa8f50d9572dd2d585570912364",
+      "task-breakdown-template.md": "11591a5f24bf1eb76e1f744fe3d42d3629062cec3619bd7c07c2948101619577",
     };
     for (const [f, h] of Object.entries(TEMPLATES)) check(`28 ${f} is unchanged`, createHash("sha256").update(readFileSync(join(REPO_ROOT, "templates", f))).digest("hex") === h);
     const dir = join(HERE, "fixtures/planning-docs");

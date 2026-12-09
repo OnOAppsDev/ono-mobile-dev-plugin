@@ -200,7 +200,7 @@ function evaluate(root: string, work: string, base: string | null, data: string 
       need("dd", "Detailed Design", d(docs.dd));
       need("task-breakdown", "Task Breakdown", d(docs.tb));
       need("dev-plan", "Dev Plan", d(docs.devPlan) ?? (docs.tb?.fm.dev_plan_link || null));
-      for (const x of [docs.fa, docs.dd, docs.tb, docs.devPlan]) if (x !== null && !x.approved) blockers.push({ code: "PLAN_NOT_APPROVED", message: `${x.rel} is not approved (status: ${x.status ?? "none"}) — approval is a human step` });
+      for (const x of [docs.fa, docs.dd, docs.tb, docs.devPlan]) if (x !== null && !x.approved) blockers.push({ code: "PLAN_NOT_APPROVED", message: `${x.rel} is not approved (${x.approval?.status ?? "unverified"}) — approval is a human step, given in answer to the Feature Flow's approval question (feature-flow.ts status → approval_request)`, approval_status: x.approval?.status ?? null });
       const req = docs.fa?.buf.toString("utf-8").split(/\r?\n## Feature Request\r?\n/)[1]?.split(/\r?\n## /)[0] ?? "";
       const first = req.replace(/<!--[\s\S]*?-->/g, "").split(/\r?\n/).map((l) => l.trim()).find((l) => l !== "") ?? "";
       title = first ? `${f}: ${first.length > 90 ? `${first.slice(0, 87)}…` : first}` : `Feature: ${f}`;

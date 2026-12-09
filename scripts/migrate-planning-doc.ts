@@ -50,6 +50,8 @@ import { readFileSync, writeFileSync, renameSync, unlinkSync, existsSync, statSy
 import { createHash } from "crypto";
 import { dirname, join } from "path";
 import { writeStdout } from "./write-output.ts";
+import { writeAtomic } from "./atomic-file.ts";
+import { FEATURE_SLUG, withFeatureLock } from "./lifecycle-lock.ts";
 
 /**
  * This plugin's version, stamped into `migrated_by`. Held as a constant rather
@@ -96,8 +98,22 @@ const KIND_IDENTITY: Partial<Record<DocKind, { field: string; value: string }>> 
   "bug-work-plan": { field: "work_type", value: "bug" },
 };
 
-/** Never writable by any migration step. Approval and identity live here. */
-export const PROTECTED_KEYS = ["feature", "status", "author", "date"] as const;
+/**
+ * Never writable by any migration step. Approval and identity live here.
+ *
+ * 0.9.6 (DEV-16 B2): the approval-binding keys, and every field a feature approval binds that no
+ * migration step owns (docs/feature-approval-contract.md). The six bound fields existing steps own —
+ * platform, device_type and the four design-reference fields — stay writable by those steps under
+ * the framework's existing rule (fill a blank, never overwrite a value; `resolve` only a declared
+ * invalid value); any such write changes the content a feature approval binds, so that approval goes
+ * stale, which is the intended outcome (B0 §2.1).
+ */
+export const PROTECTED_KEYS = [
+  "feature", "status", "author", "date",
+  "approved_by", "approved_fingerprint", "approved_cycle",
+  "source_link", "source_fingerprint", "design_reference_fingerprint", "surface", "capability",
+  "feature_analysis_link", "dd_link", "dev_plan_link",
+] as const;
 
 /** Written by the runner only; a step that touches one rejects the migration. */
 export const FRAMEWORK_METADATA_KEYS = [
@@ -124,7 +140,9 @@ export type Status =
   | "schema-too-new"
   | "kind-mismatch"
   | "unreadable"
-  | "rejected";
+  | "rejected"
+  /** 0.9.6: the feature's lifecycle lock could not be taken (busy, or no Git repository) — nothing was written. */
+  | "locked";
 
 export interface Question {
   field: string;
@@ -1005,6 +1023,8 @@ export interface MigrateOptions {
   kind: DocKind;
   check?: boolean;
   answers?: Record<string, string>;
+  /** Test seam (0.9.6): called right before the migrated document is written. */
+  beforeWrite?: (path: string) => void;
 }
 
 export function migratePlanningDoc(path: string, options: MigrateOptions): MigrateResult {
@@ -1240,32 +1260,13 @@ export function migratePlanningDoc(path: string, options: MigrateOptions): Migra
 
   if (check) return base;
 
-  // Atomic and durable: write a sibling temp file, flush it to disk, then
-  // rename over the original.
-  //
-  // rename(2) alone already guarantees the visible document is never truncated
-  // — a reader sees either the old inode or the new one. The fsync closes the
-  // remaining window: without it, a filesystem with delayed allocation can
-  // expose the renamed entry before its data blocks land, so a power loss or
-  // kernel panic in that window could leave a zero-length document. Flushing
-  // first makes "either the old file or the new one" true for that case too.
-  const tmp = join(dirname(path), `.${process.pid}.migrate-planning-doc.tmp`);
-  try {
-    writeFileSync(tmp, out);
-    const fd = openSync(tmp, "r+");
-    try {
-      fsyncSync(fd);
-    } finally {
-      closeSync(fd);
-    }
-    renameSync(tmp, path);
-  } catch (err) {
-    try {
-      if (existsSync(tmp)) unlinkSync(tmp);
-    } catch {
-      /* best effort */
-    }
-    return fail(path, "unreadable", `${path}: could not write migrated document — ${(err as Error).message}. Nothing was written.`, {
+  // Atomic, durable and compared (0.9.6, DEV-16 B2): atomic-file.ts writeAtomic — a unique temp file,
+  // fsynced, renamed over the original (with the bounded Windows retry) — and only over exactly the
+  // bytes read above. A document changed by someone else meanwhile is kept, and nothing is written.
+  options.beforeWrite?.(path);
+  const w = writeAtomic(path, out, { expect: buf });
+  if (!w.ok) {
+    return fail(path, "unreadable", `${path}: ${w.code === "CONTENT_CHANGED" ? "changed while it was being migrated — nothing was written; the other change is kept. Load it again." : `could not write migrated document — ${w.message}. Nothing was written.`}`, {
       kind,
       encoding: split.encoding,
       detectedVersion: detected,
@@ -1326,7 +1327,21 @@ function main(): void {
     }
   }
 
-  emit(migratePlanningDoc(path, { kind: kindArg as DocKind, check, answers }));
+  // 0.9.6 (DEV-16 B2): writing a feature planning document takes the feature's lifecycle lock, so a
+  // migration never interleaves with an approval of the same feature. --check writes nothing and
+  // takes no lock; the bug kind is unchanged. No lock → nothing written (`locked`).
+  const run = () => migratePlanningDoc(path, { kind: kindArg as DocKind, check, answers });
+  if (check || kindArg === "bug-work-plan") emit(run());
+  let slug: string | null = null;
+  try {
+    slug = readFrontmatter(readFileSync(path))?.values.feature?.trim().replace(/^["']|["']$/g, "") ?? null;
+  } catch {
+    slug = null;
+  }
+  if (slug === null || slug === "" || !FEATURE_SLUG.test(slug)) emit(run()); // no feature to lock: the migration itself reports the document
+  const r = withFeatureLock(dirname(path) || ".", slug as string, "migrate-planning-doc", run);
+  if ("outcome" in (r as object) && (r as any).ok === false) emit(fail(path, "locked", `${(r as any).reason} — nothing was migrated`, { kind: kindArg as DocKind }));
+  emit(r as MigrateResult);
 }
 
 // Only run the CLI when executed directly, so the test file can import the pure

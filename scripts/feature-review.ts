@@ -169,7 +169,7 @@ export function featureReviewContext(req: { root: string; feature: string; doc?:
   const f = req.feature;
   const unapproved = [docs.fa, docs.dd, docs.tb, docs.devPlan].filter((d): d is FeatureDoc => d !== null && !d.approved);
   if (unapproved.length > 0) {
-    return { ok: false, outcome: "FEATURE_PLAN_NOT_APPROVED", reason: `not approved: ${unapproved.map((d) => `${d.rel} (status: ${d.status ?? "none"})`).join(", ")} — approval is a human step`, waiting_on: unapproved.map((d) => `${d.rel}:${d.status_line ?? 1}`) };
+    return { ok: false, outcome: "FEATURE_PLAN_NOT_APPROVED", reason: `not approved: ${unapproved.map((d) => `${d.rel} (${d.approval?.status ?? "unverified"})`).join(", ")} — approval is a human step, given in answer to the Feature Flow's approval question (feature-flow.ts status → approval_request)`, waiting_on: unapproved.map((d) => `${d.rel}:${d.status_line ?? 1}`) };
   }
   const chain = chainStatus(docs.root, docs.tb!.abs);
   if (chain.earliestStale !== null) {
@@ -571,7 +571,7 @@ export function verifyFeatureReview(req: { root: string; feature: string; doc?: 
     reasons.push({ code: "REVIEW_CODE_CHANGED", message: `the pull request's code changed since the review (${[d.changed.length && `${d.changed.length} changed`, d.added.length && `${d.added.length} added`, d.removed.length && `${d.removed.length} removed`].filter(Boolean).join(", ")})`, ...d });
   }
   const unapproved = [l.docs.fa, l.docs.dd, l.docs.tb, l.docs.devPlan].filter((x): x is FeatureDoc => x !== null && !x.approved);
-  if (unapproved.length > 0) reasons.push({ code: "REVIEW_SPEC_NOT_APPROVED", message: `no longer approved: ${unapproved.map((x) => x.rel).join(", ")}` });
+  if (unapproved.length > 0) reasons.push({ code: "REVIEW_SPEC_NOT_APPROVED", message: `no longer approved: ${unapproved.map((x) => `${x.rel} (${x.approval?.status ?? "unverified"})`).join(", ")}` });
   const specMoved = (["fa_fingerprint", "dd_fingerprint", "tb_fingerprint", "dev_plan_fingerprint"] as const).filter((k) => fm[k] !== now[k]);
   if (specMoved.length > 0) reasons.push({ code: "REVIEW_SPEC_CHANGED", message: `the specification changed since the review (${specMoved.map((k) => k.replace("_fingerprint", "")).join(", ")})` });
   if (fm.design_fingerprint !== now.design_fingerprint) reasons.push({ code: "REVIEW_DESIGN_CHANGED", message: "the design reference changed since the review" });

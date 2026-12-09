@@ -9,7 +9,7 @@ version below is the plugin's own `version` in
 
 ## [Unreleased]
 
-0.9.6 in progress, not released. DEV-16 (Feature Flow approval), package B1: the foundation only. No Feature Flow command uses it yet; feature documents are still approved by setting `status` until B2.
+0.9.6 in progress, not released. DEV-16 (Feature Flow approval), packages B1 (the foundation) and B2 (the planning approval chain).
 
 ### Added
 - **Feature approval foundation** (`scripts/feature-approval.ts`, [`docs/feature-approval-contract.md`](docs/feature-approval-contract.md)), reached through `work-approval.ts --kind feature-analysis | dd | feature-plan`:
@@ -24,7 +24,28 @@ version below is the plugin's own `version` in
   - outside a Git repository, feature approval is `LOCK_UNAVAILABLE`.
 - **`scripts/approval-literals.test.ts`:** the bug approval fingerprint pinned as 0.9.5 literals (LF, CRLF, quoted fields, unsorted surfaces, a lifecycle marker), checked against an independent re-implementation.
 
+- **Planning approval in the chat, recorded by the helper** (B2):
+  - the Feature Analysis, the Detailed Design, and the Dev Plan and Task Breakdown (together, as one set) are approved by the developer's answer to one explicit question: "Approve, as <your name>";
+  - `feature-flow.ts status` returns `approval_request` with the exact question, the answer and the literal approval command;
+  - "yes" or "continue" never approves, and nobody edits `status` by hand any more;
+  - every consumer (the flow, the internal review, PR readiness, Pre-PR) reads the same verified approval;
+  - a change to an approved document, a bound field or its upstream makes the approval stale, and the flow asks again; re-approving unchanged content invalidates nothing downstream.
+  - a breakdown written from a Design that changed since is regenerated (`/dev-feature-start`) before the plan set's approval is asked for again, as in 0.9.5: a new approval is not a reconciliation with the changed Design.
+- **Canonical approval calls:** the approval command is one literal call (absolute paths, no shell variable, wrapper or substitution), so the Platform Guardian can show exactly which decision, by whom, on what. This follows the 9 Dec Windows field QA, where a variable-built call left Guardian's prompt without the approver's name.
+- **`approval-invalid` stage:** for documents that can't be approved as they are.
+
+### Upgrade note: approvals given before 0.9.6
+- **Every hand-approved planning document needs one reconfirmation.** A Feature Analysis, Detailed Design, or Dev Plan and Task Breakdown approved by setting `status: approved` before 0.9.6 is `legacy_unbound` after the update. It isn't treated as approved until it is **reconfirmed once** ("Reconfirm, as <your name>"; one answer for the plan set).
+- **Nothing is lost or changed:** the documents' content, the task progress and the recorded history stay as they are, and nothing is converted automatically.
+- **Older-schema documents** are migrated first (frontmatter only).
+- **Marketplace timing:** the marketplace tracks `main`, so employees will see this question the first time they continue a feature after the update.
+
 ### Changed
+- **Planning document migration** (`migrate-planning-doc.ts`):
+  - writing a feature document takes the feature's lifecycle lock and replaces the file only if it is unchanged since it was read;
+  - new status `locked`; outside a Git repository a write is refused;
+  - the approval keys and the bound fields no step owns are unwritable.
+- **The four feature templates** carry `approved_by: null` and `approved_fingerprint: null`, written only by the approval helper.
 - **Shared approval helpers moved, unchanged:** the helpers every approval shares (`fingerprintPayload`, `plainIdentityProblem`, `rewriteFrontmatterValues`) moved byte-for-byte to `scripts/approval-core.ts` and are re-exported by `work-approval.ts`. The bug approval and its fingerprint are unchanged.
 - **Optional key insertion:** `rewriteFrontmatterValues` gained an optional key insertion, used only by feature approvals.
 

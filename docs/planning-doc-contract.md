@@ -269,6 +269,14 @@ non-framework field is rejected.
 ### Protected keys
 
 `feature`, `status`, `author`, `date` can never be written by any operation.
+0.9.6 (DEV-16 B2) adds the approval-binding keys — `approved_by`, `approved_fingerprint`,
+`approved_cycle` — and every field a feature approval binds that no migration step owns:
+`source_link`, `source_fingerprint`, `design_reference_fingerprint`, `surface`, `capability`,
+`feature_analysis_link`, `dd_link`, `dev_plan_link` (`docs/feature-approval-contract.md`). The six
+bound fields existing steps own (`platform`, `device_type`, the four design-reference fields) stay
+writable by those steps under the rules above — fill a blank, never overwrite; `resolve` only a
+declared invalid value — and any such write changes the content a feature approval binds, so that
+approval goes stale (intended).
 This is a runtime check in the runner, not a convention, and
 `migrate-planning-doc.test.ts` feeds it a deliberately misbehaving step to prove
 it — and the same check rejects the **runner**, so protected keys are unwritable
@@ -276,11 +284,14 @@ by either party. Framework metadata keys are unwritable *by a step*; only the
 runner sets them, and only it may advance them, via `stamp`.
 
 **Approval therefore survives by construction.** A migrated document keeps its
-`status` byte-for-byte, migration never confers or revokes approval, and no
-consumer treats migration metadata as approval-relevant. The consumer's approval
-gate runs *after* the load and reads the same `status` it always did, so a
-legacy `proposed` analysis migrates successfully and is still rejected by
-`/dev-design-start`. Migration is not an approval bypass.
+`status` and approval fields byte-for-byte, migration never confers or revokes
+approval, and no consumer treats migration metadata as approval-relevant. The
+consumer's approval gate runs *after* the load and — from 0.9.6 — reads the
+verified, content-bound approval (`docs/feature-approval-contract.md`), so a legacy
+`proposed` analysis migrates successfully and is still rejected by
+`/dev-design-start`, and a legacy hand-approved one still needs its reconfirmation.
+Migration is not an approval bypass. A bound approval exists only on a document at
+the current version, so a document below it is migrated before it is approved.
 
 ### Body
 
@@ -403,7 +414,7 @@ The helper **always exits 0 and always prints one JSON object.** Callers branch
 on `status`, never on the exit code — the same posture as
 `scripts/read-repo-knowledge.ts`, and deliberately unlike
 `scripts/resolve-target-repo-root.ts`, because a caller here must distinguish
-nine outcomes.
+ten outcomes.
 
 | Status | Meaning | Writes? |
 |---|---|---|
@@ -415,11 +426,16 @@ nine outcomes.
 | `schema-too-new` | Stamped above the current version. | No |
 | `kind-mismatch` | The document carries a marker exclusive to another kind. | No |
 | `rejected` | A step **or the runner** violated an operation rule, or the body-hash assertion failed. | No |
-| `unreadable` | Missing file, unreadable path, bad `--answers`, or a failed write. | No |
+| `unreadable` | Missing file, unreadable path, bad `--answers`, a failed write, or the document changed by someone else between the read and the write (that change is kept). | No |
+| `locked` | 0.9.6: writing a feature planning document takes the feature's lifecycle lock (`lifecycle-lock.ts`, namespace `feature`), and it could not be taken — `LOCK_BUSY` (another plugin helper is changing this feature) or `LOCK_UNAVAILABLE` (not a Git repository). `--check` and the bug kind take no lock. | No |
 
-Nothing is written until every check passes, and the write itself is atomic
-(sibling temp file, then rename), so a crash leaves either the old file or the
-new one — never a truncated one. There is no `.bak`: git is the undo.
+Nothing is written until every check passes, and the write itself is atomic and
+compared (0.9.6: `atomic-file.ts writeAtomic` — a unique temp file, fsynced, renamed
+over the original only if it still holds exactly the bytes read, with the bounded
+Windows retry), so a crash leaves either the old file or the new one — never a
+truncated one — and a concurrent change is never overwritten. There is no `.bak`:
+git is the undo. An editor writing between the final compare and the rename is not
+covered.
 
 ## Adding a version later
 

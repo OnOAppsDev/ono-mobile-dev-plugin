@@ -18,7 +18,7 @@ import { featureStatus } from "./feature-flow.ts";
 import { writeTaskState } from "./task-state.ts";
 import { renderFinding, parseFinding } from "./bug-review.ts";
 import { PLUGIN_NAME } from "./next-command.ts";
-import { FA, DD, TB, CODE1, CODE2, FIGMA, FEATURE, featureRepo, implement, git, put, reviewInput, ddText, faText, tbText, tmpRoot, figmaEvidence } from "./feature-fixture.ts";
+import { FA, DD, TB, CODE1, CODE2, FIGMA, FEATURE, featureRepo, implement, git, put, reviewInput, ddText, faText, tbText, tmpRoot, figmaEvidence, approveWritten, ALL_APPROVED } from "./feature-fixture.ts";
 
 const HERE = import.meta.dirname ?? __dirname;
 const REPO_ROOT = dirname(HERE);
@@ -215,6 +215,8 @@ try {
     const fa = readFileSync(join(r.root, FA), "utf-8");
     const recorded = designReferenceState(r.root, readFrontmatter(Buffer.from(fa)) as any, thenEv).fingerprint;
     put(r.root, FA, fa.replace("design_reference_fingerprint: null", `design_reference_fingerprint: ${recorded}`));
+    // 0.9.6: a bound field changed, so the chain is approved again, as the developer would (content-bound approval).
+    approveWritten(r.root, ALL_APPROVED);
     git(r.root, "commit", "-qam", "stamp design fingerprint");
     implement(r, "T1");
     implement(r, "T2");
@@ -228,6 +230,7 @@ try {
     const root = featureRepo(TMP, "figma-root", {});
     // The reference names no node, in every document that carries it (carried verbatim, as generation does).
     for (const doc of [FA, DD, TB, "docs/login/login-dev-plan.md"]) put(root.root, doc, readFileSync(join(root.root, doc), "utf-8").replace("?node-id=42-7", ""));
+    approveWritten(root.root, ALL_APPROVED); // 0.9.6: the edited chain approved again
     implement(root, "T1");
     implement(root, "T2");
     const c2 = ctx(root.root);

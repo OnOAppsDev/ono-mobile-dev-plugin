@@ -194,18 +194,20 @@ Taking a feature from idea to release (this example is React Native; the flow is
 /analyze-feature Add biometric login to the auth flow — design: https://figma.com/file/...
 
 #    → produces a feature analysis with status: proposed, platform: react-native
-#    → a human reviews it and flips status to approved
+#    → you review it and answer the approval question: "Approve, as <your name>"
+#      (0.9.6: the approval helper records it, bound to that exact content)
 
 # 2. Turn the approved analysis into a Detailed Design (DD)
 /dev-design-start biometric-login
 
 #    → produces a DD with status: draft, platform carried over from the analysis
-#    → a human reviews it and flips status to approved
+#    → you review it and answer the approval question: "Approve, as <your name>"
 
 # 3. Break the approved DD into a task breakdown + thin feature plan
 /dev-feature-start biometric-login
 
-#    → produces the task breakdown (status: draft); a human approves it
+#    → produces the task breakdown and Dev Plan (status: draft); you approve the two
+#      together by answering the approval question
 
 # 4. Implement tasks from the breakdown, one at a time
 /implement-task T1

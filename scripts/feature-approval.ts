@@ -59,7 +59,7 @@ import { lstatSync, readFileSync, realpathSync, statSync } from "fs";
 import { dirname, isAbsolute, relative, resolve, sep } from "path";
 import { CURRENT_SCHEMA_VERSION, fingerprintBody, splitDocument, splitValueAndComment } from "./migrate-planning-doc.ts";
 import { readFrontmatter, type Frontmatter } from "./task-resume.ts";
-import { detectKind } from "./feature-docs.ts";
+import { detectKind, fieldLine } from "./feature-docs.ts";
 import { FP_HEX, fingerprintPayload, plainIdentityProblem, rewriteFrontmatterValues, sha } from "./approval-core.ts";
 import { writeAtomic, readOrNull } from "./atomic-file.ts";
 import { FEATURE_SLUG, withFeatureLock } from "./lifecycle-lock.ts";
@@ -417,6 +417,118 @@ export function approveFeature(root: string, kind: FeatureApprovalKind, path: st
     return refuse(conflict ? "ROLLBACK_CONFLICT_PRESERVED" : w.code, `${t.m.rel}: ${w.message}${written.length ? (conflict ? " — an earlier document of the set could not be restored (see rollback); nothing in the set verifies as approved" : " — the documents already written were restored") : ""}`, { failed: t.m.rel, rollback });
   }
   return result(written.length > 0, written.map((t) => t.m.rel));
+}
+
+/* ------------------------------------------------------- approval request (B2) */
+
+/**
+ * What a Feature Flow command shows the developer, and the one command it runs on their answer
+ * (0.9.6, DEV-16 B2). Built here, from the verification, so every command asks the same question
+ * for the same state and nobody composes an approval call by hand:
+ *
+ *   mode        approve (draft) · re-approve (stale, or approval keys not written by an approval) ·
+ *               reconfirm (legacy_unbound) · complete (a partial plan set)
+ *   question    the exact text to show, verbatim — it names the documents and the one answer that approves
+ *   answer      "Approve, as <your name>" or "Reconfirm, as <your name>"; anything else is not approval
+ *   command     the approval, written as ONE simple command with every path literal (absolute, `/`
+ *               separators, double-quoted) — no shell variable, wrapper or substitution — so the
+ *               Platform Guardian can read exactly which decision, by whom, on what (0.9.6 field QA
+ *               finding A). The only part the command fills in is `<your name>`, from the answer.
+ *               null (with `command_unavailable`) when a path holds a character that cannot be
+ *               written that way safely; the approval is then not offered.
+ *
+ * DEV-41 seam: B2q adds the questions a stage depends on to this object (`questions`), from the
+ * questions helper; nothing here computes them.
+ * Returns null when the kind is approved, or when it cannot be approved as it is (structurally
+ * invalid — the reasons say why; the route is to regenerate or repair the document, not to approve).
+ */
+export interface ApprovalRequest {
+  kind: FeatureApprovalKind;
+  feature: string;
+  mode: "approve" | "re-approve" | "reconfirm" | "complete";
+  approval_status: FeatureApprovalStatus;
+  approval_fingerprint: string;
+  documents: Array<{ role: Role; path: string; where: string }>;
+  question: string;
+  answer: string;
+  command: string | null;
+  command_unavailable?: string;
+  /**
+   * Documents below the current doc_schema_version. A bound approval exists only on a current-schema
+   * document, so these are migrated first (the planning-doc-migration skill: frontmatter only, never
+   * approval); `command` is then null, and the request is asked for again after the migration — its
+   * fingerprint is the migrated content's.
+   */
+  migrate_first?: Array<{ path: string; kind: Role; doc_schema_version: string | null; current: number }>;
+}
+
+const LABEL: Record<string, { name: string; plural: boolean }> = {
+  "feature-analysis": { name: "Feature Analysis", plural: false },
+  dd: { name: "Detailed Design", plural: false },
+  "feature-plan": { name: "Dev Plan and Task Breakdown", plural: true },
+};
+const UPSTREAM_LABEL: Record<string, string> = { dd: "Feature Analysis", "feature-plan": "Detailed Design" };
+/** The approval helper, by its absolute path with `/` separators — a literal Guardian can read. */
+export const WORK_APPROVAL_SCRIPT = resolve(import.meta.dirname ?? dirname(new URL(import.meta.url).pathname), "work-approval.ts").split(sep).join("/");
+const UNSAFE_IN_COMMAND = /["$`\\\r\n%!]/;
+
+export function approvalRequest(root: string, kind: FeatureApprovalKind, path: string, verified?: Record<string, any>): ApprovalRequest | null {
+  const v = verified ?? verifyFeatureApproval(root, kind, path);
+  if (v.status === "approved") return null;
+  if (v.status === "invalid" && !(v.reasons ?? []).every((r: Reason) => KEY_REASONS.has(r.code))) return null;
+  const c = contentFingerprint(root, kind, path);
+  if (!c.ok) return null;
+  const label = LABEL[kind];
+  const it = label.plural ? "them" : "it";
+  const stands = label.plural ? "both as they stand" : "it as it stands";
+  const documents = c.members.map((m) => ({ role: m.role, path: m.rel, where: `${m.rel}:${fieldLine(m.buf, "status") ?? 1}` }));
+  const paths = documents.map((d) => d.path).join(" and ");
+  const others = `Any other reply — including "yes", "ok" or "continue" — leaves ${it} ${v.status === "legacy_unbound" ? "unconfirmed" : "unapproved"}.`;
+  let mode: ApprovalRequest["mode"];
+  let question: string;
+  if (v.status === "legacy_unbound") {
+    mode = "reconfirm";
+    question = `The ${label.name} for "${c.feature}" (${paths}) ${label.plural ? "are" : "is"} marked approved, but that approval was given before content-bound approval (0.9.6) and records no content, so ${label.plural ? "they are" : "it is"} not treated as approved. Review ${it} and reconfirm ${stands}? To reconfirm, reply: Reconfirm, as <your name>. ${others} Content and task progress are kept as they are.`;
+  } else if (v.status === "partial") {
+    mode = "complete";
+    const m = v.members as Record<string, { path: string; state: string }>;
+    const done = Object.values(m).filter((x) => x.state === "bound").map((x) => x.path);
+    const open = Object.values(m).filter((x) => x.state !== "bound").map((x) => x.path);
+    question = done.length && open.length
+      ? `The approval of the Dev Plan and Task Breakdown for "${c.feature}" was interrupted: ${done.join(" and ")} is approved, ${open.join(" and ")} is not. Complete it for both documents as they stand? To approve, reply: Approve, as <your name>. ${others}`
+      : `The Dev Plan and Task Breakdown for "${c.feature}" (${paths}) carry approvals by two different people, so neither is approved. Approve both as they stand? To approve, reply: Approve, as <your name>. ${others}`;
+  } else if (v.status === "approval_stale") {
+    mode = "re-approve";
+    const who = [...new Set(c.members.map((m) => m.fm.approved_by).filter(Boolean))].join(" and ");
+    const what = UPSTREAM_LABEL[kind]
+      ? label.plural ? `their content, a bound field or the ${UPSTREAM_LABEL[kind]} they were written from` : `its content, a bound field or the ${UPSTREAM_LABEL[kind]} it was written from`
+      : "its content or a bound field";
+    question = `The ${label.name} for "${c.feature}" changed since ${who || "it was"} approved ${it}: ${what} is no longer what was approved. Review the current version (${paths}). Do you approve ${stands} now? To approve, reply: Approve, as <your name>. ${others}`;
+  } else if (v.status === "invalid") {
+    mode = "re-approve";
+    question = `The ${label.name} for "${c.feature}" (${paths}) carries approval fields that were not written by an approval (${(v.reasons as Reason[]).map((r) => r.code).join(", ")}), so ${label.plural ? "they are" : "it is"} not approved. Review ${it}. Do you approve ${stands}? To approve, reply: Approve, as <your name>. ${others}`;
+  } else {
+    mode = "approve";
+    question = `The ${label.name} for "${c.feature}" ${label.plural ? "are" : "is"} ready for your review: ${paths}. Do you approve ${stands}? To approve, reply: Approve, as <your name>. ${others}`;
+  }
+  const answer = mode === "reconfirm" ? "Reconfirm, as <your name>" : "Approve, as <your name>";
+  const migrate = c.members.filter((m) => m.fm.doc_schema_version !== String(CURRENT_SCHEMA_VERSION[m.role])).map((m) => ({ path: m.rel, kind: m.role, doc_schema_version: m.fm.doc_schema_version ?? null, current: CURRENT_SCHEMA_VERSION[m.role] }));
+  const primary = c.members[c.members.length - 1].abs.split(sep).join("/");
+  const unsafe = [WORK_APPROVAL_SCRIPT, primary].find((p) => UNSAFE_IN_COMMAND.test(p));
+  const command = unsafe === undefined && migrate.length === 0 ? `node --no-warnings "${WORK_APPROVAL_SCRIPT}" approve "${primary}" --kind ${kind} --by "<your name>" --fingerprint ${c.fingerprint}` : null;
+  return {
+    kind,
+    feature: c.feature,
+    mode,
+    approval_status: v.status,
+    approval_fingerprint: c.fingerprint,
+    documents,
+    question,
+    answer,
+    command,
+    ...(unsafe !== undefined ? { command_unavailable: `${unsafe} contains a character that cannot be written into a literal command safely — the approval is not offered; move the document or the plugin to a plain path` } : {}),
+    ...(migrate.length ? { migrate_first: migrate } : {}),
+  };
 }
 
 /* --------------------------------------------------------------------- CLI */

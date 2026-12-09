@@ -32,7 +32,7 @@ Feature Flow (0.8.0) and the steps both flows now share:
 | `pre-pr.ts gate` → a blocker | `next_command` | `review-code --bug <key>` / `--feature <feature>`, `verify-fix-cycle bug:<key>`, or `fix-review-comments <record>` |
 | `pre-pr.ts record` → `PRE_PR_RECORDED` | `next_command` | `create-dev-qa-notes bug:<key>` for bug work; none for a feature — the work is ready for a pull request, which the Platform Guardian opens |
 
-A feature stage waiting on a human approval has no `next_command`: the message names where to approve and what follows, and the developer's yes after approving chains to `after_approval`, whose own gate re-reads the approval.
+A feature stage waiting on a human approval has no `next_command`: it carries an `approval_request` (§ Approving a feature planning document) and names what follows in `after_approval`, whose own gate re-reads the verified approval.
 
 A route that still has a placeholder (`/analyze-bug <bug-ref>`) is never turned into a next command: the developer supplies it.
 
@@ -53,3 +53,19 @@ The same module builds subagent types: `bug-implementation.ts gate` returns `del
 4. **Fallback.** If the Skill tool is unavailable or the invocation fails, show `next_command.display` as the command to run. Never guess another skill name or another form.
 
 Chaining is a convenience, never an approval. The invoked command re-runs every one of its own gates and preconditions — approval, evidence, task state, branch — exactly as if the developer had typed it. A human approval gate (plan approval, QA handoff approval, a commit) is never skipped or implied by continuing.
+
+## Approving a feature planning document
+
+0.9.6 (DEV-16 B2). A Feature Analysis, a Detailed Design, and the Dev Plan and Task Breakdown (approved together, as one set) are approved for exactly the content the developer reviewed — `docs/feature-approval-contract.md`. When `feature-flow.ts status` returns `awaiting-approval`, it carries `approval_request`; every Feature Flow command handles it the same way:
+
+1. **Ask the question, verbatim.** Show `approval_request.question` in one message, after one line on what was written. It names the documents and the one answer that approves. Never rephrase it, never answer it for the developer, never ask it twice for the same content.
+2. **Record an approval only on that answer.** Only a reply that is `approval_request.answer` with the developer's own name — `Approve, as <name>`, or `Reconfirm, as <name>` for a document approved before 0.9.6 — is an approval. "Yes", "ok", "continue", "looks good", a thumbs-up, or an answer to another question is **not**: respond to it and leave the documents unapproved. The approver is the name the developer gave; never infer it.
+3. **Run the request's command — exactly that call.** Run `approval_request.command` as its own Bash command, replacing only `<your name>` with the name from the answer. Do not put the script path or any argument into a shell variable, a wrapper, a script, `eval` or a substitution, and do not join it to another decision: the Platform Guardian reads this call to show the developer exactly which decision, by whom, on what — and asks them to confirm it. If `approval_request.command` is `null`, do not compose one: follow `migrate_first` or `command_unavailable`.
+4. **Migrate first when asked.** When `approval_request.migrate_first` lists documents, load each through the `planning-doc-migration` skill (frontmatter only — migration never approves), then run `feature-flow.ts status` again and use the new request: its fingerprint is the migrated content's.
+5. **A refusal is reported, never worked around.** If the helper refuses (`FINGERPRINT_MISMATCH` — the content changed since the question was asked; `UPSTREAM_NOT_APPROVED`; a lock outcome), report it verbatim, run `feature-flow.ts status` again and ask its fresh question. Never edit `status`, `approved_by` or `approved_fingerprint` by hand, and never tell anyone to.
+6. **Then continue as usual.** After the approval is recorded, run `feature-flow.ts status` again and offer its next step under § Continuing.
+
+`approval-invalid` means the documents cannot be approved as they are (`approval.reasons`): report the message verbatim and offer its `next_command`, which regenerates or corrects them.
+
+**What the answer does not cover.** The Guardian's confirmation, the answer and the recorded fingerprint all concern one decision on one content. A later change to that content, to a bound field or to the upstream document makes the approval stale, and the flow asks again; re-approving unchanged content changes nothing downstream.
+

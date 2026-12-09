@@ -210,7 +210,7 @@ try {
 
   /* ── 6. Verification order: legacy, incomplete, the approved_cycle grid ── */
   {
-    const r = fresh({ fa: "approved", dd: "approved", tb: "approved", plan: "approved" });
+    const r = fresh({ fa: "approved", dd: "approved", tb: "approved", plan: "approved", legacy: true });
     const s = statusOf(r.root);
     check("V1 documents approved by hand before 0.9.6 (no binding keys) are legacy_unbound — never approved", s.fa === "legacy_unbound" && s.dd === "legacy_unbound" && s.plan === "legacy_unbound", JSON.stringify(s));
     withEdit(r.root, FA, () => { setField(r.root, FA, "approved_by", "null"); setField(r.root, FA, "approved_fingerprint", "null"); }, () => {
@@ -274,7 +274,7 @@ try {
     const ddBefore = readText(r.root, DD);
     const up = A.approveFeature(r.root, "dd", P(r.root, DD), { by: "dana", fingerprint: fpOf(r.root, "dd") });
     check("R7 the Design while its analysis is not approved: UPSTREAM_NOT_APPROVED, nothing written", up.code === "UPSTREAM_NOT_APPROVED" && up.upstream.status === "draft" && readText(r.root, DD) === ddBefore);
-    const lg = fresh({ ...DRAFTS, fa: "approved" });
+    const lg = fresh({ ...DRAFTS, fa: "approved", legacy: true });
     const upl = A.approveFeature(lg.root, "dd", P(lg.root, DD), { by: "dana", fingerprint: fpOf(lg.root, "dd") });
     check("R8 the Design over a legacy-approved analysis: UPSTREAM_NOT_APPROVED naming reconfirmation", upl.code === "UPSTREAM_NOT_APPROVED" && /reconfirm/.test(upl.error));
     withEdit(r.root, FA, () => setField(r.root, FA, "doc_schema_version", "2"), () => {

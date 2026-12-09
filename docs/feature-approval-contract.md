@@ -4,10 +4,11 @@ How a Feature Flow planning document is approved for exactly the content a human
 
 The bug kind (`bug-work-plan`) is defined in [`bug-work-plan-contract.md`](bug-work-plan-contract.md) § Approval and is unchanged. Its fingerprint is pinned as 0.9.5 literals by `scripts/approval-literals.test.ts`.
 
-> **Status in 0.9.6 so far: B1, the foundation.**
-> - This contract and the helper exist; the Feature Flow commands don't use them yet.
-> - Until DEV-16 B2, `feature-flow.ts` and the other consumers still read `status: approved`, and the commands still ask a human to set it.
-> - B2 switches every consumer to the verification below. B3a adds the implementation gate and consolidated legacy reconfirmation. B4b brings `feature-qa-handoff`.
+> **Status in 0.9.6 so far: B1 (the foundation) and B2 (the planning approval chain).**
+> - **Planning approval is content-bound:** every consumer (`feature-flow.ts`, `feature-review.ts`, `pr-readiness.ts`, and `pre-pr.ts` through them) reads it through the `feature-docs.ts` seam, never `status: approved`.
+> - **The commands ask, the helper records:** the commands ask the developer one explicit question and record the answer through the helper (`docs/command-handoff.md` § Approving a feature planning document).
+> - **Still to come:** B3a adds the implementation gate (task start, resume and completion refuse an unapproved chain) and consolidated legacy reconfirmation; B3b the code-edit hook; B4b `feature-qa-handoff`.
+> - **Until B3a:** `/implement-task` still reads `status` as text, so its own gate is not yet bound to this verification.
 
 ## Kinds
 
@@ -123,6 +124,34 @@ work-approval.ts approve <path> --kind <kind> --by <identity> --fingerprint <app
 - the Dev Plan is restored **only if** it still holds exactly the bytes this run wrote (`rollback: RESTORED`);
 - otherwise both are left as they are and **`ROLLBACK_CONFLICT_PRESERVED`** names the file. There is never a blind rollback over someone else's change;
 - the set then verifies as `partial` or `stale`, which fails closed.
+
+## Approval request (B2)
+
+`feature-flow.ts status` returns `awaiting-approval` with `approval_request` whenever a stage waits on a human (`feature-approval.ts approvalRequest`):
+
+| Field | Meaning |
+|---|---|
+| `kind`, `feature`, `documents[]` (`role`, `path`, `where`) | What is approved; `where` is the `status:` line, where the recorded approval is visible |
+| `approval_status` | `draft`, `approval_stale`, `legacy_unbound`, `partial`, or `invalid` (approval fields not written by an approval) |
+| `mode` | `approve` (draft), `re-approve` (stale, or hand-edited approval fields), `reconfirm` (legacy_unbound), `complete` (a partial plan set) |
+| `question` | The exact text the command shows, verbatim. It names the documents and the one answer that approves; "yes", "ok" or "continue" don't |
+| `answer` | `Approve, as <your name>` or, for `reconfirm`, `Reconfirm, as <your name>` |
+| `approval_fingerprint` | The content fingerprint the question was asked about |
+| `command` | The approval as **one literal call**: `node --no-warnings "<absolute path>/scripts/work-approval.ts" approve "<absolute document path>" --kind <kind> --by "<your name>" --fingerprint <approval_fingerprint>`. `/` separators, double-quoted paths, no shell variable, substitution or second command, so the Platform Guardian can read exactly which decision, by whom, on what. Only `<your name>` is filled in, from the answer |
+| `migrate_first` | Documents below the current `doc_schema_version`: migrate them first (`command` is then `null`), then ask again |
+| `command_unavailable` | A path holds a character that can't be written into a literal command safely. The approval isn't offered |
+
+**Stages:**
+- A document that can't be approved as it is (structurally invalid, upstream missing or foreign) is the stage `approval-invalid`, with the reasons and the command that regenerates it.
+- An approved document has no request.
+
+**DEV-41 seam:** B2q adds the questions a stage depends on to this object. Nothing here computes them.
+
+**Legacy approvals after the upgrade:** documents approved by hand before 0.9.6 are `legacy_unbound`.
+- Their content, task progress and approval history are kept unchanged.
+- They are never converted into content-bound approvals automatically.
+- The flow asks for one reconfirmation per document (per set for the plan): `Reconfirm, as <your name>`.
+- An older-schema document is migrated first, through the planning-doc-migration skill (frontmatter only).
 
 ## Feature lock
 
