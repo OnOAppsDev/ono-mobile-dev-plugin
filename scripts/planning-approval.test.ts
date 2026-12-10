@@ -69,15 +69,20 @@ try {
     check("V2 hand-approved before 0.9.6 (legacy_unbound): every consumer says not approved — none falls back to `status: approved`", agree(lg, false), JSON.stringify(lg));
     check("V2 …and the seam says why", (resolveFeatureDocs(legacy.root, FEATURE) as any).fa.approval.status === "legacy_unbound");
 
+    // V3–V4 restore the analysis's exact original bytes (never `git checkout`, which re-applies the
+    // checkout's line-ending conversion — core.autocrlf on Windows — and so is not the same bytes).
+    const faBytes = readFileSync(join(r.root, FA));
+    const restoreFa = () => writeFileSync(join(r.root, FA), faBytes);
     put(r.root, FA, readText(r.root, FA).replace("Sign in with email", "Sign in with a passkey"));
     const st = verdicts(r.root);
     check("V3 the approved analysis edited afterwards (approval_stale): every consumer says not approved", agree(st, false), JSON.stringify(st));
-    git(r.root, "checkout", "--", FA);
+    restoreFa();
 
     put(r.root, FA, readText(r.root, FA).replace(/^approved_fingerprint: .*$/m, "approved_fingerprint: null"));
     const inv = verdicts(r.root);
     check("V4 approval fields hand-edited (APPROVAL_INCOMPLETE): every consumer says not approved", agree(inv, false), JSON.stringify(inv));
-    git(r.root, "checkout", "--", FA);
+    restoreFa();
+    check("V4 …the analysis is back to its exact approved bytes", readFileSync(join(r.root, FA)).equals(faBytes));
 
     const before = verdicts(r.root);
     approveWritten(r.root, { fa: "approved" }, "erez");

@@ -20,6 +20,11 @@ import { PLUGIN_NAME } from "./next-command.ts";
 import { FA, DD, TB, PLAN, FEATURE, featureRepo, implement, git, put, faText, legacyFa, tmpRoot, approveWritten, ALL_APPROVED } from "./feature-fixture.ts";
 import { migratePlanningDoc } from "./migrate-planning-doc.ts";
 
+/** An absolute path in the approval command: POSIX `/…` or a Windows drive `D:/…`; never a quote, `$`, `%` or a backtick. */
+const ABS_PATH = String.raw`(?:\/|[A-Za-z]:\/)[^"$%${"`"}]+`;
+/** The approval command for the login analysis: one literal call — only <your name> left to fill. */
+const LITERAL_COMMAND = new RegExp(String.raw`^node --no-warnings "${ABS_PATH}\/scripts\/work-approval\.ts" approve "${ABS_PATH}\/docs\/login\/login-feature-analysis\.md" --kind feature-analysis --by "<your name>" --fingerprint sha256:[0-9a-f]{64}$`);
+
 const HERE = import.meta.dirname ?? __dirname;
 const REPO_ROOT = dirname(HERE);
 let failures = 0;
@@ -52,6 +57,25 @@ try {
     check("B1: legacy DDs stay DDs", shapes["dd-v1-stamped"] === "dd" && shapes["dd-v2-stamped"] === "dd");
   }
 
+  // The literal-command pattern itself: a Windows drive path is absolute; nothing else loosens.
+  {
+    const DOCP = "docs/login/login-feature-analysis.md";
+    const cmdFor = (script: string, doc: string) => `node --no-warnings "${script}" approve "${doc}" --kind feature-analysis --by "<your name>" --fingerprint sha256:${"a".repeat(64)}`;
+    check("literal-command pattern: accepts a POSIX and a Windows drive absolute path", LITERAL_COMMAND.test(cmdFor("/opt/p/scripts/work-approval.ts", `/tmp/r/${DOCP}`)) && LITERAL_COMMAND.test(cmdFor("D:/a/p/scripts/work-approval.ts", `C:/Users/r/AppData/Local/Temp/x/${DOCP}`)));
+    const refused = [
+      cmdFor("$PLUGIN/scripts/work-approval.ts", `/tmp/r/${DOCP}`),
+      cmdFor("${CLAUDE_PLUGIN_ROOT}/scripts/work-approval.ts", `/tmp/r/${DOCP}`),
+      cmdFor("%PLUGIN%/scripts/work-approval.ts", `C:/r/${DOCP}`),
+      cmdFor("D:/a/p/scripts/work-approval.ts", `C:/r/$(pwd)/${DOCP}`),
+      cmdFor("/opt/p/scripts/work-approval.ts", "`pwd`/" + DOCP),
+      cmdFor("scripts/work-approval.ts", `/tmp/r/${DOCP}`),
+      cmdFor("D:scripts/work-approval.ts", `/tmp/r/${DOCP}`),
+      `cmd /c ${cmdFor("D:/a/p/scripts/work-approval.ts", `C:/r/${DOCP}`)}`,
+      `bash -c '${cmdFor("/opt/p/scripts/work-approval.ts", `/tmp/r/${DOCP}`)}'`,
+    ].filter((c) => LITERAL_COMMAND.test(c));
+    check("literal-command pattern: still refuses a shell variable, a cmd variable, a substitution, a relative or drive-relative path, a wrapper", refused.length === 0, JSON.stringify(refused));
+  }
+
   // 2. Stage by stage — each waits on the human approval, never sets it.
   {
     const r = featureRepo(TMP, "s1", { fa: "proposed", only: ["fa"] });
@@ -62,7 +86,7 @@ try {
     const q = a.approval_request;
     check("FA proposed: waits on a chat approval (kind chat-approval, verified status draft), the status line kept as `where`", a.waiting_on?.[0]?.kind === "chat-approval" && a.waiting_on[0].approval_status === "draft" && a.waiting_on[0].status === "proposed", show(a));
     check("FA proposed: the approval request asks one explicit question naming the document and the one answer that approves", q?.kind === "feature-analysis" && q.mode === "approve" && q.question.includes(FA) && q.question.includes("Approve, as <your name>") && /including "yes", "ok" or "continue"/.test(q.question) && q.answer === "Approve, as <your name>", show(a));
-    check("FA proposed: the approval command is one literal call — absolute script and document paths, the kind and the shown fingerprint; only <your name> to fill", /^node --no-warnings "\/[^"$`]+\/scripts\/work-approval\.ts" approve "\/[^"$`]+\/docs\/login\/login-feature-analysis\.md" --kind feature-analysis --by "<your name>" --fingerprint sha256:[0-9a-f]{64}$/.test(q?.command ?? "") && q.command.endsWith(q.approval_fingerprint), q?.command);
+    check("FA proposed: the approval command is one literal call — absolute script and document paths, the kind and the shown fingerprint; only <your name> to fill", LITERAL_COMMAND.test(q?.command ?? "") && q.command.endsWith(q.approval_fingerprint), q?.command);
     check("FA proposed: the message carries the question and never tells anyone to edit status", a.message.includes(q?.question ?? "\u0000") && !/change `status`|set `status`|flip/i.test(a.message));
 
     const b = featureRepo(TMP, "s2", { only: ["fa"] });
