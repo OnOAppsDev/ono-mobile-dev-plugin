@@ -12,7 +12,8 @@
  */
 
 import { spawn, spawnSync, execFileSync } from "child_process";
-import { closeSync, copyFileSync, mkdirSync, openSync, readFileSync, readdirSync, writeFileSync, rmSync } from "fs";
+import { closeSync, copyFileSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, writeFileSync, rmSync } from "fs";
+import { createHash } from "crypto";
 import { join, dirname } from "path";
 import { pathToFileURL } from "url";
 import * as A from "./feature-approval.ts";
@@ -490,6 +491,186 @@ try {
     h2.c.kill();
     await exited(h2.c);
     check("W2 Windows: held for longer than the bounded retry — WRITE_FAILED, the document as it was, no temp file left", said2 === "held" && ["EBUSY", "EPERM", "EACCES"].includes(probe2) && b.ok === false && b.code === "WRITE_FAILED" && readFileSync(abs2, "utf-8") === before && readdirSync(join(s.root, "docs/login")).every((f) => !f.endsWith(".tmp")), `holder: ${said2}; probe: ${probe2}; result: ${JSON.stringify(b)}`);
+  }
+
+  /* ── E. Line endings (0.9.6 amendment): CRLF and LF are one content; nothing else is ── */
+  {
+    const crlf = (t: string) => t.replace(/\r?\n/g, "\r\n");
+    const lf = (t: string) => t.replace(/\r\n/g, "\n");
+    const DOCS = [FA, DD, PLAN, TB];
+    const convert = (root: string, to: (t: string) => string, rels = DOCS) => { for (const rel of rels) writeFileSync(P(root, rel), to(readText(root, rel))); };
+    const allCrlf = (root: string, rels = DOCS) => rels.every((rel) => { const t = readText(root, rel); return t.includes("\r\n") && !/[^\r]\n/.test(t); });
+    const allLf = (root: string, rels = DOCS) => rels.every((rel) => !readText(root, rel).includes("\r"));
+    const fps = (root: string) => ({ fa: fpOf(root, "feature-analysis"), dd: fpOf(root, "dd"), plan: fpOf(root, "feature-plan") });
+    const ALL = JSON.stringify({ fa: "approved", dd: "approved", plan: "approved" });
+
+    // E1 The rule itself: CRLF → LF, and nothing else.
+    const C = (s: string) => A.canonicalLineEndings(Buffer.from(s, "latin1")).toString("latin1");
+    check("E1 canonicalLineEndings: every CRLF becomes LF; a lone CR, trailing spaces, tabs and blank lines are kept", C("a\r\nb  \r\n\r\n\tc\rd\n") === "a\nb  \n\n\tc\rd\n" && C("x\r\r\ny") === "x\r\ny");
+
+    // E2 LF and CRLF representations of every kind give the same fingerprint.
+    const r = fresh();
+    const lfFp = fps(r.root);
+    convert(r.root, crlf);
+    const crFp = fps(r.root);
+    check("E2 LF and CRLF documents give identical Feature approval fingerprints, for every kind (analysis, Design, plan set)", allCrlf(r.root) && JSON.stringify(lfFp) === JSON.stringify(crFp) && lfFp.fa !== undefined && lfFp.dd !== lfFp.fa, JSON.stringify([lfFp, crFp]));
+    const k5 = A.contentFingerprint(r.root, "dd", P(r.root, DD));
+    check("E2 the payload is unchanged in shape: still {algorithm, body, fields, leading, upstream}, algorithm work-approval/dd/v1", k5.ok === true && JSON.stringify(Object.keys((k5 as any).payload).sort()) === JSON.stringify(["algorithm", "body", "fields", "leading", "upstream"]) && (k5 as any).payload.algorithm === "work-approval/dd/v1");
+
+    // E3–L5 Approved as CRLF (a Windows checkout), verified as LF (macOS / Linux / the committed blob).
+    const w = fresh();
+    convert(w.root, crlf);
+    const ok = approveChain(w.root, "dana");
+    check("E3 approving the whole chain on CRLF documents succeeds, and the approval write keeps CRLF (only the approval keys changed)", ok && allCrlf(w.root) && JSON.stringify(statusOf(w.root)) === ALL, JSON.stringify(statusOf(w.root)));
+    const approvedCrlf = fps(w.root);
+    convert(w.root, lf);
+    const st = statusOf(w.root);
+    check("E3 a Feature Analysis approved with CRLF stays approved as LF", allLf(w.root) && st.fa === "approved", JSON.stringify(st));
+    check("E4 a Detailed Design approved with CRLF stays approved as LF", st.dd === "approved", JSON.stringify(st));
+    check("E5 the jointly approved Dev Plan and Task Breakdown stay approved as LF (both members bound, not partial)", st.plan === "approved" && verify(w.root, "feature-plan").reasons.length === 0, JSON.stringify(verify(w.root, "feature-plan")));
+    check("E5 the complete chain keeps its fingerprints across the conversion (no downstream approval moves)", JSON.stringify(fps(w.root)) === JSON.stringify(approvedCrlf));
+    convert(w.root, crlf);
+    check("E5 …and back to CRLF: still approved, every kind", JSON.stringify(statusOf(w.root)) === ALL);
+
+    // E6 Mixed platforms: each approval made on a different representation; verified on both.
+    const m = fresh();
+    check("E6 mixed: the analysis approved as LF", approve(m.root, "feature-analysis", "dana").ok === true);
+    convert(m.root, crlf, [FA, DD]);
+    check("E6 mixed: the Design approved on CRLF while its analysis, approved as LF, is now CRLF", approve(m.root, "dd", "lee").ok === true);
+    convert(m.root, crlf, [PLAN]);
+    check("E6 mixed: the plan set approved with the Dev Plan CRLF and the Task Breakdown LF", approve(m.root, "feature-plan", "kim").ok === true && JSON.stringify(statusOf(m.root)) === ALL);
+    convert(m.root, lf);
+    const mixLf = statusOf(m.root);
+    convert(m.root, crlf);
+    const mixCr = statusOf(m.root);
+    check("E6 mixed: the chain verifies approved all-LF and all-CRLF alike", JSON.stringify(mixLf) === ALL && JSON.stringify(mixCr) === ALL, JSON.stringify([mixLf, mixCr]));
+    const pr = fresh();
+    const shownLf = A.approvalRequest(pr.root, "feature-analysis", P(pr.root, FA));
+    convert(pr.root, crlf);
+    const shownCr = A.approvalRequest(pr.root, "feature-analysis", P(pr.root, FA));
+    check("E6 mixed: the approval request built on CRLF presents the LF fingerprint, in the same literal command", shownLf !== null && shownCr !== null && shownCr.approval_fingerprint === shownLf.approval_fingerprint && shownCr.command === shownLf.command && (shownCr.command ?? "").includes(shownLf.approval_fingerprint), JSON.stringify([shownLf?.approval_fingerprint, shownCr?.approval_fingerprint]));
+
+    // E7–L9 Real changes still invalidate — on a CRLF chain.
+    withEdit(w.root, FA, () => writeFileSync(P(w.root, FA), readText(w.root, FA).replace("one-time code.", "one-time code!")), () => {
+      const s = statusOf(w.root);
+      check("E7 a real content change (one body byte) in the CRLF analysis still makes it stale, and every approval below it", s.fa === "approval_stale" && s.dd === "approval_stale" && s.plan === "approval_stale", JSON.stringify(s));
+    });
+    withEdit(w.root, DD, () => setField(w.root, DD, "device_type", "tv"), () => {
+      const s = statusOf(w.root);
+      check("E8 a bound-field change (device_type) in the CRLF Design still makes it stale, and the plan set; the analysis stays approved", s.fa === "approved" && s.dd === "approval_stale" && s.plan === "approval_stale", JSON.stringify(s));
+    });
+    withEdit(w.root, PLAN, () => writeFileSync(P(w.root, PLAN), readText(w.root, PLAN).replace("Login.", "Login, revised.")), () => {
+      const s = statusOf(w.root);
+      check("E9 a material change to one member of the CRLF plan set makes the set stale; nothing upstream moves", s.fa === "approved" && s.dd === "approved" && s.plan === "approval_stale", JSON.stringify(s));
+    });
+    check("E7–L9 restored: approved again", JSON.stringify(statusOf(w.root)) === ALL);
+
+    // E10 No other equivalence: whitespace and Unicode still count.
+    const base = fpOf(w.root, "feature-analysis");
+    const variants: Array<[string, (t: string) => string]> = [
+      ["a trailing space on a body line", (t) => t.replace("one-time code.", "one-time code. ")],
+      ["an added blank line", (t) => t.replace("## Feature Request", "\r\n## Feature Request")],
+      ["a removed final line ending", (t) => t.replace(/\r\n$/, "")],
+      ["a lone CR (old Mac line ending) in place of a CRLF", (t) => t.replace("one-time code.\r\n", "one-time code.\r")],
+      ["a tab in place of spaces", (t) => t.replace("Sign in with", "Sign in\twith")],
+      ["the decomposed (NFD) form of a character", (t) => t.replace("Sign in", "Sign in café")],
+    ];
+    const nfc = fresh();
+    convert(nfc.root, crlf);
+    writeFileSync(P(nfc.root, FA), readText(nfc.root, FA).replace("Sign in", "Sign in café"));
+    const nfcFp = fpOf(nfc.root, "feature-analysis");
+    for (const [name, edit] of variants) {
+      withEdit(w.root, FA, () => writeFileSync(P(w.root, FA), edit(readText(w.root, FA))), () => {
+        const v = verify(w.root, "feature-analysis");
+        const differs = name.startsWith("the decomposed") ? v.approval_fingerprint !== nfcFp && v.approval_fingerprint !== base : v.approval_fingerprint !== base;
+        check(`E10 not ignored: ${name} changes the fingerprint and the approval is stale`, differs && v.status === "approval_stale", JSON.stringify([v.status, v.approval_fingerprint]));
+      });
+    }
+
+    // E11 Integrity, the approval write and compare-before-write are unchanged.
+    const i = fresh();
+    convert(i.root, crlf, [FA]);
+    const fp = fpOf(i.root, "feature-analysis");
+    const lfOnly = fresh();
+    check("E11 the fingerprint shown for the LF copy approves the CRLF copy (one content)", fp === fpOf(lfOnly.root, "feature-analysis"));
+    const beforeBytes = readFileSync(P(i.root, FA));
+    const wrong = A.approveFeature(i.root, "feature-analysis", P(i.root, FA), { by: "dana", fingerprint: `sha256:${"0".repeat(64)}` });
+    check("E11 a fingerprint that is not the content's is still refused (FINGERPRINT_MISMATCH), nothing written", wrong.ok === false && wrong.code === "FINGERPRINT_MISMATCH" && readFileSync(P(i.root, FA)).equals(beforeBytes));
+    const good = A.approveFeature(i.root, "feature-analysis", P(i.root, FA), { by: "dana", fingerprint: fp });
+    const after = readFileSync(P(i.root, FA));
+    const bodyOf = (b: Buffer) => b.subarray(b.indexOf("\r\n---\r\n") + 7);
+    check("E11 the approval write is byte-faithful on CRLF: the body is byte-identical (CRLF kept), the new keys use CRLF", good.ok === true && bodyOf(after).equals(bodyOf(beforeBytes)) && after.toString("latin1").includes(`\r\napproved_by: dana\r\napproved_fingerprint: ${fp}\r\n`), JSON.stringify(good));
+    const raced = fresh();
+    convert(raced.root, crlf, [FA]);
+    const rfp = fpOf(raced.root, "feature-analysis");
+    const racedRes = A.approveFeature(raced.root, "feature-analysis", P(raced.root, FA), { by: "dana", fingerprint: rfp, beforeWrite: (_role, abs) => writeFileSync(abs, lf(readFileSync(abs, "utf-8"))) });
+    check("E11 compare-before-write still compares raw bytes: a CRLF→LF rewrite between the check and the write is a conflict, not the same content — nothing approved", racedRes.ok === false && verify(raced.root, "feature-analysis").status !== "approved" && allLf(raced.root, [FA]), JSON.stringify(racedRes));
+    setField(i.root, FA, "approved_fingerprint", `sha256:${"g".repeat(64)}`);
+    check("E11 a malformed recorded fingerprint is still invalid on CRLF (record integrity unchanged)", verify(i.root, "feature-analysis").status === "invalid");
+
+    // E12 The bug contract is untouched: its fingerprint stays byte-exact (pinned literals: approval-literals.test.ts).
+    const bug = readFileSync(join(HERE, "fixtures/bug-work-plans/bwp-cycle1.md"), "utf-8");
+    check("E12 the Bug Work Plan fingerprint still distinguishes CRLF from LF (released 0.9.5 contract, unchanged)", approvalFingerprint(Buffer.from(lf(bug))) === "sha256:f159f53582bbdc9247af3d1540c1e2fc026395b7698c5c8a82a80c87e2d3e282" && approvalFingerprint(Buffer.from(crlf(bug))) === "sha256:42f67d933bc023364c3ad16cce6a0df55c50c326e0d43d997050beedd387c6d1");
+    check("E12 the SHARED-013 body fingerprint (fingerprintBody) is still byte-exact — it is not the approval fingerprint and was not changed", fingerprintBody(Buffer.from(faText())) !== fingerprintBody(Buffer.from(crlf(faText()))));
+
+    // E13 Fenced-YAML frontmatter: the text ABOVE the block (`leading`) follows the same rule.
+    const fenced = (eol: string) => `# Login analysis${eol}${eol}Intro line.${eol}${eol}\`\`\`yaml${eol}${lf(faText("proposed")).split("\n").slice(1, lf(faText("proposed")).split("\n").indexOf("---", 1)).join(eol)}${eol}\`\`\`${eol}${eol}## Feature Request${eol}${eol}Sign in.${eol}`;
+    const fr = fresh();
+    writeFileSync(P(fr.root, FA), fenced("\n"));
+    const fLf = A.contentFingerprint(fr.root, "feature-analysis", P(fr.root, FA));
+    writeFileSync(P(fr.root, FA), fenced("\r\n"));
+    const fCr = A.contentFingerprint(fr.root, "feature-analysis", P(fr.root, FA));
+    writeFileSync(P(fr.root, FA), fenced("\r\n").replace("Intro line.", "Intro line!"));
+    const fCh = A.contentFingerprint(fr.root, "feature-analysis", P(fr.root, FA));
+    check("E13 fenced frontmatter: the text above the block in CRLF gives the LF fingerprint; a changed byte there does not", fLf.ok && fCr.ok && fCh.ok && (fLf as any).fingerprint === (fCr as any).fingerprint && (fCh as any).fingerprint !== (fLf as any).fingerprint && (fCr as any).payload.leading !== `sha256:${createHash("sha256").update(Buffer.from("")).digest("hex")}`, JSON.stringify([fLf.ok, (fLf as any).reasons, fCr.ok, fCh.ok]));
+  }
+
+  /* ── G. A real Git round trip: core.autocrlf=true checkouts and LF checkouts ── */
+  {
+    const gitc = (root: string, ...a: string[]) => execFileSync("git", ["-C", root, ...a], { encoding: "utf-8" }).trim();
+    const DOCS = [FA, DD, PLAN, TB];
+    const allCrlf = (root: string) => DOCS.every((rel) => { const t = readText(root, rel); return t.includes("\r\n") && !/[^\r]\n/.test(t); });
+    const allLf = (root: string) => DOCS.every((rel) => !readText(root, rel).includes("\r"));
+    const ALL = JSON.stringify({ fa: "approved", dd: "approved", plan: "approved" });
+
+    // G1 Approved on macOS/Linux (LF), committed, cloned with autocrlf=true (a Windows checkout).
+    const mac = fresh();
+    check("G1 setup: the chain approved as LF and committed", approveChain(mac.root, "dana") && JSON.stringify(statusOf(mac.root)) === ALL);
+    gitc(mac.root, "add", "-A");
+    gitc(mac.root, "commit", "-qm", "approved on LF");
+    const win = join(TMP, "g-win");
+    execFileSync("git", ["-c", "core.autocrlf=true", "clone", "-q", "-b", "feature/login", mac.root, win]);
+    gitc(win, "config", "core.autocrlf", "true");
+    const winRoot = realpathSync(win);
+    check("G1 the autocrlf checkout really is CRLF (Git converted every planning document)", allCrlf(winRoot));
+    check("G1 every approval made on LF verifies approved in the autocrlf (CRLF) checkout", JSON.stringify(statusOf(winRoot)) === ALL, JSON.stringify(statusOf(winRoot)));
+
+    // G2 Approved on Windows (CRLF working tree), committed (Git stores LF), cloned without conversion.
+    const w2 = join(TMP, "g-win2");
+    const draft = fresh();
+    execFileSync("git", ["-c", "core.autocrlf=true", "clone", "-q", "-b", "feature/login", draft.root, w2]);
+    gitc(w2, "config", "core.autocrlf", "true");
+    gitc(w2, "config", "user.email", "w@w");
+    gitc(w2, "config", "user.name", "w");
+    const w2Root = realpathSync(w2);
+    check("G2 setup: the draft chain checked out as CRLF", allCrlf(w2Root) && JSON.stringify(statusOf(w2Root)) === JSON.stringify({ fa: "draft", dd: "draft", plan: "draft" }));
+    check("G2 the whole chain approved in the CRLF checkout", approveChain(w2Root, "dana") && JSON.stringify(statusOf(w2Root)) === ALL && allCrlf(w2Root));
+    gitc(w2Root, "add", "-A");
+    gitc(w2Root, "commit", "-qm", "approved on CRLF");
+    check("G2 Git stored the approved documents as LF (the committed blobs carry no CR)", DOCS.every((rel) => !gitc(w2Root, "show", `HEAD:${rel}`).includes("\r")));
+    const lfClone = join(TMP, "g-lf");
+    execFileSync("git", ["-c", "core.autocrlf=false", "clone", "-q", "-b", "feature/login", w2Root, lfClone]);
+    const lfRoot = realpathSync(lfClone);
+    check("G2 the LF clone really is LF", allLf(lfRoot));
+    check("G2 every approval made in the CRLF checkout verifies approved in the LF clone (macOS / Linux)", JSON.stringify(statusOf(lfRoot)) === ALL, JSON.stringify(statusOf(lfRoot)));
+    check("G2 …with the identical fingerprints the CRLF checkout recorded", (["feature-analysis", "dd", "feature-plan"] as A.FeatureApprovalKind[]).every((k) => fpOf(lfRoot, k) === fpOf(w2Root, k)));
+
+    // G3 A real change made in the CRLF checkout and committed is still seen as a change in the LF clone.
+    writeFileSync(P(w2Root, DD), readText(w2Root, DD).replace("accepts six digits", "accepts eight digits"));
+    gitc(w2Root, "commit", "-qam", "dd changed");
+    gitc(lfRoot, "pull", "-q", "--no-rebase", "origin", "feature/login");
+    const s3 = statusOf(lfRoot);
+    check("G3 a Design change committed from the CRLF checkout makes the Design and the plan set stale in the LF clone; the analysis stays approved", s3.fa === "approved" && s3.dd === "approval_stale" && s3.plan === "approval_stale", JSON.stringify(s3));
   }
 } finally {
   rmSync(TMP, { recursive: true, force: true });

@@ -37,10 +37,17 @@ fingerprint = "sha256:" + sha256(canonical JSON of payload)    (keys sorted recu
 ```
 
 - **`algorithm`:** `work-approval/<kind>/v1`. A document approved as one kind never verifies as another.
-- **`body`:** the sha256 of the bytes after the frontmatter block.
-- **`leading`:** the sha256 of the bytes above it.
+- **`body`:** the sha256 of the bytes after the frontmatter block, read with line endings canonicalised (below).
+- **`leading`:** the sha256 of the bytes above it, read the same way.
 - **`fields`:** the bound frontmatter values below, as read (`null` when absent).
 - **`upstream`:** the upstream's **content fingerprint**, or `null` for the Feature Analysis.
+
+**Line endings (amended 0.9.6, before release — Windows CI remediation):**
+- Before `body` and `leading` are hashed, **every CRLF pair becomes LF** (`canonicalLineEndings`). An LF and a CRLF copy of the same document have one fingerprint, so an approval given on Windows (a `core.autocrlf` checkout) holds on macOS and Linux, and the other way round.
+- **That is the only equivalence.** A lone CR, trailing spaces, tabs, blank lines, a missing final line ending and the Unicode form (NFC/NFD) all still count; nothing is trimmed or normalised otherwise. Frontmatter `fields` were already read per line, independent of the line ending.
+- **Only the content fingerprint reads canonicalised bytes.** The approval write's byte-identity assertions, compare-before-write (`writeAtomic` with `expect`), atomic replacement and rollback all compare the raw bytes, as before; an approval keeps the document's own line endings.
+- **Unchanged contracts:** the Bug Work Plan approval fingerprint (byte-exact; pinned in `approval-literals.test.ts`, including its CRLF literal), the SHARED-013 `source_fingerprint` / `fingerprintBody`, and every other fingerprint.
+- **The algorithm stays `work-approval/<kind>/v1`.** The content-bound feature approval was never released before this amendment. Every LF document's fingerprint is unchanged, so fixture pins and LF approvals made on the development branch stay valid; a development-branch approval made on CRLF bytes before the amendment now verifies `approval_stale` (fail closed) and is re-approved — no record is rewritten.
 
 **Properties:**
 - **The approval fingerprint is the content fingerprint.** It contains no status, approver, date, approval key, snapshot or storage path.

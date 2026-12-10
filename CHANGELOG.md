@@ -33,6 +33,7 @@ version below is the plugin's own `version` in
   - a breakdown written from a Design that changed since is regenerated (`/dev-feature-start`) before the plan set's approval is asked for again, as in 0.9.5: a new approval is not a reconciliation with the changed Design.
 - **Canonical approval calls:** the approval command is one literal call (absolute paths, no shell variable, wrapper or substitution), so the Platform Guardian can show exactly which decision, by whom, on what. This follows the 9 Dec Windows field QA, where a variable-built call left Guardian's prompt without the approver's name.
 - **`approval-invalid` stage:** for documents that can't be approved as they are.
+- **Approvals hold across line endings:** the Feature approval fingerprint reads every CRLF as LF — and nothing else — so a planning document approved in a Windows (`core.autocrlf`) checkout stays approved on macOS and Linux, and the other way round. Whitespace, Unicode form and every other byte still count; writes and compare-before-write still use the exact bytes; the Bug Work Plan fingerprint is unchanged.
 
 ### Upgrade note: approvals given before 0.9.6
 - **Every hand-approved planning document needs one reconfirmation.** A Feature Analysis, Detailed Design, or Dev Plan and Task Breakdown approved by setting `status: approved` before 0.9.6 is `legacy_unbound` after the update. It isn't treated as approved until it is **reconfirmed once** ("Reconfirm, as <your name>"; one answer for the plan set).

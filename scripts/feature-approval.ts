@@ -16,7 +16,8 @@
  * Content fingerprint = sha256 over the canonical JSON of the payload
  *   single: { algorithm, body, leading, fields, upstream }
  *   set:    { algorithm, members: { "dev-plan": { body, leading, fields }, "task-breakdown": { … } }, upstream }
- * `body` is the sha256 of the bytes after the frontmatter, `leading` of the bytes above it, `fields`
+ * `body` is the sha256 of the bytes after the frontmatter, `leading` of the bytes above it — both read
+ * with every CRLF as LF (canonicalLineEndings; the only equivalence, amended 0.9.6) — `fields`
  * the kind's bound frontmatter values, `upstream` the upstream document's content fingerprint. No
  * status, approver, date or approval key is ever in it, so re-approving identical content changes
  * nothing downstream, while any material change upstream changes every fingerprint below it.
@@ -57,7 +58,7 @@
 import { execFileSync } from "child_process";
 import { lstatSync, readFileSync, realpathSync, statSync } from "fs";
 import { dirname, isAbsolute, relative, resolve, sep } from "path";
-import { CURRENT_SCHEMA_VERSION, fingerprintBody, splitDocument, splitValueAndComment } from "./migrate-planning-doc.ts";
+import { CURRENT_SCHEMA_VERSION, splitDocument, splitValueAndComment } from "./migrate-planning-doc.ts";
 import { readFrontmatter, type Frontmatter } from "./task-resume.ts";
 import { detectKind, fieldLine } from "./feature-docs.ts";
 import { FP_HEX, fingerprintPayload, plainIdentityProblem, rewriteFrontmatterValues, sha } from "./approval-core.ts";
@@ -165,10 +166,27 @@ export function loadMember(root: string, p: string, role: Role, overrides?: Over
   return { ok: true, m: { role, abs: where.abs, rel: where.rel, buf, fm, raw, leading: split.leading } };
 }
 
+/**
+ * The bytes as the Feature approval content fingerprint reads them (0.9.6 amendment, DEV-16 B1/B2
+ * Windows remediation): every CRLF pair becomes LF, so a document approved on one platform stays
+ * approved after Git's line-ending conversion (core.autocrlf) on another. That is the ONLY
+ * equivalence: a lone CR, trailing spaces, blank lines, tabs, Unicode form and every other byte
+ * still count. Used for `body` and `leading` of the content fingerprint and nothing else — never
+ * for the bytes written, the byte-identity assertions of an approval write, compare-before-write,
+ * the Bug Work Plan fingerprint or the SHARED-013 `source_fingerprint` (fingerprintBody).
+ */
+export function canonicalLineEndings(b: Buffer): Buffer {
+  // latin1 maps each byte to one code unit and back, so this edits bytes, never characters.
+  return b.indexOf("\r\n") === -1 ? b : Buffer.from(b.toString("latin1").replace(/\r\n/g, "\n"), "latin1");
+}
+
 const memberPayload = (m: Member) => {
   const fields: Record<string, string | null> = {};
   for (const f of BOUND_FIELDS[m.role]) fields[f] = m.fm[f] ?? null;
-  return { body: fingerprintBody(m.buf) as string, leading: sha(m.leading), fields };
+  const split = splitDocument(m.buf);
+  // loadMember already refused a document without a frontmatter block, so the split succeeds.
+  const body = "error" in split ? m.buf : split.body;
+  return { body: sha(canonicalLineEndings(body)), leading: sha(canonicalLineEndings(m.leading)), fields };
 };
 
 /* ------------------------------------------------------- content fingerprint */
