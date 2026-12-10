@@ -125,7 +125,10 @@ function frontmatter(path: string): Record<string, string> {
   /* ── seam 1: TARGET_ROOT resolution ── */
   const rr = helper("resolve-target-repo-root.ts", [root]);
   check("A1 repo root resolves", rr.code === 0 && rr.json?.ok === true, rr.raw.slice(0, 120));
-  check("A1 targetRoot is the fixture root", rr.json?.targetRoot === root);
+  // The canonical spelling of the fixture root: on Windows the temp directory is handed out in its
+  // 8.3 short form (C:\Users\RUNNER~1\…) while Git names the repository by its long one; the
+  // helper reports the Git root, so the expectation is the physical path, exactly.
+  check("A1 targetRoot is the fixture root", rr.json?.targetRoot === realpathSync.native(root), `${rr.json?.targetRoot} != ${realpathSync.native(root)}`);
   check("A1 not flagged as a worktree", rr.json?.targetIsWorktree === false);
 
   /* ── seam 2: repository knowledge ── */
