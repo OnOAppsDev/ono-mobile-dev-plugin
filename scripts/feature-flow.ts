@@ -27,6 +27,7 @@
 
 import { realpathSync } from "fs";
 import { fingerprintBody } from "./migrate-planning-doc.ts";
+import { matchesSomeLineEndingForm } from "./line-endings.ts";
 import { chainStatus } from "./task-resume.ts";
 import { readTaskState } from "./task-state.ts";
 import { nextCommand, type NextCommand } from "./next-command.ts";
@@ -93,7 +94,8 @@ export function featureStatus(req: { root: string; feature: string; doc?: string
   // 2. Detailed Design — regenerated when the approved analysis moved since it was built.
   if (r.dd === null) return out("design-missing", { next_command: nextCommand("dev-design-start", f), message: `Feature Analysis approved. Next: write the Detailed Design.` });
   const ddSrc = r.dd.fm.source_fingerprint ?? null;
-  if (ddSrc !== null && ddSrc !== fingerprintBody(r.fa.buf)) {
+  // DEV-46: the same analysis text in another line-ending form is not a change (only LF/CRLF forms are tried).
+  if (ddSrc !== null && ddSrc !== fingerprintBody(r.fa.buf) && !matchesSomeLineEndingForm(ddSrc, r.fa.buf, fingerprintBody)) {
     return out("upstream-stale", { stale: "dd", next_command: nextCommand("dev-design-start", f), message: `The Feature Analysis changed after the DD was generated. Next: regenerate the DD (/dev-design-start ${f}); its approval stays a human step.` });
   }
   if (!r.dd.approved) return waiting(r.root, "dd", r.dd, [r.dd], nextCommand("dev-feature-start", f), out);

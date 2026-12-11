@@ -28,6 +28,7 @@ import { existsSync, readFileSync, readdirSync, realpathSync, statSync, lstatSyn
 import { isAbsolute, join, relative, resolve, sep } from "path";
 import { readFrontmatter, type Frontmatter } from "./task-resume.ts";
 import { fingerprintBody, splitDocument } from "./migrate-planning-doc.ts";
+import { matchesSomeLineEndingForm } from "./line-endings.ts";
 import { verifyFeatureApproval, type FeatureApprovalKind, type FeatureApprovalStatus } from "./feature-approval.ts";
 
 export type FeatureDocKind = "feature-analysis" | "dd" | "task-breakdown" | "dev-plan";
@@ -184,7 +185,7 @@ export function reviewedBreakdown(root: string, feature: string): { rel: string 
   if (!rel || !fp) return { reason: "the review record names no Task Breakdown" };
   const tb = loadFeatureDoc(root, rel, "task-breakdown");
   if (tb === null) return { reason: `the reviewed Task Breakdown ${rel} no longer exists` };
-  if (fingerprintBody(tb.buf) !== fp) return { reason: `the reviewed Task Breakdown ${rel} changed since the review` };
+  if (fingerprintBody(tb.buf) !== fp && !matchesSomeLineEndingForm(fp, tb.buf, fingerprintBody)) return { reason: `the reviewed Task Breakdown ${rel} changed since the review` };
   return { rel: tb.rel };
 }
 

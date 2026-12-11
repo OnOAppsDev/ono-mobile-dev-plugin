@@ -26,6 +26,7 @@ import { join, isAbsolute, relative, resolve, sep } from "path";
 import { createHash } from "crypto";
 import { execFileSync } from "child_process";
 import { splitDocument, fingerprintBody } from "./migrate-planning-doc.ts";
+import { matchesSomeLineEndingForm } from "./line-endings.ts";
 import { evidenceCredit } from "./validation-evidence.ts";
 
 /* --------------------------------------------------------------- hashing */
@@ -683,6 +684,21 @@ export interface ChainResult {
   summary: string;
 }
 
+/**
+ * DEV-46: the value to compare a recorded fingerprint with — the recorded value itself when it is
+ * `fp` of the current bytes in another LF/CRLF form (the same text), otherwise `current` as before.
+ */
+function sameTextFp(recorded: unknown, buf: Buffer | null | undefined, fp: (b: Buffer) => string | null, current: string | null): string | null {
+  return buf && typeof recorded === "string" && recorded !== current && matchesSomeLineEndingForm(recorded, buf, fp) ? recorded : current;
+}
+
+/** A repository-local source specification's bytes, when it is one regular file (a directory is compared as before). */
+function localFile(root: string, ref: string): Buffer | null {
+  const rel = normalizeRel(root, ref);
+  const b = rel === null ? null : readBytes(join(root, rel));
+  return b !== null && b.kind === "file" ? b.buf : null;
+}
+
 function compare(name: string, recorded: string | null | undefined, current: string | null, what: string): ChainCheck {
   if (!recorded) {
     return { name, status: "unknown", recorded: null, current, detail: `${what}: not recorded (a document written before this field existed) — unknown, never a mismatch` };
@@ -738,7 +754,7 @@ export function chainFromDocs(docs: ChainDocs): ChainResult {
       ? { name: "requirements", status: "unknown", recorded: null, current: null, detail: "source specification: none linked (the request was given inline, so the analysis body is the root)" }
       : isExternalRef(link) && req.fingerprint === null && fa?.fm?.source_fingerprint
         ? unverifiable("requirements", fa.fm.source_fingerprint, `source specification ${link}`, req.detail)
-        : compare("requirements", fa?.fm?.source_fingerprint, req.fingerprint, `source specification ${link}`),
+        : compare("requirements", fa?.fm?.source_fingerprint, isExternalRef(link) ? req.fingerprint : sameTextFp(fa?.fm?.source_fingerprint, localFile(root, link), sha, req.fingerprint), `source specification ${link}`),
   );
   // The analysis's design fields, verified against the same evidence the breakdown's are:
   // the stage that consumed the design is judged by the design as it is read now.
@@ -749,8 +765,10 @@ export function chainFromDocs(docs: ChainDocs): ChainResult {
       : compare("design-reference", fa?.fm?.design_reference_fingerprint, faDesign?.fingerprint ?? null, "design reference"),
   );
 
-  const ddChecks = [compare("source", dd?.fm?.source_fingerprint, bodyFp(fa), "feature analysis body"), compareDesignFields(dd, fa)];
-  const tbChecks = [compare("source", tb.fm?.source_fingerprint, bodyFp(dd), "DD body"), compareDesignFields(tb, dd)];
+  // DEV-46: a document's recorded source_fingerprint (SHARED-013, generation unchanged) still names the
+  // same text when the upstream now has other line endings — only its LF/CRLF forms are tried.
+  const ddChecks = [compare("source", dd?.fm?.source_fingerprint, sameTextFp(dd?.fm?.source_fingerprint, fa?.buf, fingerprintBody, bodyFp(fa)), "feature analysis body"), compareDesignFields(dd, fa)];
+  const tbChecks = [compare("source", tb.fm?.source_fingerprint, sameTextFp(tb.fm?.source_fingerprint, dd?.buf, fingerprintBody, bodyFp(dd)), "DD body"), compareDesignFields(tb, dd)];
 
   const raw: Array<Omit<StageVerdict, "status">> = [
     { stage: "feature-analysis", command: "/analyze-feature", document: fa?.rel ?? null, ownStatus: fa?.fm ? ownStatus(faChecks) : "unknown", checks: faChecks },

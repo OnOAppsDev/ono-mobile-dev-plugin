@@ -472,6 +472,12 @@ still single.
 
 ## `source_fingerprint` — upstream-change detection
 
+> **Line endings (0.9.6, DEV-46).** The value is still the sha256 of the exact body bytes when it is
+> written. When it is checked — the Design against the analysis, the breakdown against the Design, a
+> local source specification, the internal review's bound documents — a recorded value also matches
+> the same body written all-LF or all-CRLF, so a Git line-ending conversion (core.autocrlf) never asks
+> for a regeneration. Any other change still does. No recorded value is rewritten.
+
 SHARED-013. Answers one question mechanically: **was this document generated from the
 version of its upstream document that is on disk now?**
 

@@ -47,6 +47,7 @@ import {
 } from "./bug-review.ts";
 import { canonical } from "./qa-release-gate.ts";
 import { fingerprintBody, splitDocument } from "./migrate-planning-doc.ts";
+import { matchesSomeLineEndingForm } from "./line-endings.ts";
 import { chainStatus, rowCells, evidenceFingerprint, designReferenceState, loadEvidenceFile, isExternalRef } from "./task-resume.ts";
 import { readTaskState, stateFilePath } from "./task-state.ts";
 import { prScope, codeMap, diffMaps, attribute, fingerprintEntries, type PrScope } from "./pr-scope.ts";
@@ -574,7 +575,9 @@ export function verifyFeatureReview(req: { root: string; feature: string; doc?: 
   }
   const unapproved = [l.docs.fa, l.docs.dd, l.docs.tb, l.docs.devPlan].filter((x): x is FeatureDoc => x !== null && !x.approved);
   if (unapproved.length > 0) reasons.push({ code: "REVIEW_SPEC_NOT_APPROVED", message: `no longer approved: ${unapproved.map((x) => `${x.rel} (${x.approval?.status ?? "unverified"})`).join(", ")}` });
-  const specMoved = (["fa_fingerprint", "dd_fingerprint", "tb_fingerprint", "dev_plan_fingerprint"] as const).filter((k) => fm[k] !== now[k]);
+  // DEV-46: a document bound by the review is unchanged when it is the same text in another LF/CRLF form.
+  const specDoc = { fa_fingerprint: l.docs.fa, dd_fingerprint: l.docs.dd, tb_fingerprint: l.docs.tb, dev_plan_fingerprint: l.docs.devPlan } as const;
+  const specMoved = (["fa_fingerprint", "dd_fingerprint", "tb_fingerprint", "dev_plan_fingerprint"] as const).filter((k) => fm[k] !== now[k] && !(specDoc[k] !== null && matchesSomeLineEndingForm(fm[k], specDoc[k]!.buf, fingerprintBody)));
   if (specMoved.length > 0) reasons.push({ code: "REVIEW_SPEC_CHANGED", message: `the specification changed since the review (${specMoved.map((k) => k.replace("_fingerprint", "")).join(", ")})` });
   if (fm.design_fingerprint !== now.design_fingerprint) reasons.push({ code: "REVIEW_DESIGN_CHANGED", message: "the design reference changed since the review" });
   if (fm.task_state_fingerprint !== now.task_state_fingerprint || fm.scoped_tasks !== now.scoped_tasks) reasons.push({ code: "REVIEW_TASK_STATE_CHANGED", message: "the state of the tasks in the pull request's scope changed since the review" });

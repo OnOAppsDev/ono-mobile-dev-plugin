@@ -63,6 +63,7 @@ import { readFrontmatter, type Frontmatter } from "./task-resume.ts";
 import { detectKind, fieldLine } from "./feature-docs.ts";
 import { FP_HEX, fingerprintPayload, plainIdentityProblem, rewriteFrontmatterValues, sha } from "./approval-core.ts";
 import { writeAtomic, readOrNull } from "./atomic-file.ts";
+import { canonicalLineEndings } from "./line-endings.ts";
 import { FEATURE_SLUG, withFeatureLock } from "./lifecycle-lock.ts";
 import { writeStdout } from "./write-output.ts";
 
@@ -167,18 +168,12 @@ export function loadMember(root: string, p: string, role: Role, overrides?: Over
 }
 
 /**
- * The bytes as the Feature approval content fingerprint reads them (0.9.6 amendment, DEV-16 B1/B2
- * Windows remediation): every CRLF pair becomes LF, so a document approved on one platform stays
- * approved after Git's line-ending conversion (core.autocrlf) on another. That is the ONLY
- * equivalence: a lone CR, trailing spaces, blank lines, tabs, Unicode form and every other byte
- * still count. Used for `body` and `leading` of the content fingerprint and nothing else — never
- * for the bytes written, the byte-identity assertions of an approval write, compare-before-write,
- * the Bug Work Plan fingerprint or the SHARED-013 `source_fingerprint` (fingerprintBody).
+ * The Feature approval content fingerprint reads `body` and `leading` with every CRLF as LF — the
+ * only equivalence (0.9.6 amendment; the rule lives in line-endings.ts). Never used for the bytes
+ * written, the byte-identity assertions of an approval write, compare-before-write, the Bug Work Plan
+ * fingerprint or the SHARED-013 `source_fingerprint` (fingerprintBody).
  */
-export function canonicalLineEndings(b: Buffer): Buffer {
-  // latin1 maps each byte to one code unit and back, so this edits bytes, never characters.
-  return b.indexOf("\r\n") === -1 ? b : Buffer.from(b.toString("latin1").replace(/\r\n/g, "\n"), "latin1");
-}
+export { canonicalLineEndings };
 
 const memberPayload = (m: Member) => {
   const fields: Record<string, string | null> = {};
