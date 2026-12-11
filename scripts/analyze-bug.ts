@@ -56,6 +56,7 @@ import { readDisposition, describe as describeDisposition, type Disposition } fr
 import { writeAtomic } from "./atomic-file.ts";
 import { withBugLocks } from "./lifecycle-lock.ts";
 import { fingerprintBody, readFrontmatter, splitDocument } from "./migrate-planning-doc.ts";
+import { matchesSomeLineEndingForm } from "./line-endings.ts";
 import { rowCells, sectionFingerprints } from "./task-resume.ts";
 import { readTaskState, stateFilePath, BUG_REPRO_CRITERION, splitAcceptanceCriteria } from "./task-state.ts";
 import { writeStdout } from "./write-output.ts";
@@ -599,8 +600,8 @@ function cycleHasActiveRun(progress: { active?: string[] }): boolean {
  */
 export function approvedHistory(root: string, key: string, buf: Buffer, approval: Record<string, any>, d: Disposition): Record<string, any> | null {
   if (approval.status === "approved") return null;
-  const body = fingerprintBody(buf);
-  if (d.status === "valid" && d.events.some((e) => e.type === "history-unverified" && e.params.body_fingerprint === body)) return null;
+  // DEV-46: the decision names the body as it was recorded; the same text in another line-ending form is that body.
+  if (d.status === "valid" && d.events.some((e) => e.type === "history-unverified" && matchesSomeLineEndingForm(e.params.body_fingerprint, buf, fingerprintBody))) return null;
   if (approval.status === "invalid") {
     return { ok: false, outcome: "BUG_PLAN_INVALID", proceed: null, reason: `the plan's approval fields are inconsistent (${(approval.reasons ?? []).map((r: any) => r.code).join(", ")}) — they are written only by scripts/work-approval.ts; nothing is appended` };
   }

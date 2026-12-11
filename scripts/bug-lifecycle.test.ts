@@ -21,7 +21,7 @@ import { createHash } from "crypto";
 import { tmpdir } from "os";
 import { join, dirname } from "path";
 import { startBug, appendCycle } from "./analyze-bug.ts";
-import { approveWorkPackage, approvalFingerprint, verifyApproval, snapshotRel, recoverApproved } from "./work-approval.ts";
+import { approveWorkPackage, approvalFingerprint, verifyApproval, snapshotRel, recoverApproved, readApprovedSnapshot, historyMoved, historyCheck } from "./work-approval.ts";
 import { approveThroughHistory } from "./bug-fixture.ts";
 import { validateBugWorkPlan } from "./bug-work-plan.ts";
 import { bugGate } from "./bug-implementation.ts";
@@ -285,11 +285,64 @@ try {
     check("D1-11 the limitation is recorded explicitly", au.outcome === "HISTORY_UNVERIFIED_RECORDED", show(au));
     const after = START(v);
     check("D1-12 …and the change continues only as a new developer cycle", after.outcome === "BUG_REPLAN_REQUIRED" && after.triggers?.includes("history-unverified"), show(after));
+    {
+      // DEV-46: the recorded decision names the plan body as it was; the same body after LF→CRLF is that body.
+      const kept = readFileSync(v.plan);
+      writeFileSync(v.plan, Buffer.from(kept.toString().replace(/\r?\n/g, "\r\n")));
+      const onCrlf = START(v);
+      check("EOL-H5 after LF→CRLF the history-unverified decision still names the plan — the same route (BUG_REPLAN_REQUIRED), not APPROVED_CONTENT_CHANGED", onCrlf.outcome === "BUG_REPLAN_REQUIRED" && onCrlf.triggers?.includes("history-unverified"), show(onCrlf));
+      writeFileSync(v.plan, Buffer.from(kept.toString().replace("the coupon is dropped by the view model.", "the coupon is dropped by the  view model.").replace(/\r?\n/g, "\r\n")));
+      check("EOL-H5 …a further real edit is not covered by that decision", START(v).outcome !== "BUG_REPLAN_REQUIRED" || !START(v).triggers?.includes("history-unverified"), show(START(v)));
+      writeFileSync(v.plan, kept);
+    }
     const rp = AP(v, "replan", PV(v, "replan", { trigger: "history-unverified" }).token, { trigger: "history-unverified" });
     check("D1-13 the new cycle discloses the unverified history", rp.outcome === "REPLANNED" && /- \*\*History integrity:\*\* unverified/.test(planText(v)), show(rp));
     writeFileSync(v.plan, fill(planText(v), 2, C2_ROWS));
     const apv = approveNow(v);
     check("D1-14 the new cycle is approved with the limitation recorded (never as approved history)", apv.ok === true && readDisposition(v.root, "BUG-43").events?.some((e: any) => e.type === "history-unverified"), show(apv));
+
+    // DEV-46: approved-history integrity across a line-ending conversion only (core.autocrlf).
+    const crlf = (b: Buffer | string) => Buffer.from(b.toString().replace(/\r?\n/g, "\r\n"));
+    const lfOf = (b: Buffer | string) => Buffer.from(b.toString().replace(/\r\n/g, "\n"));
+    {
+      const h = repo();
+      implemented(h);
+      const fp = verifyApproval(readFileSync(h.plan)).recorded.approved_fingerprint as string;
+      const snap = join(h.root, snapshotRel("BUG-43", fp) as string);
+      const lfSnap = readFileSync(snap);
+      writeFileSync(snap, crlf(lfSnap));
+      const crlfSnap = readFileSync(snap);
+      const got = readApprovedSnapshot(h.root, "BUG-43", fp);
+      check("EOL-H1 an approved-content snapshot checked out with CRLF is still the approved content (read as it is, not rewritten)", got !== null && got.equals(crlfSnap) && readFileSync(snap).equals(crlfSnap));
+      writeFileSync(snap, crlf(lfSnap.toString().replace("never read.", "never  read.")));
+      check("EOL-H1 …a snapshot with any other change does not verify", readApprovedSnapshot(h.root, "BUG-43", fp) === null);
+      writeFileSync(snap, lfSnap);
+      const planLf = readFileSync(h.plan);
+      check("EOL-H2 comparing approved history: the same plan in CRLF moved nothing; a changed earlier section still did", historyMoved(planLf, crlf(planLf), 3).length === 0 && historyMoved(planLf, crlf(planLf.toString().replace("| T1 |", "| T1  |")), 3).length > 0, JSON.stringify(historyMoved(planLf, crlf(planLf), 3)));
+      // An approval given on a CRLF checkout, recovered from Git, where the plan is stored as LF.
+      const crlfFp = approvalFingerprint(crlf(planLf)) as string;
+      rmSync(join(h.root, "docs/bugs/BUG-43/approvals"), { recursive: true });
+      git(h.root, "add", "-A");
+      git(h.root, "commit", "-qm", "plan stored as LF; no snapshots");
+      const rec = recoverApproved(h.root, "BUG-43", crlfFp);
+      check("EOL-H3 content approved as CRLF is recovered from the LF commit Git stores", rec?.source === "git" && lfOf(rec.bytes).equals(lfOf(planLf)), JSON.stringify(rec?.source));
+      check("EOL-H3 …but never for a fingerprint of other content", recoverApproved(h.root, "BUG-43", approvalFingerprint(crlf(planLf.toString().replace("never read.", "never  read."))) as string) === null);
+    }
+    {
+      // v: cycle 2 approved under a recorded history-unverified decision (D1-11..14).
+      const planNow = readFileSync(v.plan);
+      const asCrlf = crlf(planNow);
+      // The approval the decision was recorded against (unrecoverable), so historyCheck takes the
+      // decision's branch — its recorded section anchors — not the snapshot of the newer approval.
+      const decision = (readDisposition(v.root, "BUG-43").events ?? []).find((e: any) => e.type === "history-unverified") as any;
+      const recFp = decision?.state?.recorded_approval as string;
+      const hcLf = historyCheck(v.root, "BUG-43", planNow, recFp, 2);
+      const hcCr = historyCheck(v.root, "BUG-43", asCrlf, recFp, 2);
+      check("EOL-H4 setup: the decision recorded section anchors, and its approval is unrecoverable (the decision's branch is the one taken)", decision?.params?.anchors?.tasks !== undefined && recoverApproved(v.root, "BUG-43", recFp) === null && /history-unverified decision/.test(hcLf.ok ? hcLf.basis : ""), JSON.stringify(hcLf));
+      check("EOL-H4 the history-unverified decision still covers the plan's earlier cycles after LF→CRLF", hcLf.ok === true && hcCr.ok === true, JSON.stringify([hcLf, hcCr]));
+      const moved = historyCheck(v.root, "BUG-43", crlf(planNow.toString().replace("| T1 |", "| T1  |")), recFp, 2);
+      check("EOL-H4 …and a changed earlier cycle is still HISTORY_CHANGED, in CRLF", moved.ok === false && moved.code === "HISTORY_CHANGED", JSON.stringify(moved));
+    }
   }
 
   /* ── 6. close: cancel / abandon, and every authorising helper refuses closed work directly ── */

@@ -1,0 +1,597 @@
+/**
+ * feature-approval.ts
+ *
+ * Content-bound approval for Feature Flow planning documents (0.9.6, DEV-16 B1; contract:
+ * docs/feature-approval-contract.md). A feature document is approved for exactly the content a
+ * human approved, and that content includes its upstream: approving a Detailed Design binds the
+ * content of the Feature Analysis it was written from; approving the plan set binds the Design's.
+ *
+ * Kinds (the bug kind, `bug-work-plan`, stays in work-approval.ts, unchanged):
+ *   feature-analysis    one document                              upstream: none (the source spec is bound through source_link / source_fingerprint)
+ *   dd                  one document                              upstream: the Feature Analysis named by feature_analysis_link
+ *   feature-plan        a SET: Dev Plan + Task Breakdown, named by the breakdown (its dev_plan_link)
+ *                                                                 upstream: the Design named by the breakdown's dd_link
+ *   feature-qa-handoff  registered; its validator arrives with B4b — until then every use is refused
+ *
+ * Content fingerprint = sha256 over the canonical JSON of the payload
+ *   single: { algorithm, body, leading, fields, upstream }
+ *   set:    { algorithm, members: { "dev-plan": { body, leading, fields }, "task-breakdown": { … } }, upstream }
+ * `body` is the sha256 of the bytes after the frontmatter, `leading` of the bytes above it — both read
+ * with every CRLF as LF (canonicalLineEndings; the only equivalence, amended 0.9.6) — `fields`
+ * the kind's bound frontmatter values, `upstream` the upstream document's content fingerprint. No
+ * status, approver, date or approval key is ever in it, so re-approving identical content changes
+ * nothing downstream, while any material change upstream changes every fingerprint below it.
+ * The approval fingerprint of a document IS its content fingerprint. It is computed from content
+ * only, never from where the document is stored (forward-compatible with DEV-32 snapshots).
+ *
+ * Verification order (B0 §6), per document:
+ *   1. structurally invalid for its kind (shape, slug, frontmatter, upstream missing or foreign) → invalid
+ *   2. status is not the kind's approved value                                             → draft
+ *   3. approved value, and none of approved_by / approved_fingerprint / approved_cycle present → legacy_unbound
+ *   4. approved value with any of them present — the bound contract:
+ *        approved_by or approved_fingerprint missing, empty or malformed                  → invalid (APPROVAL_INCOMPLETE …)
+ *        approved_cycle carrying any value (features have no cycles)                       → invalid (APPROVAL_CYCLE_UNEXPECTED)
+ *        approved_fingerprint ≠ the current content fingerprint                            → approval_stale
+ *        otherwise                                                                         → approved
+ * A set is approved only when both members are bound to the set's current fingerprint by the same
+ * approver; one member bound to it and the other not is `partial` — never approved — and running
+ * approve again with the same --fingerprint completes it.
+ *
+ * Approval writes only status, approved_by, approved_fingerprint (inserting a missing key right after
+ * `status:`; approved_cycle, when present, is set to null). The body and the text above the
+ * frontmatter are asserted byte-identical, line endings kept. Each document is replaced through
+ * atomic-file.ts writeAtomic, over exactly the bytes that were checked; for a set the Dev Plan is
+ * written first, and if the breakdown cannot be written the Dev Plan is restored ONLY when it still
+ * holds exactly the bytes this run wrote — otherwise both are left as they are and
+ * ROLLBACK_CONFLICT_PRESERVED names the file. The set then verifies as partial or stale: fail closed.
+ *
+ * The CLI takes the feature's lifecycle lock (lifecycle-lock.ts withFeatureLock) for an approval;
+ * the library functions assume the caller holds it and never take it. Imports no bug module.
+ *
+ * Always exits 0 and prints one JSON object; callers branch on `status`.
+ *
+ *   node --no-warnings scripts/work-approval.ts verify  <path> --kind feature-analysis|dd|feature-plan [--root <dir>]
+ *   node --no-warnings scripts/work-approval.ts approve <path> --kind feature-analysis|dd|feature-plan --by <identity> --fingerprint <approval_fingerprint> [--root <dir>]
+ * (`feature-approval.ts` takes the same arguments.) For feature-plan, <path> is the Task Breakdown.
+ */
+
+import { execFileSync } from "child_process";
+import { lstatSync, readFileSync, realpathSync, statSync } from "fs";
+import { dirname, isAbsolute, relative, resolve, sep } from "path";
+import { CURRENT_SCHEMA_VERSION, splitDocument, splitValueAndComment } from "./migrate-planning-doc.ts";
+import { readFrontmatter, type Frontmatter } from "./task-resume.ts";
+import { detectKind, fieldLine } from "./feature-docs.ts";
+import { FP_HEX, fingerprintPayload, plainIdentityProblem, rewriteFrontmatterValues, sha } from "./approval-core.ts";
+import { writeAtomic, readOrNull } from "./atomic-file.ts";
+import { canonicalLineEndings } from "./line-endings.ts";
+import { FEATURE_SLUG, withFeatureLock } from "./lifecycle-lock.ts";
+import { writeStdout } from "./write-output.ts";
+
+export type FeatureApprovalKind = "feature-analysis" | "dd" | "feature-plan" | "feature-qa-handoff";
+export type Role = "feature-analysis" | "dd" | "dev-plan" | "task-breakdown";
+export type FeatureApprovalStatus = "draft" | "approved" | "approval_stale" | "legacy_unbound" | "partial" | "invalid";
+type Reason = { code: string; message: string; [k: string]: unknown };
+
+const DESIGN = ["design_reference_status", "design_reference_type", "design_reference", "figma_link"] as const;
+
+/** The bound (material) frontmatter fields of each document role — B0 §2.2. Everything else is excluded on purpose (§2.3). */
+export const BOUND_FIELDS: Record<Role, readonly string[]> = {
+  "feature-analysis": ["feature", "source_link", "source_fingerprint", ...DESIGN, "design_reference_fingerprint", "platform", "device_type", "surface", "capability"],
+  dd: ["feature", "feature_analysis_link", "source_fingerprint", ...DESIGN, "platform", "device_type"],
+  "dev-plan": ["feature", "dd_link", ...DESIGN, "platform", "device_type"],
+  "task-breakdown": ["feature", "feature_analysis_link", "source_fingerprint", "dd_link", "dev_plan_link", ...DESIGN, "platform", "device_type"],
+};
+
+interface KindDef {
+  algorithm: string;
+  /** Members in write order; the first one named here is the document the caller points at, except for the set (see primaryRole). */
+  members: readonly Role[];
+  primaryRole: Role | null;
+  approvedStatus: string;
+  /** The upstream kind and the link (on the primary document) that names it. */
+  upstream: { kind: FeatureApprovalKind; link: string } | null;
+  /** False until the package that brings its validator (feature-qa-handoff: B4b). */
+  available: boolean;
+}
+
+export const FEATURE_KINDS: Record<FeatureApprovalKind, KindDef> = {
+  "feature-analysis": { algorithm: "work-approval/feature-analysis/v1", members: ["feature-analysis"], primaryRole: "feature-analysis", approvedStatus: "approved", upstream: null, available: true },
+  dd: { algorithm: "work-approval/dd/v1", members: ["dd"], primaryRole: "dd", approvedStatus: "approved", upstream: { kind: "feature-analysis", link: "feature_analysis_link" }, available: true },
+  "feature-plan": { algorithm: "work-approval/feature-plan/v1", members: ["dev-plan", "task-breakdown"], primaryRole: "task-breakdown", approvedStatus: "approved", upstream: { kind: "dd", link: "dd_link" }, available: true },
+  "feature-qa-handoff": { algorithm: "work-approval/feature-qa-handoff/v1", members: [], primaryRole: null, approvedStatus: "ready-for-qa", upstream: { kind: "feature-plan", link: "task_breakdown_link" }, available: false },
+};
+export const FEATURE_KIND_NAMES: ReadonlySet<string> = new Set(Object.keys(FEATURE_KINDS));
+
+/** The approval-binding keys (B0 §6). Present at all → the bound contract applies. */
+export const BINDING_KEYS = ["approved_by", "approved_fingerprint", "approved_cycle"] as const;
+const NULL_RAW = new Set(["", "null", "~"]);
+const DOC_MAX_BYTES = 2 * 1024 * 1024;
+
+/* --------------------------------------------------------------- loading */
+
+export interface Member {
+  role: Role;
+  abs: string;
+  rel: string;
+  buf: Buffer;
+  fm: Frontmatter;
+  /** Frontmatter keys present, and their raw value text (comment removed, quotes kept). */
+  raw: Record<string, string>;
+  leading: Buffer;
+}
+
+type Load = { ok: true; m: Member } | { ok: false; reason: Reason };
+
+/** Buffers to use instead of the file on disk, keyed by absolute real path — for the approval self-check. */
+export type Overrides = Map<string, Buffer>;
+
+/**
+ * `p` (absolute, or relative to root) as a regular file inside root, by its physical path. The
+ * native realpath canonicalises every spelling of one place — letter case on a case-insensitive
+ * volume, a Windows 8.3 short name — so the root git reports and a path given in another spelling
+ * still compare (the 0.9.5 lockDir lesson); the plain realpath keeps the spelling it was given.
+ */
+function contained(root: string, p: string): { abs: string; rel: string } | null {
+  try {
+    const realRoot = realpathSync.native(root);
+    const abs = realpathSync.native(isAbsolute(p) ? p : resolve(realRoot, p));
+    const rel = relative(realRoot, abs);
+    if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) return null;
+    const st = statSync(abs);
+    if (!st.isFile() || st.size > DOC_MAX_BYTES) return null;
+    return { abs, rel: rel.split(sep).join("/") };
+  } catch {
+    return null;
+  }
+}
+
+const fits = (shape: string | null, role: Role): boolean => shape === role || (shape === "fa-or-plan" && (role === "feature-analysis" || role === "dev-plan"));
+
+/** One planning document in the role given, structurally checked; never a guess about its role. */
+export function loadMember(root: string, p: string, role: Role, overrides?: Overrides): Load {
+  const where = contained(root, p);
+  if (where === null) return { ok: false, reason: { code: "DOCUMENT_UNREADABLE", message: `${p} is not a regular file inside the repository`, path: p, role } };
+  const buf = overrides?.get(where.abs) ?? readFileSync(where.abs);
+  const split = splitDocument(buf);
+  if ("error" in split) return { ok: false, reason: { code: "FRONTMATTER_INVALID", message: `${where.rel}: ${split.error}`, path: where.rel, role } };
+  const fm = readFrontmatter(buf);
+  if (fm === null) return { ok: false, reason: { code: "FRONTMATTER_INVALID", message: `${where.rel} has no readable frontmatter`, path: where.rel, role } };
+  const shape = detectKind(fm);
+  if (!fits(shape, role)) return { ok: false, reason: { code: "KIND_MISMATCH", message: `${where.rel} is not a ${role} (its frontmatter reads as ${shape ?? "no planning document"})`, path: where.rel, role } };
+  if (!FEATURE_SLUG.test(fm.feature ?? "")) return { ok: false, reason: { code: "FEATURE_INVALID", message: `${where.rel}: feature ${JSON.stringify(fm.feature)} is not a feature slug`, path: where.rel, role } };
+  const raw: Record<string, string> = {};
+  for (const line of split.inner) {
+    const m = /^([A-Za-z_][A-Za-z0-9_-]*):(.*)$/.exec(line);
+    if (m) raw[m[1]] = splitValueAndComment(m[2]).value.trim();
+  }
+  return { ok: true, m: { role, abs: where.abs, rel: where.rel, buf, fm, raw, leading: split.leading } };
+}
+
+/**
+ * The Feature approval content fingerprint reads `body` and `leading` with every CRLF as LF — the
+ * only equivalence (0.9.6 amendment; the rule lives in line-endings.ts). Never used for the bytes
+ * written, the byte-identity assertions of an approval write, compare-before-write, the Bug Work Plan
+ * fingerprint or the SHARED-013 `source_fingerprint` (fingerprintBody).
+ */
+export { canonicalLineEndings };
+
+const memberPayload = (m: Member) => {
+  const fields: Record<string, string | null> = {};
+  for (const f of BOUND_FIELDS[m.role]) fields[f] = m.fm[f] ?? null;
+  const split = splitDocument(m.buf);
+  // loadMember already refused a document without a frontmatter block, so the split succeeds.
+  const body = "error" in split ? m.buf : split.body;
+  return { body: sha(canonicalLineEndings(body)), leading: sha(canonicalLineEndings(m.leading)), fields };
+};
+
+/* ------------------------------------------------------- content fingerprint */
+
+export interface Content {
+  ok: true;
+  kind: FeatureApprovalKind;
+  feature: string;
+  members: Member[];
+  payload: Record<string, unknown>;
+  fingerprint: string;
+  upstream: { kind: FeatureApprovalKind; path: string; fingerprint: string } | null;
+}
+type ContentResult = Content | { ok: false; reasons: Reason[] };
+
+/** The kind's documents, loaded from `path` (for feature-plan: the Task Breakdown). */
+function loadKind(root: string, kind: FeatureApprovalKind, path: string, overrides?: Overrides): { ok: true; members: Member[] } | { ok: false; reasons: Reason[] } {
+  const def = FEATURE_KINDS[kind];
+  if (kind !== "feature-plan") {
+    const l = loadMember(root, path, def.primaryRole as Role, overrides);
+    return l.ok ? { ok: true, members: [l.m] } : { ok: false, reasons: [l.reason] };
+  }
+  const tb = loadMember(root, path, "task-breakdown", overrides);
+  if (!tb.ok) return { ok: false, reasons: [tb.reason] };
+  const link = tb.m.fm.dev_plan_link;
+  if (!link) return { ok: false, reasons: [{ code: "SET_MEMBER_MISSING", message: `${tb.m.rel} names no dev_plan_link — the plan set needs both documents` }] };
+  const plan = loadMember(root, link, "dev-plan", overrides);
+  if (!plan.ok) return { ok: false, reasons: [{ ...plan.reason, code: plan.reason.code === "DOCUMENT_UNREADABLE" ? "SET_MEMBER_MISSING" : plan.reason.code }] };
+  if (plan.m.fm.feature !== tb.m.fm.feature) return { ok: false, reasons: [{ code: "SET_FEATURE_MISMATCH", message: `${plan.m.rel} is for feature ${plan.m.fm.feature}, ${tb.m.rel} for ${tb.m.fm.feature}` }] };
+  // Both documents must be derived from the same Design.
+  const a = tb.m.fm.dd_link ? contained(root, tb.m.fm.dd_link) : null;
+  const b = plan.m.fm.dd_link ? contained(root, plan.m.fm.dd_link) : null;
+  if (a === null || b === null || a.abs !== b.abs) return { ok: false, reasons: [{ code: "SET_LINK_MISMATCH", message: `the Dev Plan's dd_link (${plan.m.fm.dd_link ?? "none"}) and the Task Breakdown's (${tb.m.fm.dd_link ?? "none"}) do not name the same Design` }] };
+  return { ok: true, members: [plan.m, tb.m] };
+}
+
+/**
+ * The content fingerprint of a kind's documents: content and upstream content only (no approval data).
+ * Invalid when a document is not structurally the kind, or its upstream is missing, not the upstream
+ * kind, or for another feature — never approved.
+ */
+export function contentFingerprint(root: string, kind: FeatureApprovalKind, path: string, overrides?: Overrides, depth = 0): ContentResult {
+  const def = FEATURE_KINDS[kind];
+  if (!def) return { ok: false, reasons: [{ code: "UNKNOWN_KIND", message: `no feature approval contract for kind "${kind}"` }] };
+  if (!def.available) return { ok: false, reasons: [{ code: "KIND_NOT_AVAILABLE", message: `the ${kind} approval arrives with a later package (DEV-16 B4b); nothing is verified or approved as ${kind} yet` }] };
+  const loaded = loadKind(root, kind, path, overrides);
+  if (!loaded.ok) return loaded;
+  const members = loaded.members;
+  const primary = members[members.length - 1];
+  const feature = primary.fm.feature as string;
+  let upstream: Content["upstream"] = null;
+  if (def.upstream !== null) {
+    const link = primary.fm[def.upstream.link];
+    if (!link) return { ok: false, reasons: [{ code: "UPSTREAM_MISSING", message: `${primary.rel} names no ${def.upstream.link}, so its upstream ${def.upstream.kind} cannot be bound` }] };
+    if (depth > 4) return { ok: false, reasons: [{ code: "UPSTREAM_INVALID", message: "the upstream chain is deeper than the Feature Flow allows" }] };
+    const up = contentFingerprint(root, def.upstream.kind, link, overrides, depth + 1);
+    if (!up.ok) {
+      const missing = up.reasons.some((r) => r.code === "DOCUMENT_UNREADABLE");
+      return { ok: false, reasons: [{ code: missing ? "UPSTREAM_MISSING" : "UPSTREAM_INVALID", message: `${primary.rel}: its upstream ${def.upstream.kind} (${link}) ${missing ? "does not exist" : "is not valid"}`, upstream: up.reasons }] };
+    }
+    if (up.feature !== feature) return { ok: false, reasons: [{ code: "UPSTREAM_FEATURE_MISMATCH", message: `${primary.rel} is for feature ${feature}, but its upstream ${link} is for ${up.feature}` }] };
+    upstream = { kind: def.upstream.kind, path: up.members[up.members.length - 1].rel, fingerprint: up.fingerprint };
+  }
+  const payload: Record<string, unknown> =
+    kind === "feature-plan"
+      ? { algorithm: def.algorithm, members: { "dev-plan": memberPayload(members[0]), "task-breakdown": memberPayload(members[1]) }, upstream: upstream?.fingerprint ?? null }
+      : { algorithm: def.algorithm, ...memberPayload(members[0]), upstream: upstream?.fingerprint ?? null };
+  return { ok: true, kind, feature, members, payload, fingerprint: fingerprintPayload(payload), upstream };
+}
+
+/* ---------------------------------------------------------------- verify */
+
+type MemberState = { state: "draft" | "legacy" | "bound" | "invalid"; reasons: Reason[]; recorded: Record<string, string | null> };
+
+function memberState(m: Member, approvedStatus: string, fingerprint: string): MemberState & { stale?: boolean } {
+  const recorded = { status: m.fm.status ?? null, approved_by: m.fm.approved_by ?? null, approved_fingerprint: m.fm.approved_fingerprint ?? null, approved_cycle: m.fm.approved_cycle ?? null };
+  if (recorded.status !== approvedStatus) return { state: "draft", reasons: [{ code: "NOT_APPROVED", message: `${m.rel}: status is ${recorded.status ?? "unset"}` }], recorded };
+  if (!BINDING_KEYS.some((k) => k in m.raw)) {
+    return { state: "legacy", reasons: [{ code: "LEGACY_UNBOUND", message: `${m.rel}: status is ${approvedStatus} with no approval binding (written before 0.9.6, or set by hand) — it needs reconfirmation; it is never treated as approved` }], recorded };
+  }
+  const bad: Reason[] = [];
+  if (!recorded.approved_by) bad.push({ code: "APPROVAL_INCOMPLETE", message: `${m.rel}: status is ${approvedStatus} but approved_by is empty`, field: "approved_by" });
+  else if (plainIdentityProblem(recorded.approved_by) !== null) bad.push({ code: "APPROVER_INVALID", message: `${m.rel}: approved_by ${JSON.stringify(recorded.approved_by)} is not a plain identity` });
+  if (!recorded.approved_fingerprint) bad.push({ code: "APPROVAL_INCOMPLETE", message: `${m.rel}: status is ${approvedStatus} but approved_fingerprint is empty`, field: "approved_fingerprint" });
+  else if (!FP_HEX.test(recorded.approved_fingerprint)) bad.push({ code: "APPROVAL_FINGERPRINT_MALFORMED", message: `${m.rel}: approved_fingerprint is not sha256:<64 hex>` });
+  if ("approved_cycle" in m.raw && !NULL_RAW.has(m.raw.approved_cycle)) bad.push({ code: "APPROVAL_CYCLE_UNEXPECTED", message: `${m.rel}: approved_cycle is ${m.raw.approved_cycle} — a feature approval has no cycle; only absent or null is valid` });
+  if (bad.length) return { state: "invalid", reasons: bad, recorded };
+  return { state: "bound", reasons: [], recorded, stale: recorded.approved_fingerprint !== fingerprint };
+}
+
+/** Read-only verification of a feature kind. Never writes. */
+export function verifyFeatureApproval(root: string, kind: FeatureApprovalKind, path: string, overrides?: Overrides): Record<string, any> {
+  const def = FEATURE_KINDS[kind];
+  if (!def) return { ok: false, status: "invalid", kind, approval_fingerprint: null, reasons: [{ code: "UNKNOWN_KIND", message: `no feature approval contract for kind "${kind}" (known: ${Object.keys(FEATURE_KINDS).join(", ")})` }] };
+  const c = contentFingerprint(root, kind, path, overrides);
+  if (!c.ok) return { ok: false, status: "invalid", kind, approval_fingerprint: null, reasons: c.reasons };
+  const base = { kind, feature: c.feature, approval_fingerprint: c.fingerprint, upstream: c.upstream };
+  const states = c.members.map((m) => ({ m, s: memberState(m, def.approvedStatus, c.fingerprint) }));
+  const out = (status: FeatureApprovalStatus, reasons: Reason[]) => ({
+    ok: status === "approved",
+    status,
+    ...base,
+    reasons,
+    ...(kind === "feature-plan"
+      ? { members: Object.fromEntries(states.map(({ m, s }) => [m.role, { path: m.rel, state: s.stale ? "stale" : s.state, recorded: s.recorded }])) }
+      : { path: c.members[0].rel, recorded: states[0].s.recorded }),
+  });
+
+  const invalid = states.filter(({ s }) => s.state === "invalid");
+  if (invalid.length) return out("invalid", invalid.flatMap(({ s }) => s.reasons));
+
+  if (states.length === 1) {
+    const s = states[0].s;
+    if (s.state === "draft") return out("draft", s.reasons);
+    if (s.state === "legacy") return out("legacy_unbound", s.reasons);
+    if (s.stale) return out("approval_stale", [{ code: "APPROVAL_FINGERPRINT_MISMATCH", message: `${c.members[0].rel}: approved_fingerprint ${s.recorded.approved_fingerprint} does not match the current ${c.fingerprint} — the approved content, a bound field or its upstream changed` }]);
+    return out("approved", []);
+  }
+
+  // The plan set: approved only when both are bound to this fingerprint by the same approver.
+  const bound = states.filter(({ s }) => s.state === "bound");
+  const current = bound.filter(({ s }) => !s.stale);
+  const all = states.flatMap(({ s }) => s.reasons);
+  if (bound.length === 0) {
+    if (states.every(({ s }) => s.state === "legacy")) return out("legacy_unbound", all);
+    return out("draft", all.length ? all : [{ code: "NOT_APPROVED", message: "the plan set is not approved" }]);
+  }
+  if (current.length === 2) {
+    if (current[0].s.recorded.approved_by === current[1].s.recorded.approved_by) return out("approved", []);
+    return out("partial", [{ code: "SET_PARTIAL", message: `the plan set is bound to the current content but by two approvers (${current.map(({ s }) => s.recorded.approved_by).join(", ")}) — an approval was interrupted; approve again to complete it` }]);
+  }
+  if (current.length === 1) {
+    const other = states.find((x) => x !== current[0]) as (typeof states)[number];
+    return out("partial", [{ code: "SET_PARTIAL", message: `${current[0].m.rel} is approved for the current plan set but ${other.m.rel} is not (${other.s.stale ? "stale" : other.s.state}) — an approval was interrupted; approve again with the same --fingerprint to complete it; until then nothing in the set is approved` }]);
+  }
+  return out("approval_stale", [{ code: "APPROVAL_FINGERPRINT_MISMATCH", message: `the plan set changed since it was approved (current ${c.fingerprint}) — its content, a bound field or its upstream Design` }]);
+}
+
+/* --------------------------------------------------------------- approve */
+
+function refuse(code: string, message: string, extra: Record<string, unknown> = {}): Record<string, any> {
+  return { ok: false, status: "invalid", code, error: message, changed: false, ...extra };
+}
+
+/** Repairable by an approval (the approval keys themselves), as opposed to content that is not the kind. */
+const KEY_REASONS = new Set(["APPROVAL_INCOMPLETE", "APPROVER_INVALID", "APPROVAL_FINGERPRINT_MALFORMED", "APPROVAL_CYCLE_UNEXPECTED"]);
+
+export interface ApproveOptions {
+  by?: string;
+  fingerprint?: string;
+  /** The feature whose lock the caller holds; the document must still name exactly it. */
+  feature?: string;
+  /** Test seam: called before each document is replaced (role, absolute path). */
+  beforeWrite?: (role: Role, abs: string) => void;
+}
+
+/**
+ * Approves a feature kind for the content the human was shown (--fingerprint, from `verify`).
+ * The caller holds the feature's lock. Refuses, writing nothing, when: the approver is not a plain
+ * identity; the kind is unknown or not available yet; a document is not structurally its kind; a
+ * document is not at the current doc_schema_version (migrate first); the fingerprint is missing,
+ * malformed or not the current content's; the upstream is not approved (bound).
+ */
+export function approveFeature(root: string, kind: FeatureApprovalKind, path: string, options: ApproveOptions): Record<string, any> {
+  const who = plainIdentityProblem(options.by);
+  if (who !== null) return refuse(who.code, who.message);
+  const by = options.by as string;
+  const def = FEATURE_KINDS[kind];
+  if (!def) return refuse("UNKNOWN_KIND", `no feature approval contract for kind "${kind}"`);
+  if (!def.available) return refuse("KIND_NOT_AVAILABLE", `the ${kind} approval arrives with a later package (DEV-16 B4b); nothing was approved`);
+
+  const now = verifyFeatureApproval(root, kind, path);
+  if (now.status === "invalid" && !now.reasons.every((r: Reason) => KEY_REASONS.has(r.code))) {
+    return refuse(now.reasons[0].code, `${now.reasons[0].message} — nothing was approved`, { reasons: now.reasons });
+  }
+  const c = contentFingerprint(root, kind, path) as Content;
+  if (options.feature !== undefined && c.feature !== options.feature) {
+    return refuse("FEATURE_CHANGED", `the document now names feature ${c.feature}, not ${options.feature} whose lock is held — nothing was approved; run it again`);
+  }
+  for (const m of c.members) {
+    const want = String(CURRENT_SCHEMA_VERSION[m.role]);
+    if (m.fm.doc_schema_version !== want) {
+      return refuse("SCHEMA_NOT_CURRENT", `${m.rel} is at doc_schema_version ${m.fm.doc_schema_version ?? "none"}, not the current ${want} — migrate it first (the planning-doc-migration skill); a bound approval exists only on a current-schema document; nothing was approved`, { path: m.rel, route: "planning-doc-migration" });
+    }
+  }
+  if (options.fingerprint === undefined || options.fingerprint === "") {
+    return refuse("FINGERPRINT_REQUIRED", "approval needs --fingerprint <approval_fingerprint>: the fingerprint `verify` reports for the content shown to the approver — so only that exact content can be approved; nothing was approved", { route: `work-approval.ts verify <path> --kind ${kind}`, approval_fingerprint: c.fingerprint });
+  }
+  if (!FP_HEX.test(options.fingerprint)) return refuse("FINGERPRINT_INVALID", `--fingerprint must be sha256:<64 hex>, not ${JSON.stringify(options.fingerprint)}`);
+  if (options.fingerprint !== c.fingerprint) {
+    return refuse("FINGERPRINT_MISMATCH", `the documents are not the content that was presented: their approval fingerprint is ${c.fingerprint}, not ${options.fingerprint} — present them again and ask again; nothing was approved`, { approval_fingerprint: c.fingerprint });
+  }
+  if (def.upstream !== null && c.upstream !== null) {
+    const up = verifyFeatureApproval(root, c.upstream.kind, c.upstream.path);
+    if (up.status !== "approved") {
+      return refuse("UPSTREAM_NOT_APPROVED", `the upstream ${c.upstream.kind} ${c.upstream.path} is ${up.status}, not approved — ${up.status === "legacy_unbound" ? "reconfirm it" : "approve it"} first; nothing was approved`, { upstream: { kind: c.upstream.kind, path: c.upstream.path, status: up.status } });
+    }
+  }
+
+  const result = (changed: boolean, written: string[]) => ({
+    ok: true,
+    status: "approved" as FeatureApprovalStatus,
+    kind,
+    feature: c.feature,
+    changed,
+    approval_fingerprint: c.fingerprint,
+    approved_by: by,
+    written,
+    previous: now.status === "approved" || now.status === "approval_stale" || now.status === "partial" ? now.status : null,
+  });
+  if (now.status === "approved" && c.members.every((m) => m.fm.approved_by === by)) return result(false, []);
+
+  // The new bytes of each member, from exactly the bytes verified above.
+  const targets: Array<{ m: Member; out: Buffer }> = [];
+  for (const m of c.members) {
+    const values: Record<string, string> = { status: def.approvedStatus, approved_by: by, approved_fingerprint: c.fingerprint };
+    if ("approved_cycle" in m.raw) values.approved_cycle = "null";
+    const rw = rewriteFrontmatterValues(m.buf, values, { insertAfter: "status" });
+    if (!rw.ok) return refuse(rw.code, `${m.rel}: ${rw.message} — nothing was written`);
+    targets.push({ m, out: rw.buf });
+  }
+  const overrides: Overrides = new Map(targets.map((t) => [t.m.abs, t.out]));
+  const self = verifyFeatureApproval(root, kind, path, overrides);
+  if (self.status !== "approved" || self.approval_fingerprint !== c.fingerprint) {
+    return refuse("APPROVAL_SELF_CHECK", `the rewritten documents do not verify as approved (${self.status}) — nothing was written`);
+  }
+
+  // Write in member order (Dev Plan first). Undo only what this run wrote, and only if untouched since.
+  const written: Array<{ m: Member; out: Buffer }> = [];
+  for (const t of targets) {
+    if (t.out.equals(t.m.buf)) continue;
+    options.beforeWrite?.(t.m.role, t.m.abs);
+    const w = writeAtomic(t.m.abs, t.out, { expect: t.m.buf });
+    if (w.ok) {
+      written.push(t);
+      continue;
+    }
+    const rollback: Array<Record<string, unknown>> = [];
+    for (const done of [...written].reverse()) {
+      const r = writeAtomic(done.m.abs, done.m.buf, { expect: done.out });
+      if (r.ok) rollback.push({ path: done.m.rel, outcome: "RESTORED" });
+      else if (r.code === "CONTENT_CHANGED") rollback.push({ path: done.m.rel, outcome: "ROLLBACK_CONFLICT_PRESERVED", message: `${done.m.rel} was changed by someone else after this approval wrote it — that change is kept, not rolled back; the plan set does not verify as approved` });
+      else rollback.push({ path: done.m.rel, outcome: "ROLLBACK_FAILED", message: r.message });
+    }
+    const conflict = rollback.some((r) => r.outcome !== "RESTORED");
+    return refuse(conflict ? "ROLLBACK_CONFLICT_PRESERVED" : w.code, `${t.m.rel}: ${w.message}${written.length ? (conflict ? " — an earlier document of the set could not be restored (see rollback); nothing in the set verifies as approved" : " — the documents already written were restored") : ""}`, { failed: t.m.rel, rollback });
+  }
+  return result(written.length > 0, written.map((t) => t.m.rel));
+}
+
+/* ------------------------------------------------------- approval request (B2) */
+
+/**
+ * What a Feature Flow command shows the developer, and the one command it runs on their answer
+ * (0.9.6, DEV-16 B2). Built here, from the verification, so every command asks the same question
+ * for the same state and nobody composes an approval call by hand:
+ *
+ *   mode        approve (draft) · re-approve (stale, or approval keys not written by an approval) ·
+ *               reconfirm (legacy_unbound) · complete (a partial plan set)
+ *   question    the exact text to show, verbatim — it names the documents and the one answer that approves
+ *   answer      "Approve, as <your name>" or "Reconfirm, as <your name>"; anything else is not approval
+ *   command     the approval, written as ONE simple command with every path literal (absolute, `/`
+ *               separators, double-quoted) — no shell variable, wrapper or substitution — so the
+ *               Platform Guardian can read exactly which decision, by whom, on what (0.9.6 field QA
+ *               finding A). The only part the command fills in is `<your name>`, from the answer.
+ *               null (with `command_unavailable`) when a path holds a character that cannot be
+ *               written that way safely; the approval is then not offered.
+ *
+ * DEV-41 seam: B2q adds the questions a stage depends on to this object (`questions`), from the
+ * questions helper; nothing here computes them.
+ * Returns null when the kind is approved, or when it cannot be approved as it is (structurally
+ * invalid — the reasons say why; the route is to regenerate or repair the document, not to approve).
+ */
+export interface ApprovalRequest {
+  kind: FeatureApprovalKind;
+  feature: string;
+  mode: "approve" | "re-approve" | "reconfirm" | "complete";
+  approval_status: FeatureApprovalStatus;
+  approval_fingerprint: string;
+  documents: Array<{ role: Role; path: string; where: string }>;
+  question: string;
+  answer: string;
+  command: string | null;
+  command_unavailable?: string;
+  /**
+   * Documents below the current doc_schema_version. A bound approval exists only on a current-schema
+   * document, so these are migrated first (the planning-doc-migration skill: frontmatter only, never
+   * approval); `command` is then null, and the request is asked for again after the migration — its
+   * fingerprint is the migrated content's.
+   */
+  migrate_first?: Array<{ path: string; kind: Role; doc_schema_version: string | null; current: number }>;
+}
+
+const LABEL: Record<string, { name: string; plural: boolean }> = {
+  "feature-analysis": { name: "Feature Analysis", plural: false },
+  dd: { name: "Detailed Design", plural: false },
+  "feature-plan": { name: "Dev Plan and Task Breakdown", plural: true },
+};
+const UPSTREAM_LABEL: Record<string, string> = { dd: "Feature Analysis", "feature-plan": "Detailed Design" };
+/** The approval helper, by its absolute path with `/` separators — a literal Guardian can read. */
+export const WORK_APPROVAL_SCRIPT = resolve(import.meta.dirname ?? dirname(new URL(import.meta.url).pathname), "work-approval.ts").split(sep).join("/");
+const UNSAFE_IN_COMMAND = /["$`\\\r\n%!]/;
+
+export function approvalRequest(root: string, kind: FeatureApprovalKind, path: string, verified?: Record<string, any>): ApprovalRequest | null {
+  const v = verified ?? verifyFeatureApproval(root, kind, path);
+  if (v.status === "approved") return null;
+  if (v.status === "invalid" && !(v.reasons ?? []).every((r: Reason) => KEY_REASONS.has(r.code))) return null;
+  const c = contentFingerprint(root, kind, path);
+  if (!c.ok) return null;
+  const label = LABEL[kind];
+  const it = label.plural ? "them" : "it";
+  const stands = label.plural ? "both as they stand" : "it as it stands";
+  const documents = c.members.map((m) => ({ role: m.role, path: m.rel, where: `${m.rel}:${fieldLine(m.buf, "status") ?? 1}` }));
+  const paths = documents.map((d) => d.path).join(" and ");
+  const others = `Any other reply — including "yes", "ok" or "continue" — leaves ${it} ${v.status === "legacy_unbound" ? "unconfirmed" : "unapproved"}.`;
+  let mode: ApprovalRequest["mode"];
+  let question: string;
+  if (v.status === "legacy_unbound") {
+    mode = "reconfirm";
+    question = `The ${label.name} for "${c.feature}" (${paths}) ${label.plural ? "are" : "is"} marked approved, but that approval was given before content-bound approval (0.9.6) and records no content, so ${label.plural ? "they are" : "it is"} not treated as approved. Review ${it} and reconfirm ${stands}? To reconfirm, reply: Reconfirm, as <your name>. ${others} Content and task progress are kept as they are.`;
+  } else if (v.status === "partial") {
+    mode = "complete";
+    const m = v.members as Record<string, { path: string; state: string }>;
+    const done = Object.values(m).filter((x) => x.state === "bound").map((x) => x.path);
+    const open = Object.values(m).filter((x) => x.state !== "bound").map((x) => x.path);
+    question = done.length && open.length
+      ? `The approval of the Dev Plan and Task Breakdown for "${c.feature}" was interrupted: ${done.join(" and ")} is approved, ${open.join(" and ")} is not. Complete it for both documents as they stand? To approve, reply: Approve, as <your name>. ${others}`
+      : `The Dev Plan and Task Breakdown for "${c.feature}" (${paths}) carry approvals by two different people, so neither is approved. Approve both as they stand? To approve, reply: Approve, as <your name>. ${others}`;
+  } else if (v.status === "approval_stale") {
+    mode = "re-approve";
+    const who = [...new Set(c.members.map((m) => m.fm.approved_by).filter(Boolean))].join(" and ");
+    const what = UPSTREAM_LABEL[kind]
+      ? label.plural ? `their content, a bound field or the ${UPSTREAM_LABEL[kind]} they were written from` : `its content, a bound field or the ${UPSTREAM_LABEL[kind]} it was written from`
+      : "its content or a bound field";
+    question = `The ${label.name} for "${c.feature}" changed since ${who || "it was"} approved ${it}: ${what} is no longer what was approved. Review the current version (${paths}). Do you approve ${stands} now? To approve, reply: Approve, as <your name>. ${others}`;
+  } else if (v.status === "invalid") {
+    mode = "re-approve";
+    question = `The ${label.name} for "${c.feature}" (${paths}) carries approval fields that were not written by an approval (${(v.reasons as Reason[]).map((r) => r.code).join(", ")}), so ${label.plural ? "they are" : "it is"} not approved. Review ${it}. Do you approve ${stands}? To approve, reply: Approve, as <your name>. ${others}`;
+  } else {
+    mode = "approve";
+    question = `The ${label.name} for "${c.feature}" ${label.plural ? "are" : "is"} ready for your review: ${paths}. Do you approve ${stands}? To approve, reply: Approve, as <your name>. ${others}`;
+  }
+  const answer = mode === "reconfirm" ? "Reconfirm, as <your name>" : "Approve, as <your name>";
+  const migrate = c.members.filter((m) => m.fm.doc_schema_version !== String(CURRENT_SCHEMA_VERSION[m.role])).map((m) => ({ path: m.rel, kind: m.role, doc_schema_version: m.fm.doc_schema_version ?? null, current: CURRENT_SCHEMA_VERSION[m.role] }));
+  const primary = c.members[c.members.length - 1].abs.split(sep).join("/");
+  const unsafe = [WORK_APPROVAL_SCRIPT, primary].find((p) => UNSAFE_IN_COMMAND.test(p));
+  const command = unsafe === undefined && migrate.length === 0 ? `node --no-warnings "${WORK_APPROVAL_SCRIPT}" approve "${primary}" --kind ${kind} --by "<your name>" --fingerprint ${c.fingerprint}` : null;
+  return {
+    kind,
+    feature: c.feature,
+    mode,
+    approval_status: v.status,
+    approval_fingerprint: c.fingerprint,
+    documents,
+    question,
+    answer,
+    command,
+    ...(unsafe !== undefined ? { command_unavailable: `${unsafe} contains a character that cannot be written into a literal command safely — the approval is not offered; move the document or the plugin to a plain path` } : {}),
+    ...(migrate.length ? { migrate_first: migrate } : {}),
+  };
+}
+
+/* --------------------------------------------------------------------- CLI */
+
+/** The repository root for a document: --root, else the git top level of the document's directory. */
+export function resolveRoot(path: string, rootFlag?: string): string | null {
+  try {
+    if (rootFlag) return realpathSync.native(rootFlag);
+    const top = execFileSync("git", ["-C", dirname(resolve(path)), "rev-parse", "--show-toplevel"], { stdio: ["ignore", "pipe", "ignore"] }).toString().trim();
+    return top ? realpathSync.native(top) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The CLI for the feature kinds — reached from work-approval.ts (--kind <feature kind>) or directly. Returns the JSON object to print. */
+export function featureCli(args: string[]): Record<string, any> {
+  const flag = (name: string): string | undefined => {
+    const i = args.indexOf(`--${name}`);
+    return i !== -1 ? args[i + 1] : undefined;
+  };
+  const [cmd, path] = args;
+  const kind = (flag("kind") ?? "") as FeatureApprovalKind;
+  const usage = "usage: work-approval.ts verify <path> --kind feature-analysis|dd|feature-plan [--root <dir>] | approve <path> --kind … --by <identity> --fingerprint <approval_fingerprint> [--root <dir>]";
+  if (cmd !== "verify" && cmd !== "approve") return refuse("UNKNOWN_COMMAND", usage);
+  if (!path || path.startsWith("--")) return refuse("MISSING_ARGUMENT", `${cmd} needs <path>`);
+  if (!FEATURE_KIND_NAMES.has(kind)) return refuse("UNKNOWN_KIND", `no feature approval contract for kind "${kind}"`);
+  const abs = resolve(path);
+  try {
+    if (!lstatSync(abs).isFile()) return { path, ...refuse("UNREADABLE", `not a regular file: ${path}`) };
+  } catch {
+    return { path, ...refuse("UNREADABLE", `file not found: ${path}`) };
+  }
+  const root = resolveRoot(abs, flag("root"));
+  if (root === null) return { path, ...refuse("ROOT_UNRESOLVED", `${path} is not inside a Git repository and no --root was given — Feature Flow approval needs a Git repository`) };
+  if (cmd === "verify") return { path, ...verifyFeatureApproval(root, kind, abs) };
+  // The feature named by the document decides the lock. It is re-checked under the lock.
+  const pre = readOrNull(abs);
+  const slug = pre === null ? null : (readFrontmatter(pre)?.feature ?? null);
+  if (slug === null || !FEATURE_SLUG.test(slug)) {
+    const v = verifyFeatureApproval(root, kind, abs);
+    return { path, ...refuse(v.reasons?.[0]?.code ?? "FEATURE_INVALID", `${v.reasons?.[0]?.message ?? "the document names no feature"} — nothing was approved`) };
+  }
+  const r = withFeatureLock(root, slug, "work-approval approve", () => approveFeature(root, kind, abs, { by: flag("by"), fingerprint: flag("fingerprint"), feature: slug }));
+  if ("outcome" in r && (r as any).ok === false) return { path, ...refuse(String((r as any).outcome), String((r as any).reason), { lock: r }) };
+  return { path, ...(r as Record<string, any>) };
+}
+
+const invokedDirectly = typeof process !== "undefined" && process.argv[1] !== undefined && /feature-approval\.ts$/.test(realpathSync(process.argv[1]));
+if (invokedDirectly) {
+  writeStdout(JSON.stringify(featureCli(process.argv.slice(2)), null, 2) + "\n");
+  process.exit(0);
+}

@@ -432,6 +432,73 @@ try {
     check("CLI verify", run(["verify", r.work, "--root", r.root]).json?.status === "ready-for-qa");
     check("CLI an unknown command is refused, exit 0", run(["frobnicate"]).code === 0 && run(["frobnicate"]).json?.ok === false);
   }
+
+  /* ── DEV-46: the whole Bug lifecycle across a real Git line-ending round trip ── */
+  {
+    const WA = await import("./work-approval.ts");
+    const BR = await import("./bug-review.ts");
+    const BV = await import("./bug-verification.ts");
+    const BI = await import("./bug-implementation.ts");
+    const e = repo();
+    GEN(e);
+    check("EOL setup: a QA handoff approved for QA (the end of a cycle)", APP(e, "dana", [K(e).majors[0].id])?.ok === true);
+    git(e.root, "add", "-A");
+    git(e.root, "commit", "-qm", "the whole cycle");
+    const verdicts = (root: string) => {
+      const r = { root, work: e.work };
+      const v = (x: any) => [x?.ok, x?.status ?? x?.outcome, (x?.reasons ?? x?.blockers ?? x?.stale_reasons ?? []).map((q: any) => q.code ?? q.id ?? q)];
+      return {
+        plan: v(WA.verifyApproval(readFileSync(join(root, "docs/bugs/BUG-43/bug-work-plan.md")))),
+        review: v(BR.verifyReviewRecord(r)),
+        verification: v(BV.checkVerification(r)),
+        handoff: v(VER(r)),
+        gate: v(K(r)),
+        status: v(BI.bugWorkStatus(r)),
+      };
+    };
+    const tracked = (root: string) => git(root, "ls-files").split("\n").filter(Boolean);
+    const allBytes = (root: string) => sha(tracked(root).map((f) => `${f}\0${sha(readFileSync(join(root, f)))}`).join("\n"));
+    const want = verdicts(e.root);
+    check("EOL setup: on LF every gate is through — approved, fresh, passed, ready-for-qa, complete", JSON.stringify(want) === JSON.stringify({ plan: [true, "approved", []], review: [true, "fresh", []], verification: [true, "passed", []], handoff: [true, "ready-for-qa", []], gate: [true, "HANDOFF_READY_FOR_QA", []], status: [true, "BUG_CYCLE_COMPLETE", []] }), JSON.stringify(want));
+
+    // LF → CRLF: the cycle made on macOS/Linux, checked out on Windows (core.autocrlf=true).
+    const win = join(TMP, "eol-win");
+    execFileSync("git", ["-c", "core.autocrlf=true", "clone", "-q", "-b", "fix/bug", e.root, win]);
+    git(win, "config", "core.autocrlf", "true");
+    const md = tracked(win).filter((f) => f.endsWith(".md"));
+    check("EOL LF→CRLF: Git really converted every Markdown record and plan to CRLF", md.length >= 5 && md.every((f) => { const t = readFileSync(join(win, f), "latin1"); return t.includes("\r\n") && !/[^\r]\n/.test(t); }), JSON.stringify(md));
+    const before = allBytes(win);
+    const got = verdicts(win);
+    check("EOL LF→CRLF: every verdict of the cycle is unchanged — plan approved, review fresh (not REVIEW_RECORD_INCONSISTENT), verification passed, handoff ready, cycle complete", JSON.stringify(got) === JSON.stringify(want), JSON.stringify(got));
+    check("EOL LF→CRLF: verification is read-only — no record rewritten", allBytes(win) === before && git(win, "status", "--porcelain") === "");
+
+    // CRLF → LF: a review and a verification recorded on the Windows checkout bind the CRLF plan; Git
+    // stores them as LF; macOS/Linux reads them.
+    rmSync(join(win, "docs/bugs/BUG-43/review-c1.md"));
+    rmSync(join(win, "docs/bugs/BUG-43/verification-c1.md"));
+    reviewNow(win, e.work, [MAJOR, MINOR, NIT]);
+    const reRec = readFileSync(join(win, "docs/bugs/BUG-43/review-c1.md"), "utf-8");
+    const crlfPlanFp = WA.approvalFingerprint(readFileSync(join(win, "docs/bugs/BUG-43/bug-work-plan.md")));
+    const lfPlanFp = WA.approvalFingerprint(readFileSync(join(e.root, "docs/bugs/BUG-43/bug-work-plan.md")));
+    check("EOL CRLF→LF setup: the review re-recorded on the CRLF checkout binds the CRLF plan's own fingerprint (not the LF one)", crlfPlanFp !== lfPlanFp && reRec.includes(`bug_work_plan_fingerprint: ${crlfPlanFp}`));
+    git(win, "config", "user.email", "w@w");
+    git(win, "config", "user.name", "w");
+    git(win, "add", "-A");
+    git(win, "commit", "-qm", "re-reviewed on Windows");
+    const mac = join(TMP, "eol-mac");
+    execFileSync("git", ["-c", "core.autocrlf=false", "clone", "-q", "-b", "fix/bug", win, mac]);
+    check("EOL CRLF→LF setup: the LF clone is LF", tracked(mac).filter((f) => f.endsWith(".md")).every((f) => !readFileSync(join(mac, f), "latin1").includes("\r")));
+    const macV = verdicts(mac);
+    check("EOL CRLF→LF: the plan, the Windows-recorded review and verification all verify on LF (review fresh, verification passed)", JSON.stringify([macV.plan, macV.review, macV.verification, macV.status]) === JSON.stringify([want.plan, want.review, want.verification, want.status]), JSON.stringify(macV));
+
+    // A real change is still a change, whatever the line endings.
+    const plan = join(win, "docs/bugs/BUG-43/bug-work-plan.md");
+    const kept = readFileSync(plan);
+    writeFileSync(plan, Buffer.from(kept.toString("latin1").replace("discounted subtotal", "discounted  subtotal"), "latin1"));
+    const changed = verdicts(win);
+    check("EOL a real plan change on the CRLF checkout still stops everything: approval stale, review and verification stale", changed.plan[1] === "approval_stale" && changed.review[1] === "stale" && changed.verification[1] === "stale" && changed.handoff[0] !== true, JSON.stringify(changed));
+    writeFileSync(plan, kept);
+  }
 } finally {
   rmSync(TMP, { recursive: true, force: true });
 }

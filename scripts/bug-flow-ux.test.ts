@@ -283,9 +283,10 @@ try {
       "agents/feature-implementer.md": "052fec8ac10f83b1b78a94eca52a0260be977fcd4c92c629db91fd66d7b49991",
       "agents/feature-architect.md": "c715811b78c1804368766551cf42f46beec568d78a91397a4ea5f57d96bca582",
       // 0.8.0 Feature Flow continuity: the feature planning commands end with the Continue step (feature-flow.test.ts pins it) — re-pinned on purpose.
-      "commands/analyze-feature.md": "ca20531ae3af3f4a71060b3cbe437036e17fd24b5df1344ac1d1f853b3c60767",
-      "commands/dev-design-start.md": "c622eb62919d4ed9ae6d3ab725cbb411ead112df8d9f1dbd31d4799e1cca9982",
-      "commands/dev-feature-start.md": "5d896e065dabc243120b58dac21466fce130f99f98b29c8d012021b0d922c5d9",
+      // Re-pinned for 0.9.6 DEV-16 B2 (2026-12-09): the feature planning commands ask for approval in the chat and record it through the helper, on purpose; planning-approval.test.ts (D3/D4) pins the new steps.
+      "commands/analyze-feature.md": "d5cad117eccb97f24eb00acdc06560041e77cb04e523a384d96fce21f5f4d00a",
+      "commands/dev-design-start.md": "a2f4f79cd8dfa98308283fc1607075d46506edb58149436e859057b1daa76e8e",
+      "commands/dev-feature-start.md": "a827640c77dc86559b5d421524927405a85598b645c7fffde24b8e52201732b2",
     };
     for (const [f, h] of Object.entries(FEATURE)) check(`15 ${f} is unchanged`, sha(withoutPreflight(readFileSync(join(REPO_ROOT, f)))) === h);
     const it = read("commands/implement-task.md");

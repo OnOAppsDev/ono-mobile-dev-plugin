@@ -47,6 +47,7 @@ import {
 } from "./bug-review.ts";
 import { canonical } from "./qa-release-gate.ts";
 import { fingerprintBody, splitDocument } from "./migrate-planning-doc.ts";
+import { matchesSomeLineEndingForm } from "./line-endings.ts";
 import { chainStatus, rowCells, evidenceFingerprint, designReferenceState, loadEvidenceFile, isExternalRef } from "./task-resume.ts";
 import { readTaskState, stateFilePath } from "./task-state.ts";
 import { prScope, codeMap, diffMaps, attribute, fingerprintEntries, type PrScope } from "./pr-scope.ts";
@@ -169,7 +170,7 @@ export function featureReviewContext(req: { root: string; feature: string; doc?:
   const f = req.feature;
   const unapproved = [docs.fa, docs.dd, docs.tb, docs.devPlan].filter((d): d is FeatureDoc => d !== null && !d.approved);
   if (unapproved.length > 0) {
-    return { ok: false, outcome: "FEATURE_PLAN_NOT_APPROVED", reason: `not approved: ${unapproved.map((d) => `${d.rel} (status: ${d.status ?? "none"})`).join(", ")} — approval is a human step`, waiting_on: unapproved.map((d) => `${d.rel}:${d.status_line ?? 1}`) };
+    return { ok: false, outcome: "FEATURE_PLAN_NOT_APPROVED", reason: `not approved: ${unapproved.map((d) => `${d.rel} (${d.approval?.status ?? "unverified"})`).join(", ")} — approval is a human step, given in answer to the Feature Flow's approval question (feature-flow.ts status → approval_request)`, waiting_on: unapproved.map((d) => `${d.rel}:${d.status_line ?? 1}`) };
   }
   const chain = chainStatus(docs.root, docs.tb!.abs);
   if (chain.earliestStale !== null) {
@@ -503,7 +504,9 @@ export function readFeatureReviewRecord(root: string, feature: string): FeatureR
   const access: DesignAccess[] = [];
   let section = "";
   let severity: Finding["severity"] | null = null;
-  for (const line of split.body.toString("utf-8").split("\n")) {
+  // DEV-46: a record checked out with CRLF line endings is the same record — lines end at LF or CRLF
+  // (the one line-ending equivalence, line-endings.ts); every other byte is read as before.
+  for (const line of split.body.toString("utf-8").split(/\r?\n/)) {
     if (line.startsWith("## ") || line.startsWith("### ")) {
       section = line.replace(/^#+ /, "");
       severity = section === "Blocking Findings" ? "blocking" : section === "Major Findings" ? "major" : section === "Minor" ? "minor" : section === "Nit" ? "nit" : null;
@@ -571,8 +574,10 @@ export function verifyFeatureReview(req: { root: string; feature: string; doc?: 
     reasons.push({ code: "REVIEW_CODE_CHANGED", message: `the pull request's code changed since the review (${[d.changed.length && `${d.changed.length} changed`, d.added.length && `${d.added.length} added`, d.removed.length && `${d.removed.length} removed`].filter(Boolean).join(", ")})`, ...d });
   }
   const unapproved = [l.docs.fa, l.docs.dd, l.docs.tb, l.docs.devPlan].filter((x): x is FeatureDoc => x !== null && !x.approved);
-  if (unapproved.length > 0) reasons.push({ code: "REVIEW_SPEC_NOT_APPROVED", message: `no longer approved: ${unapproved.map((x) => x.rel).join(", ")}` });
-  const specMoved = (["fa_fingerprint", "dd_fingerprint", "tb_fingerprint", "dev_plan_fingerprint"] as const).filter((k) => fm[k] !== now[k]);
+  if (unapproved.length > 0) reasons.push({ code: "REVIEW_SPEC_NOT_APPROVED", message: `no longer approved: ${unapproved.map((x) => `${x.rel} (${x.approval?.status ?? "unverified"})`).join(", ")}` });
+  // DEV-46: a document bound by the review is unchanged when it is the same text in another LF/CRLF form.
+  const specDoc = { fa_fingerprint: l.docs.fa, dd_fingerprint: l.docs.dd, tb_fingerprint: l.docs.tb, dev_plan_fingerprint: l.docs.devPlan } as const;
+  const specMoved = (["fa_fingerprint", "dd_fingerprint", "tb_fingerprint", "dev_plan_fingerprint"] as const).filter((k) => fm[k] !== now[k] && !(specDoc[k] !== null && matchesSomeLineEndingForm(fm[k], specDoc[k]!.buf, fingerprintBody)));
   if (specMoved.length > 0) reasons.push({ code: "REVIEW_SPEC_CHANGED", message: `the specification changed since the review (${specMoved.map((k) => k.replace("_fingerprint", "")).join(", ")})` });
   if (fm.design_fingerprint !== now.design_fingerprint) reasons.push({ code: "REVIEW_DESIGN_CHANGED", message: "the design reference changed since the review" });
   if (fm.task_state_fingerprint !== now.task_state_fingerprint || fm.scoped_tasks !== now.scoped_tasks) reasons.push({ code: "REVIEW_TASK_STATE_CHANGED", message: "the state of the tasks in the pull request's scope changed since the review" });

@@ -9,6 +9,54 @@ version below is the plugin's own `version` in
 
 ## [Unreleased]
 
+0.9.6 in progress, not released. DEV-16 (Feature Flow approval), packages B1 (the foundation) and B2 (the planning approval chain).
+
+### Added
+- **Feature approval foundation** (`scripts/feature-approval.ts`, [`docs/feature-approval-contract.md`](docs/feature-approval-contract.md)), reached through `work-approval.ts --kind feature-analysis | dd | feature-plan`:
+  - **Content-bound approval:** each document is approved for its content and its upstream's content. Approving a Design binds the analysis it was written from; approving the Dev Plan and Task Breakdown, as one set, binds the Design.
+  - **Statuses:** `legacy_unbound` for documents approved before 0.9.6 (never treated as approved), `partial` for an interrupted set approval, and `APPROVAL_INCOMPLETE` for hand-written approvals.
+  - **Writes:** byte-faithful key insertion; compare-before-write; a set rollback that never overwrites someone else's change (`ROLLBACK_CONFLICT_PRESERVED`).
+  - **`feature-qa-handoff`** is registered and refused until a later package.
+- **Feature lifecycle lock** (`lifecycle-lock.ts`):
+  - namespace `feature`, keyed by a hash of the slug, so every slug length and case shares one lock;
+  - `withFeatureLock` with `LOCK_NESTED`;
+  - `status` and `recover feature:<slug>`;
+  - outside a Git repository, feature approval is `LOCK_UNAVAILABLE`.
+- **`scripts/approval-literals.test.ts`:** the bug approval fingerprint pinned as 0.9.5 literals (LF, CRLF, quoted fields, unsorted surfaces, a lifecycle marker), checked against an independent re-implementation.
+
+- **Planning approval in the chat, recorded by the helper** (B2):
+  - the Feature Analysis, the Detailed Design, and the Dev Plan and Task Breakdown (together, as one set) are approved by the developer's answer to one explicit question: "Approve, as <your name>";
+  - `feature-flow.ts status` returns `approval_request` with the exact question, the answer and the literal approval command;
+  - "yes" or "continue" never approves, and nobody edits `status` by hand any more;
+  - every consumer (the flow, the internal review, PR readiness, Pre-PR) reads the same verified approval;
+  - a change to an approved document, a bound field or its upstream makes the approval stale, and the flow asks again; re-approving unchanged content invalidates nothing downstream.
+  - a breakdown written from a Design that changed since is regenerated (`/dev-feature-start`) before the plan set's approval is asked for again, as in 0.9.5: a new approval is not a reconciliation with the changed Design.
+- **Canonical approval calls:** the approval command is one literal call (absolute paths, no shell variable, wrapper or substitution), so the Platform Guardian can show exactly which decision, by whom, on what. This follows the 9 Dec Windows field QA, where a variable-built call left Guardian's prompt without the approver's name.
+- **`approval-invalid` stage:** for documents that can't be approved as they are.
+- **Approvals hold across line endings:** the Feature approval fingerprint reads every CRLF as LF — and nothing else — so a planning document approved in a Windows (`core.autocrlf`) checkout stays approved on macOS and Linux, and the other way round. Whitespace, Unicode form and every other byte still count; writes and compare-before-write still use the exact bytes; the Bug Work Plan fingerprint is unchanged.
+
+### Upgrade note: approvals given before 0.9.6
+- **Every hand-approved planning document needs one reconfirmation.** A Feature Analysis, Detailed Design, or Dev Plan and Task Breakdown approved by setting `status: approved` before 0.9.6 is `legacy_unbound` after the update. It isn't treated as approved until it is **reconfirmed once** ("Reconfirm, as <your name>"; one answer for the plan set).
+- **Nothing is lost or changed:** the documents' content, the task progress and the recorded history stay as they are, and nothing is converted automatically.
+- **Older-schema documents** are migrated first (frontmatter only).
+- **Marketplace timing:** the marketplace tracks `main`, so employees will see this question the first time they continue a feature after the update.
+
+### Changed
+- **Planning document migration** (`migrate-planning-doc.ts`):
+  - writing a feature document takes the feature's lifecycle lock and replaces the file only if it is unchanged since it was read;
+  - new status `locked`; outside a Git repository a write is refused;
+  - the approval keys and the bound fields no step owns are unwritable.
+- **The four feature templates** carry `approved_by: null` and `approved_fingerprint: null`, written only by the approval helper.
+- **Shared approval helpers moved, unchanged:** the helpers every approval shares (`fingerprintPayload`, `plainIdentityProblem`, `rewriteFrontmatterValues`) moved byte-for-byte to `scripts/approval-core.ts` and are re-exported by `work-approval.ts`. The bug approval and its fingerprint are unchanged.
+- **Optional key insertion:** `rewriteFrontmatterValues` gained an optional key insertion, used only by feature approvals.
+
+### Fixed
+- **DEV-46 — a Git line-ending conversion read as tampering or a change** (Windows `core.autocrlf`, both directions; Bug and Feature; affects 0.9.5). A bug cycle completed on macOS, checked out on Windows, showed its plan approval stale, its review record "edited" (`REVIEW_RECORD_INCONSISTENT`), its verification invalid, its QA handoff blocked and the cycle back in progress; a reviewed feature showed `REVIEW_SPEC_CHANGED` and asked to regenerate the Design. Now a recorded fingerprint also matches the same text written all-LF or all-CRLF — nothing else — and records are read at LF or CRLF line ends. Fingerprint generation, the Bug fingerprint literals, record integrity and approving are unchanged; no record is rewritten. Records written by 0.9.5 are verified as they are (`scripts/fixtures/upgrade-095`).
+
+### Limits
+- **Detection only:** feature approval detects changed content but can't restore earlier approved content (snapshots: DEV-32).
+- **External editors:** the lock and compare-before-write don't protect against an editor writing between the final compare and the rename.
+
 ## [0.9.5] - 2026-12-08
 
 Bug Flow stabilization: DEV-21 to DEV-30, with DEV-26.1. Feature Flow shares three of them — validation evidence (DEV-23), the early Pre-PR dependency notice (DEV-24) and the accessibility declaration (DEV-29); its approval architecture is unchanged. The approval fingerprint algorithm, the QA Plugin and the Inspector contracts are unchanged, and no runtime dependency on the Guardian, the Inspector or the QA Plugin is added.

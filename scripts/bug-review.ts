@@ -46,6 +46,7 @@ import { nextCommand } from "./next-command.ts";
 import { verifyVerification } from "./bug-verification.ts";
 import { readSnapshot } from "./bug-evidence.ts";
 import { writeStdout } from "./write-output.ts";
+import { matchesSomeLineEndingForm } from "./line-endings.ts";
 
 const sha = (s: string | Buffer): string => `sha256:${createHash("sha256").update(s).digest("hex")}`;
 
@@ -473,7 +474,8 @@ function parseRecordBody(body: string): { findings: Finding[]; checks: Check[] }
   const checks: Check[] = [];
   let severity: Finding["severity"] | null = null;
   let inChecks = false;
-  for (const line of body.split("\n")) {
+  // DEV-46: lines end at LF or CRLF — a record checked out with CRLF is the same record; nothing else is tolerated.
+  for (const line of body.split(/\r?\n/)) {
     if (line.startsWith("## ") || line.startsWith("### ")) {
       const h = line.replace(/^#+ /, "");
       severity = h === "Blocking Findings" ? "blocking" : h === "Major Findings" ? "major" : h === "Minor" ? "minor" : h === "Nit" ? "nit" : null;
@@ -525,7 +527,8 @@ export function verifyReviewRecord(req: { root: string; work: string }): Record<
   const reasons: Array<{ code: string; message: string }> = [];
   if (rec.fix_cycle !== String(r.fm.fix_cycle)) reasons.push({ code: "REVIEW_CYCLE_MISMATCH", message: `the record reviews fix cycle ${rec.fix_cycle}; the plan is at ${r.fm.fix_cycle}` });
   if (r.approval.status !== "approved") reasons.push({ code: "REVIEW_PLAN_NOT_APPROVED", message: `the Bug Work Plan's approval is ${r.approval.status}` });
-  else if (rec.bug_work_plan_fingerprint !== now.bug_work_plan_fingerprint) reasons.push({ code: "REVIEW_PLAN_CHANGED", message: "the approved Bug Work Plan changed since the review" });
+  // DEV-46: the review bound the plan as it was then; the same text in another line-ending form is that plan.
+  else if (rec.bug_work_plan_fingerprint !== now.bug_work_plan_fingerprint && !matchesSomeLineEndingForm(rec.bug_work_plan_fingerprint, r.buf, (f) => approvalFingerprint(f))) reasons.push({ code: "REVIEW_PLAN_CHANGED", message: "the approved Bug Work Plan changed since the review" });
   if (rec.task_state_fingerprint !== String(now.task_state_fingerprint)) reasons.push({ code: "REVIEW_TASK_STATE_CHANGED", message: "the bug's task state changed since the review" });
   if (rec.reviewed_tree_fingerprint !== String(now.reviewed_tree_fingerprint)) reasons.push({ code: "REVIEW_CODE_CHANGED", message: "the code changed since the review" });
   return {

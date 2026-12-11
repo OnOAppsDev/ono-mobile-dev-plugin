@@ -19,7 +19,9 @@ repo_knowledge_freshness: # fresh | stale-head | stale-artifacts | unknown | nul
 repo_knowledge_reused: # categories reused from canonical knowledge, or none
 repo_knowledge_derived: # categories derived live for this feature, or none
 author: # the relevant platform architect / human author
-status: draft # draft | approved
+status: draft # draft | approved — set to approved only by the approval helper, with the two keys below (0.9.6)
+approved_by: null # written only by the approval helper (work-approval.ts approve), from the developer's answer to the Feature Flow's approval question — never by hand. docs/feature-approval-contract.md
+approved_fingerprint: null # the content fingerprint the developer approved; written with approved_by — never by hand. Any change to the approved content makes it stale
 detail_level: standard # standard | comprehensive
 dd_generation: single # single | partitioned — how this DD was produced. Always `single` today; `partitioned` is reserved for partitioned generation, which is not implemented. Never branch on this field.
 dd_complexity_band: unassessed # reserved — always `unassessed` for new DDs. Kept for schema compatibility; historical `low` / `medium` / `high` stay valid. Never branch on it.
@@ -230,4 +232,4 @@ Build on the module map via the CLAUDE.md structure pointers rather than re-deri
 ---
 
 ## Approval
-<!-- Flip `status` to `approved` in the frontmatter once a human has reviewed the above. /dev-feature-start reads only an approved DD. -->
+<!-- Approval is the developer's answer to the Feature Flow's approval question; the approval helper records it (status, approved_by, approved_fingerprint) — nobody edits those by hand. /dev-feature-start reads only an approved DD. -->

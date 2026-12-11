@@ -13,6 +13,13 @@
  * the line of its `status:` field. The helper never writes a document and never changes a
  * `status`; continuing is never an approval, and every command it names re-runs its own gates.
  *
+ * 0.9.6 (DEV-16 B2): "approved" means a VERIFIED, content-bound approval (feature-approval.ts,
+ * through the feature-docs.ts seam), never `status: approved`. A stage waiting on a human carries
+ * `approval_request` — the exact question to show, the one answer that approves, and the literal
+ * approval command — and `waiting_on[].kind` is `chat-approval` (`where` is kept). A document
+ * approved before 0.9.6 is `legacy_unbound`: it waits for reconfirmation; a changed one waits for
+ * re-approval; a document that cannot be approved as it is stops at `approval-invalid`.
+ *
  * Read-only. Always exits 0 and prints one JSON object; callers branch on `stage`.
  *
  *   node --no-warnings scripts/feature-flow.ts status --root <TARGET_ROOT> --feature <feature> [--doc <planning doc>]
@@ -20,10 +27,12 @@
 
 import { realpathSync } from "fs";
 import { fingerprintBody } from "./migrate-planning-doc.ts";
+import { matchesSomeLineEndingForm } from "./line-endings.ts";
 import { chainStatus } from "./task-resume.ts";
 import { readTaskState } from "./task-state.ts";
 import { nextCommand, type NextCommand } from "./next-command.ts";
 import { resolveFeatureDocs, type FeatureDoc, type ResolvedFeatureDocs } from "./feature-docs.ts";
+import { approvalRequest, type ApprovalRequest, type FeatureApprovalKind } from "./feature-approval.ts";
 import { verifyFeatureReview } from "./feature-review.ts";
 import { verifyPrePr } from "./pre-pr.ts";
 import { writeStdout } from "./write-output.ts";
@@ -31,6 +40,7 @@ import { writeStdout } from "./write-output.ts";
 export type Stage =
   | "analysis-missing"
   | "awaiting-approval"
+  | "approval-invalid"
   | "design-missing"
   | "breakdown-missing"
   | "upstream-stale"
@@ -42,16 +52,21 @@ export type Stage =
   | "ready-for-pr";
 
 export interface WaitingOnApproval {
-  kind: "human-approval";
+  /** 0.9.6: the developer answers the approval question in the chat; the approval helper records it. */
+  kind: "chat-approval";
   document: string;
   doc_kind: string;
+  /** The document's frontmatter `status`, as written — not whether it is approved. */
   status: string | null;
-  /** `<path>:<line>` of the `status:` field a human sets to `approved`. */
+  /** The verified approval state: draft | approval_stale | legacy_unbound | partial | invalid. */
+  approval_status: string;
+  /** `<path>:<line>` of the document's `status:` field — where the recorded approval is visible. */
   where: string;
 }
 
-const docRef = (d: FeatureDoc | null) => (d === null ? null : { path: d.rel, status: d.status, approved: d.approved });
-const approval = (d: FeatureDoc): WaitingOnApproval => ({ kind: "human-approval", document: d.rel, doc_kind: d.kind, status: d.status, where: `${d.rel}:${d.status_line ?? 1}` });
+const docRef = (d: FeatureDoc | null) => (d === null ? null : { path: d.rel, status: d.status, approved: d.approved, approval_status: d.approval?.status ?? null });
+const approval = (d: FeatureDoc): WaitingOnApproval => ({ kind: "chat-approval", document: d.rel, doc_kind: d.kind, status: d.status, approval_status: d.approval?.status ?? "invalid", where: `${d.rel}:${d.status_line ?? 1}` });
+const STAGE_NAME: Record<string, string> = { "feature-analysis": "Feature Analysis", dd: "Detailed Design", "feature-plan": "Dev Plan and Task Breakdown" };
 
 export function featureStatus(req: { root: string; feature: string; doc?: string | null; base?: string | null; data?: string | null }): Record<string, any> {
   const r = resolveFeatureDocs(req.root, req.feature, req.doc ?? null);
@@ -74,36 +89,34 @@ export function featureStatus(req: { root: string; feature: string; doc?: string
   if (r.fa === null) {
     return out("analysis-missing", { message: `No Feature Analysis names feature "${f}". Start with /analyze-feature and the feature request.`, route: "/analyze-feature <feature request>" });
   }
-  if (!r.fa.approved) {
-    return out("awaiting-approval", { waiting_on: [approval(r.fa)], message: `Feature Analysis ready for review. Your step: review it, then change \`status\` to \`approved\` at ${r.fa.rel}:${r.fa.status_line ?? 1}. Next: design (/dev-design-start ${f}).`, after_approval: nextCommand("dev-design-start", f) });
-  }
+  if (!r.fa.approved) return waiting(r.root, "feature-analysis", r.fa, [r.fa], nextCommand("dev-design-start", f), out);
 
   // 2. Detailed Design — regenerated when the approved analysis moved since it was built.
   if (r.dd === null) return out("design-missing", { next_command: nextCommand("dev-design-start", f), message: `Feature Analysis approved. Next: write the Detailed Design.` });
   const ddSrc = r.dd.fm.source_fingerprint ?? null;
-  if (ddSrc !== null && ddSrc !== fingerprintBody(r.fa.buf)) {
+  // DEV-46: the same analysis text in another line-ending form is not a change (only LF/CRLF forms are tried).
+  if (ddSrc !== null && ddSrc !== fingerprintBody(r.fa.buf) && !matchesSomeLineEndingForm(ddSrc, r.fa.buf, fingerprintBody)) {
     return out("upstream-stale", { stale: "dd", next_command: nextCommand("dev-design-start", f), message: `The Feature Analysis changed after the DD was generated. Next: regenerate the DD (/dev-design-start ${f}); its approval stays a human step.` });
   }
-  if (!r.dd.approved) {
-    return out("awaiting-approval", { waiting_on: [approval(r.dd)], message: `Detailed Design ready for review. Your step: review it, then change \`status\` to \`approved\` at ${r.dd.rel}:${r.dd.status_line ?? 1}. Next: task breakdown (/dev-feature-start ${f}).`, after_approval: nextCommand("dev-feature-start", f) });
-  }
+  if (!r.dd.approved) return waiting(r.root, "dd", r.dd, [r.dd], nextCommand("dev-feature-start", f), out);
 
   // 3. Task Breakdown and Dev Plan — both approved before any task is implemented.
   if (r.tb === null) return out("breakdown-missing", { next_command: nextCommand("dev-feature-start", f), message: `Detailed Design approved. Next: break it into tasks.` });
-  const pending = [r.tb, r.devPlan].filter((d): d is FeatureDoc => d !== null && !d.approved);
-  if (pending.length > 0) {
-    const first = pending.map((d) => `${d.rel}:${d.status_line ?? 1}`).join(" and ");
-    return out("awaiting-approval", { waiting_on: pending.map(approval), message: `Task breakdown ready for review. Your step: review it, then change \`status\` to \`approved\` at ${first}. Next: implement the first task.`, after_approval: firstTaskCommand(r) });
-  }
-
-  // 4. The upstream chain: the earliest stale stage is regenerated first.
+  // The upstream chain first: a breakdown generated from a Design that has since changed is
+  // regenerated before its approval is asked for again — a new approval is not a reconciliation
+  // with the changed Design (0.9.6 B2: keeps the 0.9.5 regenerate-first order now that a changed
+  // Design also makes the plan set's approval stale).
   const chain = chainStatus(r.root, r.tb.abs);
   if (chain.earliestStale !== null) {
     const cmd = chain.earliestStale.command.replace(/^\//, "");
     return out("upstream-stale", { stale: chain.earliestStale.stage, chain: chain.summary, next_command: nextCommand(cmd, f), message: chain.summary });
   }
+  // The Dev Plan and Task Breakdown are approved together, as one set (verified through the breakdown).
+  if (!r.tb.approved || (r.devPlan !== null && !r.devPlan.approved)) {
+    return waiting(r.root, "feature-plan", r.tb, [r.tb, r.devPlan].filter((d): d is FeatureDoc => d !== null), firstTaskCommand(r), out);
+  }
 
-  // 5. Tasks, in breakdown order: the first unfinished task whose dependencies are complete.
+  // 4. Tasks, in breakdown order: the first unfinished task whose dependencies are complete.
   const state = readTaskState(r.root, f, r.tb.abs);
   const ids = Object.keys(state.tasks);
   const done = (id: string) => state.tasks[id]?.deterministicProof === true;
@@ -138,6 +151,48 @@ export function featureStatus(req: { root: string; feature: string; doc?: string
     review: { status: "fresh", counts: review.counts },
     pre_pr: { status: "fresh", pdf: prePr.pdf_path, pdf_available: prePr.pdf_available },
     message: "Ready for PR. Commit, push and the pull request are done by the Platform Guardian's session closer — say \"close the session\".",
+  });
+}
+
+/**
+ * A stage that waits on a human: `awaiting-approval` with the approval request built from the
+ * verification — or, when the documents cannot be approved as they are, `approval-invalid` with the
+ * reasons and the command that regenerates them. Never an instruction to edit `status`.
+ */
+function waiting(root: string, kind: FeatureApprovalKind, primary: FeatureDoc, docs: FeatureDoc[], after: NextCommand | null, out: (stage: Stage, extra: any) => Record<string, any>): Record<string, any> {
+  const name = STAGE_NAME[kind];
+  let request: ApprovalRequest | null = null;
+  try {
+    request = approvalRequest(root, kind, primary.abs);
+  } catch {
+    request = null;
+  }
+  if (request !== null && request.migrate_first?.length) {
+    const list = request.migrate_first.map((m) => `${m.path} (doc_schema_version ${m.doc_schema_version ?? "none"} → ${m.current})`).join(", ");
+    return out("awaiting-approval", {
+      waiting_on: docs.map(approval),
+      approval_request: request,
+      message: `The ${name} was written against an older document contract: first load ${list} through the planning-doc-migration skill (frontmatter only; it never approves), then ask for its approval again — the question will be: ${request.question}`,
+      after_approval: after,
+    });
+  }
+  if (request === null || request.command === null) {
+    const reasons = primary.approval?.reasons ?? [];
+    const regen = kind === "feature-analysis" ? "analyze-feature" : kind === "dd" ? "dev-design-start" : "dev-feature-start";
+    return out("approval-invalid", {
+      waiting_on: null,
+      approval: { kind, status: primary.approval?.status ?? "invalid", reasons },
+      ...(request?.command_unavailable ? { command_unavailable: request.command_unavailable } : {}),
+      next_command: nextCommand(regen, primary.fm.feature ?? ""),
+      message: `The ${name} cannot be approved as it is (${request?.command_unavailable ?? (reasons.map((x) => x.code).join(", ") || "not verifiable")}). Next: correct or regenerate it (/${regen}); approval stays a human step.`,
+    });
+  }
+  const verb = request.mode === "reconfirm" ? "reconfirmation" : request.mode === "complete" ? "completion of its approval" : "approval";
+  return out("awaiting-approval", {
+    waiting_on: docs.map(approval),
+    approval_request: request,
+    message: `The ${name} ${kind === "feature-plan" ? "wait" : "waits"} for your ${verb}. ${request.question}`,
+    after_approval: after,
   });
 }
 

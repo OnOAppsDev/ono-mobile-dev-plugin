@@ -18,7 +18,7 @@ import { featureStatus } from "./feature-flow.ts";
 import { writeTaskState } from "./task-state.ts";
 import { renderFinding, parseFinding } from "./bug-review.ts";
 import { PLUGIN_NAME } from "./next-command.ts";
-import { FA, DD, TB, CODE1, CODE2, FIGMA, FEATURE, featureRepo, implement, git, put, reviewInput, ddText, faText, tbText, tmpRoot, figmaEvidence } from "./feature-fixture.ts";
+import { FA, DD, TB, CODE1, CODE2, FIGMA, FEATURE, featureRepo, implement, git, put, reviewInput, ddText, faText, tbText, tmpRoot, figmaEvidence, approveWritten, ALL_APPROVED } from "./feature-fixture.ts";
 
 const HERE = import.meta.dirname ?? __dirname;
 const REPO_ROOT = dirname(HERE);
@@ -215,6 +215,8 @@ try {
     const fa = readFileSync(join(r.root, FA), "utf-8");
     const recorded = designReferenceState(r.root, readFrontmatter(Buffer.from(fa)) as any, thenEv).fingerprint;
     put(r.root, FA, fa.replace("design_reference_fingerprint: null", `design_reference_fingerprint: ${recorded}`));
+    // 0.9.6: a bound field changed, so the chain is approved again, as the developer would (content-bound approval).
+    approveWritten(r.root, ALL_APPROVED);
     git(r.root, "commit", "-qam", "stamp design fingerprint");
     implement(r, "T1");
     implement(r, "T2");
@@ -228,6 +230,7 @@ try {
     const root = featureRepo(TMP, "figma-root", {});
     // The reference names no node, in every document that carries it (carried verbatim, as generation does).
     for (const doc of [FA, DD, TB, "docs/login/login-dev-plan.md"]) put(root.root, doc, readFileSync(join(root.root, doc), "utf-8").replace("?node-id=42-7", ""));
+    approveWritten(root.root, ALL_APPROVED); // 0.9.6: the edited chain approved again
     implement(root, "T1");
     implement(root, "T2");
     const c2 = ctx(root.root);
@@ -268,6 +271,82 @@ try {
     check("boundary: the helper reads no clock", !/\bnew Date\b|\bDate\.now\b|\bMath\.random\b/.test(src));
     check("boundary: no Major-disposition mechanism or approval", !/disposition|approved_by|approve\(/.test(src));
     check("the suite is registered", read("scripts/check.ts").includes('"feature-review"'));
+  }
+
+  // DEV-46: the reviewed feature across a real Git line-ending conversion (in place — same branches and
+  // merge base, so only the line endings differ).
+  {
+    const { chainStatus } = await import("./task-resume.ts");
+    const { verifyFeatureApproval } = await import("./feature-approval.ts");
+    const { readTaskState } = await import("./task-state.ts");
+    const { reviewedBreakdown } = await import("./feature-docs.ts");
+    const { r } = reviewed("eol");
+    git(r.root, "add", "-A");
+    git(r.root, "commit", "-qm", "implemented and reviewed");
+    const tracked = () => git(r.root, "ls-files").split("\n").filter(Boolean);
+    const bytes = () => tracked().map((f) => `${f}\0${readFileSync(join(r.root, f)).toString("base64")}`).join("\n");
+    const verdicts = () => {
+      const v = verify(r.root);
+      const st = readTaskState(r.root, FEATURE, join(r.root, TB));
+      return {
+        review: [v.status, codes(v)],
+        flow: featureStatus({ root: r.root, feature: FEATURE }).stage,
+        chain: chainStatus(r.root, join(r.root, TB)).stages.map((s: any) => s.status),
+        approvals: (["feature-analysis", "dd", "feature-plan"] as const).map((k) => verifyFeatureApproval(r.root, k, join(r.root, k === "feature-analysis" ? FA : k === "dd" ? DD : TB)).status),
+        tasks: Object.values(st.tasks).map((t: any) => t.deterministicProof),
+        reviewed: JSON.stringify(reviewedBreakdown(r.root, FEATURE)),
+      };
+    };
+    const reCheckout = (autocrlf: "true" | "false") => {
+      git(r.root, "config", "core.autocrlf", autocrlf);
+      for (const f of tracked()) rmSync(join(r.root, f));
+      git(r.root, "checkout", "--", ".");
+    };
+    const want = verdicts();
+    check("EOL setup: on LF the review is fresh and the flow has moved past it", want.review[0] === "fresh" && want.flow === "pre-pr-required" && want.approvals.every((s) => s === "approved") && want.tasks.every((p) => p === true), JSON.stringify(want));
+
+    reCheckout("true");
+    const md = tracked().filter((f) => f.endsWith(".md"));
+    check("EOL LF→CRLF: Git converted the review record and every planning document to CRLF", md.length >= 5 && md.every((f) => { const t = readFileSync(join(r.root, f), "latin1"); return t.includes("\r\n") && !/[^\r]\n/.test(t); }), JSON.stringify(md));
+    const before = bytes();
+    const got = verdicts();
+    check("EOL LF→CRLF: the review stays fresh — not REVIEW_RECORD_INCONSISTENT, not REVIEW_SPEC_CHANGED", got.review[0] === "fresh", JSON.stringify(got.review));
+    check("EOL LF→CRLF: no regeneration — the Design's source_fingerprint still names the analysis; the flow stage and chain are unchanged", got.flow === want.flow && JSON.stringify(got.chain) === JSON.stringify(want.chain), JSON.stringify([got.flow, got.chain]));
+    check("EOL LF→CRLF: the approval chain, the task proofs and the reviewed breakdown are unchanged", JSON.stringify([got.approvals, got.tasks, got.reviewed]) === JSON.stringify([want.approvals, want.tasks, want.reviewed]), JSON.stringify(got));
+    check("EOL LF→CRLF: verification rewrote nothing", bytes() === before && git(r.root, "status", "--porcelain") === "");
+
+    // Tampering is still tampering on CRLF.
+    const recPath = join(r.root, FR.reviewRecordPath(FEATURE));
+    const rec = readFileSync(recPath);
+    writeFileSync(recPath, Buffer.from(rec.toString("latin1").replace(/minor_count: \d+/, "minor_count: 9"), "latin1"));
+    check("EOL a CRLF review record whose counts were edited is still REVIEW_RECORD_INCONSISTENT", codes(verify(r.root)) === "REVIEW_RECORD_INCONSISTENT", show(verify(r.root)));
+    writeFileSync(recPath, Buffer.from(rec.toString("latin1").replace(/(## Reviewed Scope\r\n)/, "$1garbage\r\n| not | a | scope row |\r\n"), "latin1"));
+    check("EOL a CRLF review record with a malformed scope row is still unreadable (invalid)", verify(r.root).status === "invalid", show(verify(r.root)));
+    writeFileSync(recPath, rec);
+
+    // A real change is still a change on CRLF.
+    const fa = readFileSync(join(r.root, FA));
+    writeFileSync(join(r.root, FA), Buffer.from(fa.toString("latin1").replace("one-time code", "one-time  code"), "latin1"));
+    const changed = verdicts();
+    check("EOL a real analysis change on CRLF: the review is stale (REVIEW_SPEC_CHANGED), the analysis approval is stale, the chain asks for regeneration", changed.review[0] === "stale" && /REVIEW_SPEC_CHANGED/.test(changed.review[1]) && changed.approvals[0] === "approval_stale" && changed.chain[1] === "stale", JSON.stringify(changed));
+    writeFileSync(join(r.root, FA), fa);
+    const dd = readFileSync(join(r.root, DD));
+    writeFileSync(join(r.root, DD), Buffer.from(dd.toString("latin1").replace("device_type: mobile", "device_type: tv"), "latin1"));
+    const bound = verdicts();
+    check("EOL a bound-field change on CRLF (the Design's device_type): the Design and plan set are no longer approved, so the review is not current", bound.approvals[1] === "approval_stale" && bound.approvals[2] === "approval_stale" && bound.review[0] !== "fresh", JSON.stringify(bound));
+    writeFileSync(join(r.root, DD), dd);
+    check("EOL restored: fresh again", verdicts().review[0] === "fresh");
+
+    // CRLF → LF: a review recorded on the CRLF checkout (it binds the CRLF bodies), read on LF.
+    rmSync(recPath);
+    const w = record(r.root, reviewInput(ctx(r.root).binding));
+    check("EOL CRLF→LF setup: the review re-recorded on the CRLF checkout", w.ok === true && verify(r.root).status === "fresh", show(w));
+    git(r.root, "add", "-A");
+    git(r.root, "commit", "-qm", "re-reviewed on Windows");
+    reCheckout("false");
+    check("EOL CRLF→LF setup: the checkout is LF again", tracked().filter((f) => f.endsWith(".md")).every((f) => !readFileSync(join(r.root, f), "latin1").includes("\r")));
+    const back = verdicts();
+    check("EOL CRLF→LF: the review recorded on CRLF is fresh on LF; nothing else moved", back.review[0] === "fresh" && back.flow === want.flow && JSON.stringify(back.chain) === JSON.stringify(want.chain), JSON.stringify(back));
   }
 } finally {
   rmSync(TMP, { recursive: true, force: true });

@@ -252,8 +252,28 @@ approval does not cover:
 The four rules for a valid approval:
 1. `status: approved`;
 2. `approved_by` is not empty;
-3. `approved_fingerprint` equals the recomputed approval fingerprint;
+3. `approved_fingerprint` equals the recomputed approval fingerprint — of the plan as it is, or of
+   the same text written entirely with LF or entirely with CRLF line endings (line endings, below);
 4. `approved_cycle` equals `fix_cycle`.
+
+**Line endings (0.9.6, DEV-46; verification-time compatibility):**
+- **The approval fingerprint is unchanged.** It is still computed over the exact bytes, and the
+  pinned literals (`approval-literals.test.ts`, LF and CRLF) still hold. Approving still requires the
+  exact fingerprint of the content presented.
+- **Verifying tolerates a line-ending conversion only.** Git's `core.autocrlf` rewrites every line of
+  a checked-out plan, so a plan approved on macOS reads with CRLF on Windows, and one approved on
+  Windows reads with LF elsewhere. A recorded fingerprint still verifies when it is the fingerprint of
+  the current plan written all-LF or all-CRLF (at most two extra candidates, both the current text).
+  Such a verdict carries `line_endings: "converted"`.
+- **Nothing else is equivalent.** Any other byte (a space, a blank line, a tab, a lone CR, the Unicode
+  form), a forged fingerprint, a missing approver and a cycle mismatch are rejected exactly as before.
+- **The same rule** applies wherever a recorded value is checked against the plan or a record read
+  now: approved-content snapshots and their recovery from Git, the approved-history check, a
+  `history-unverified` decision, the review record's and the verification's plan binding, the QA
+  handoff's input and approval fingerprints. The review record is read line by line at LF or CRLF; the
+  verification artifact must be exactly its rendering, in LF or all-CRLF — never a mix.
+- **No record is rewritten or reissued.** A repository-level `.gitattributes` (`*.md text eol=lf`) is
+  optional operational guidance; the plugin does not need it.
 
 Every verdict also returns the current `approval_fingerprint` and the `recorded` approval,
 so a caller can show what moved.

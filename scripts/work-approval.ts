@@ -9,7 +9,11 @@
  * Any edit to them, or a new fix cycle, leaves the approval stale until a human approves
  * again. Approval validity never depends on a clock.
  *
- * One kind today, `bug-work-plan` (docs/bug-work-plan-contract.md, "Approval"). Every
+ * 0.9.6 (DEV-16 B1): the Feature Flow kinds (feature-analysis, dd, feature-plan, feature-qa-handoff)
+ * are defined in feature-approval.ts (docs/feature-approval-contract.md); this CLI hands `--kind
+ * <feature kind>` to it. This module's library functions and the bug kind are unchanged.
+ *
+ * One bug kind, `bug-work-plan` (docs/bug-work-plan-contract.md, "Approval"). Every
  * kind-specific choice is held in PACKAGES, so another work package can be added there:
  *   - how to validate the package;
  *   - which frontmatter fields are bound;
@@ -41,17 +45,23 @@ import { readFileSync, writeFileSync, renameSync, unlinkSync, existsSync, statSy
 import { execFileSync } from "child_process";
 import { createHash, randomBytes } from "crypto";
 import { basename, dirname, join, relative, resolve, sep } from "path";
-import { fingerprintBody, splitDocument, splitValueAndComment } from "./migrate-planning-doc.ts";
-import { canonical } from "./qa-release-gate.ts";
+import { fingerprintBody, splitDocument } from "./migrate-planning-doc.ts";
+import { fingerprintPayload, plainIdentityProblem, rewriteFrontmatterValues } from "./approval-core.ts";
 import { validateBugWorkPlan } from "./bug-work-plan.ts";
 import { sectionFingerprints } from "./task-resume.ts";
 import { readDisposition } from "./bug-disposition.ts";
 import { lifecycleStop } from "./bug-lifecycle.ts";
 import { containedPath, writeOnce } from "./atomic-file.ts";
 import { withBugLocks } from "./lifecycle-lock.ts";
+import { canonicalLineEndings, lineEndingForms, matchesSomeLineEndingForm } from "./line-endings.ts";
 import { writeStdout } from "./write-output.ts";
 
 const sha = (b: string | Buffer): string => `sha256:${createHash("sha256").update(b).digest("hex")}`;
+
+// 0.9.6 (DEV-16 B1): moved unchanged to approval-core.ts, shared with feature-approval.ts (the only
+// addition, rewriteFrontmatterValues' optional insertAfter, is never used by a bug caller);
+// re-exported here so every existing caller is unchanged.
+export { fingerprintPayload, plainIdentityProblem, rewriteFrontmatterValues };
 
 /** The frontmatter values approval writes, in order. Nothing else is ever written. */
 export const APPROVAL_FIELDS = ["status", "approved_by", "approved_fingerprint", "approved_cycle"] as const;
@@ -116,11 +126,6 @@ export function approvalPayload(buf: Buffer, kind = "bug-work-plan"): { algorith
   return { algorithm: pkg.algorithm, body: fingerprintBody(buf) as string, leading: sha(split.leading), fields };
 }
 
-/** sha256 over the canonical JSON (keys sorted recursively, no whitespace) of the payload. */
-export function fingerprintPayload(payload: Record<string, unknown>): string {
-  return sha(canonical(payload));
-}
-
 export function approvalFingerprint(buf: Buffer, kind = "bug-work-plan"): string | null {
   const p = approvalPayload(buf, kind);
   return p === null ? null : fingerprintPayload(p);
@@ -161,71 +166,25 @@ export function verifyApproval(buf: Buffer, kind = "bug-work-plan"): Record<stri
   if (incomplete.length) return { ok: false, status: "invalid", reasons: incomplete, ...base };
 
   // A complete approval for other content, or for another cycle: stale until approved again.
+  // DEV-46 (verification-time compatibility; the fingerprint contract and its literals are unchanged):
+  // an approval recorded when the plan had other line endings (Git's core.autocrlf on another
+  // platform) still binds the same text — only the LF/CRLF forms of the current bytes are tried.
   const stale: Reason[] = [];
-  if (recorded.approved_fingerprint !== fingerprint) {
+  const exact = recorded.approved_fingerprint === fingerprint;
+  if (!exact && !matchesSomeLineEndingForm(recorded.approved_fingerprint, buf, (f) => approvalFingerprint(f, kind))) {
     stale.push({ code: "APPROVAL_FINGERPRINT_MISMATCH", message: `approved_fingerprint ${recorded.approved_fingerprint} does not match the current ${fingerprint} — the approved content, identity or cycle changed` });
   }
   if (recorded.approved_cycle !== cycle) {
     stale.push({ code: "APPROVAL_CYCLE_MISMATCH", message: `approved_cycle ${recorded.approved_cycle} is not the current ${pkg.cycleField} ${cycle} — each cycle needs its own approval` });
   }
-  return stale.length ? { ok: false, status: "approval_stale", reasons: stale, ...base } : { ok: true, status: "approved", reasons: [], ...base };
+  if (stale.length) return { ok: false, status: "approval_stale", reasons: stale, ...base };
+  return exact ? { ok: true, status: "approved", reasons: [], ...base } : { ok: true, status: "approved", reasons: [], ...base, line_endings: "converted" };
 }
 
 /* --------------------------------------------------------------- approve */
 
-/**
- * A plain identity that survives a YAML scalar unchanged: a letter or digit first, then
- * letters, digits, spaces, `. _ @ + -`, at most 100 characters. No `#` (a comment), no
- * `:`, no line break, and not a placeholder.
- */
-const APPROVER = /^[A-Za-z0-9][A-Za-z0-9 ._@+-]{0,99}$/;
-const PLACEHOLDERS = new Set(["null", "none", "n/a", "na", "tbd", "todo", "true", "false", "yes", "no"]);
-
-/** Why `by` is not an explicit, plain human identity — or null when it is. Shared by every approval. */
-export function plainIdentityProblem(by: string | undefined): { code: string; message: string } | null {
-  if (by === undefined || by.trim() === "") return { code: "APPROVER_REQUIRED", message: "approval needs an explicit human identity (--by <identity>); the approver is never inferred" };
-  if (by !== by.trim() || !APPROVER.test(by) || PLACEHOLDERS.has(by.toLowerCase())) {
-    return { code: "APPROVER_INVALID", message: `approver ${JSON.stringify(by)} is not a plain identity (letters, digits, spaces, . _ @ + -; at most 100 characters)` };
-  }
-  return null;
-}
-
 function refuse(code: string, message: string, extra: Record<string, unknown> = {}): Record<string, any> {
   return { ok: false, status: "invalid", code, error: message, changed: false, ...extra };
-}
-
-/** Rebuild a document from its split parts the way the migration framework writes one. */
-function assemble(split: { leading: Buffer; open: string; inner: string[]; close: string; body: Buffer; eol: string }, inner: string[]): Buffer {
-  return Buffer.concat([split.leading, Buffer.from([split.open, ...inner, split.close].join(split.eol) + split.eol, "utf-8"), split.body]);
-}
-
-/**
- * Set frontmatter values in place, byte-faithfully: each key must appear exactly once, each
- * line keeps its comment, and the body and the text above the frontmatter are asserted
- * byte-identical. Pure — the caller writes the result. Shared by every approval writer.
- */
-export function rewriteFrontmatterValues(buf: Buffer, values: Record<string, string>): { ok: true; buf: Buffer } | { ok: false; code: string; message: string } {
-  const split = splitDocument(buf);
-  if ("error" in split) return { ok: false, code: "FRONTMATTER_UNREWRITABLE", message: split.error };
-  if (!assemble(split, split.inner).equals(buf)) {
-    return { ok: false, code: "FRONTMATTER_UNREWRITABLE", message: "the frontmatter block cannot be rewritten byte-faithfully (mixed line endings?)" };
-  }
-  const seen: Record<string, number> = {};
-  const inner = split.inner.map((raw) => {
-    const m = /^([A-Za-z_][A-Za-z0-9_]*):(.*)$/.exec(raw);
-    if (!m || !(m[1] in values)) return raw;
-    seen[m[1]] = (seen[m[1]] ?? 0) + 1;
-    const { comment } = splitValueAndComment(m[2]);
-    return `${m[1]}: ${values[m[1]]}${comment ? ` ${comment}` : ""}`;
-  });
-  const wrong = Object.keys(values).filter((f) => seen[f] !== 1);
-  if (wrong.length) return { ok: false, code: "FRONTMATTER_UNREWRITABLE", message: `each field must appear exactly once in the frontmatter: ${wrong.join(", ")}` };
-  const out = assemble(split, inner);
-  const outSplit = splitDocument(out);
-  if ("error" in outSplit || !outSplit.body.equals(split.body) || !outSplit.leading.equals(split.leading)) {
-    return { ok: false, code: "BODY_CHANGED", message: "body-preservation assertion failed" };
-  }
-  return { ok: true, buf: out };
 }
 
 /* ------------------------------------------------- approved-content snapshots */
@@ -275,7 +234,8 @@ export function readApprovedSnapshot(root: string, key: string, fingerprint: str
     const realRoot = realpathSync(root);
     if (relative(realRoot, realpathSync(abs)).split(sep).join("/") !== rel) return null;
     const buf = readFileSync(abs);
-    return approvalFingerprint(buf) === fingerprint ? buf : null;
+    // DEV-46: a snapshot checked out with other line endings is still the approved text.
+    return matchesSomeLineEndingForm(fingerprint, buf, (f) => approvalFingerprint(f)) ? buf : null;
   } catch {
     return null;
   }
@@ -299,7 +259,8 @@ export function recoverApproved(root: string, key: string, fingerprint: string):
   for (const c of commits) {
     try {
       const bytes = execFileSync("git", ["-C", root, "show", `${c}:${rel}`], { stdio: ["ignore", "pipe", "ignore"], maxBuffer: 1 << 26 });
-      if (approvalFingerprint(bytes) === fingerprint) return { source: "git", bytes, commit: c };
+      // DEV-46: Git stores LF; an approval made on a CRLF checkout matches the same text's CRLF form.
+      if (matchesSomeLineEndingForm(fingerprint, bytes, (f) => approvalFingerprint(f))) return { source: "git", bytes, commit: c };
     } catch {
       /* the path is not in that commit */
     }
@@ -327,7 +288,8 @@ export function protectedAnchors(n: number): string[] {
 
 /** Which protected anchors differ between two plan bodies. */
 export function historyMoved(beforeBuf: Buffer, afterBuf: Buffer, n: number): string[] {
-  const body = (b: Buffer) => ((splitDocument(b) as any).body as Buffer).toString("utf-8");
+  // DEV-46: two texts compared now; LF/CRLF alone is not a change of history (nothing else is ignored).
+  const body = (b: Buffer) => ((splitDocument(canonicalLineEndings(b)) as any).body as Buffer).toString("utf-8");
   const a = sectionFingerprints(body(beforeBuf)), b = sectionFingerprints(body(afterBuf));
   return protectedAnchors(n).filter((k) => a[k] !== b[k]);
 }
@@ -341,7 +303,6 @@ export function historyMoved(beforeBuf: Buffer, afterBuf: Buffer, n: number): st
  */
 export function historyCheck(root: string, key: string, buf: Buffer, recordedFp: string | null, cycle: number): { ok: true; basis: string } | { ok: false; code: string; message: string; moved?: string[] } {
   if (cycle < 2) return { ok: true, basis: "cycle 1 has no earlier history" };
-  const body = fingerprintBody(buf);
   if (recordedFp !== null) {
     const got = recoverApproved(root, key, recordedFp);
     if (got !== null) {
@@ -355,11 +316,16 @@ export function historyCheck(root: string, key: string, buf: Buffer, recordedFp:
   const d = readDisposition(root, key, buf);
   const accepted = d.status === "valid" ? [...d.events].reverse().find((e) => e.type === "history-unverified" && (e.state as any).recorded_approval === recordedFp) : undefined;
   if (accepted !== undefined) {
-    const now = sectionFingerprints((((splitDocument(buf) as any).body ?? Buffer.alloc(0)) as Buffer).toString("utf-8"));
     const then = (accepted.params.anchors ?? {}) as Record<string, string>;
-    const moved = protectedAnchors(cycle).filter((k) => k in then && then[k] !== now[k]);
+    // DEV-46: the anchors were recorded from the plan as it was then; the decision still holds for the
+    // same text in another line-ending form — one form must match every anchor, nothing else is ignored.
+    const movedIn = (form: Buffer) => {
+      const now = sectionFingerprints((((splitDocument(form) as any).body ?? Buffer.alloc(0)) as Buffer).toString("utf-8"));
+      return protectedAnchors(cycle).filter((k) => k in then && then[k] !== now[k]);
+    };
+    const moved = lineEndingForms(buf).map(movedIn).reduce((best, m) => (m.length < best.length ? m : best));
     if (moved.length) return { ok: false, code: "HISTORY_CHANGED", message: `the history accepted as unverified changed since (${moved.join(", ")}) — nothing was written`, moved };
-    if (accepted.params.body_fingerprint === body || protectedAnchors(cycle).some((k) => k in then)) return { ok: true, basis: "a recorded history-unverified decision; the earlier cycles are unchanged since it" };
+    if (matchesSomeLineEndingForm(accepted.params.body_fingerprint, buf, fingerprintBody) || protectedAnchors(cycle).some((k) => k in then)) return { ok: true, basis: "a recorded history-unverified decision; the earlier cycles are unchanged since it" };
   }
   return {
     ok: false,
@@ -473,6 +439,9 @@ export function approveWorkPackage(path: string, options: { by?: string; kind?: 
 
 /* --------------------------------------------------------------------- CLI */
 
+/** The feature kinds the CLI hands to feature-approval.ts (a test pins this equal to its FEATURE_KIND_NAMES). */
+export const FEATURE_KINDS_CLI: ReadonlySet<string> = new Set(["feature-analysis", "dd", "feature-plan", "feature-qa-handoff"]);
+
 function main(): void {
   const args = process.argv.slice(2);
   const flag = (name: string): string | undefined => {
@@ -485,6 +454,12 @@ function main(): void {
   };
   const [cmd, path] = args;
   const kind = flag("kind") ?? "bug-work-plan";
+  // 0.9.6 (DEV-16 B1): the feature kinds live in feature-approval.ts (no bug module on their path);
+  // loaded only for them, so the bug path is unchanged.
+  if (FEATURE_KINDS_CLI.has(kind)) {
+    import("./feature-approval.ts").then((m) => print(m.featureCli(args)));
+    return;
+  }
   if (cmd !== "verify" && cmd !== "approve") print(refuse("UNKNOWN_COMMAND", "usage: work-approval.ts verify <path> | approve <path> --by <identity> --fingerprint <approval_fingerprint> [--kind bug-work-plan]"));
   if (!path || path.startsWith("--")) print(refuse("MISSING_ARGUMENT", `${cmd} needs <path>`));
   if (cmd === "approve") {
