@@ -503,7 +503,9 @@ export function readFeatureReviewRecord(root: string, feature: string): FeatureR
   const access: DesignAccess[] = [];
   let section = "";
   let severity: Finding["severity"] | null = null;
-  for (const line of split.body.toString("utf-8").split("\n")) {
+  // DEV-46: a record checked out with CRLF line endings is the same record — lines end at LF or CRLF
+  // (the one line-ending equivalence, line-endings.ts); every other byte is read as before.
+  for (const line of split.body.toString("utf-8").split(/\r?\n/)) {
     if (line.startsWith("## ") || line.startsWith("### ")) {
       section = line.replace(/^#+ /, "");
       severity = section === "Blocking Findings" ? "blocking" : section === "Major Findings" ? "major" : section === "Minor" ? "minor" : section === "Nit" ? "nit" : null;

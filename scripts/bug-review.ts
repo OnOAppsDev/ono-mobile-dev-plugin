@@ -473,7 +473,8 @@ function parseRecordBody(body: string): { findings: Finding[]; checks: Check[] }
   const checks: Check[] = [];
   let severity: Finding["severity"] | null = null;
   let inChecks = false;
-  for (const line of body.split("\n")) {
+  // DEV-46: lines end at LF or CRLF — a record checked out with CRLF is the same record; nothing else is tolerated.
+  for (const line of body.split(/\r?\n/)) {
     if (line.startsWith("## ") || line.startsWith("### ")) {
       const h = line.replace(/^#+ /, "");
       severity = h === "Blocking Findings" ? "blocking" : h === "Major Findings" ? "major" : h === "Minor" ? "minor" : h === "Nit" ? "nit" : null;
