@@ -53,6 +53,7 @@ import { readDisposition } from "./bug-disposition.ts";
 import { lifecycleStop } from "./bug-lifecycle.ts";
 import { containedPath, writeOnce } from "./atomic-file.ts";
 import { withBugLocks } from "./lifecycle-lock.ts";
+import { canonicalLineEndings, lineEndingForms, matchesSomeLineEndingForm } from "./line-endings.ts";
 import { writeStdout } from "./write-output.ts";
 
 const sha = (b: string | Buffer): string => `sha256:${createHash("sha256").update(b).digest("hex")}`;
@@ -165,14 +166,19 @@ export function verifyApproval(buf: Buffer, kind = "bug-work-plan"): Record<stri
   if (incomplete.length) return { ok: false, status: "invalid", reasons: incomplete, ...base };
 
   // A complete approval for other content, or for another cycle: stale until approved again.
+  // DEV-46 (verification-time compatibility; the fingerprint contract and its literals are unchanged):
+  // an approval recorded when the plan had other line endings (Git's core.autocrlf on another
+  // platform) still binds the same text — only the LF/CRLF forms of the current bytes are tried.
   const stale: Reason[] = [];
-  if (recorded.approved_fingerprint !== fingerprint) {
+  const exact = recorded.approved_fingerprint === fingerprint;
+  if (!exact && !matchesSomeLineEndingForm(recorded.approved_fingerprint, buf, (f) => approvalFingerprint(f, kind))) {
     stale.push({ code: "APPROVAL_FINGERPRINT_MISMATCH", message: `approved_fingerprint ${recorded.approved_fingerprint} does not match the current ${fingerprint} — the approved content, identity or cycle changed` });
   }
   if (recorded.approved_cycle !== cycle) {
     stale.push({ code: "APPROVAL_CYCLE_MISMATCH", message: `approved_cycle ${recorded.approved_cycle} is not the current ${pkg.cycleField} ${cycle} — each cycle needs its own approval` });
   }
-  return stale.length ? { ok: false, status: "approval_stale", reasons: stale, ...base } : { ok: true, status: "approved", reasons: [], ...base };
+  if (stale.length) return { ok: false, status: "approval_stale", reasons: stale, ...base };
+  return exact ? { ok: true, status: "approved", reasons: [], ...base } : { ok: true, status: "approved", reasons: [], ...base, line_endings: "converted" };
 }
 
 /* --------------------------------------------------------------- approve */
@@ -228,7 +234,8 @@ export function readApprovedSnapshot(root: string, key: string, fingerprint: str
     const realRoot = realpathSync(root);
     if (relative(realRoot, realpathSync(abs)).split(sep).join("/") !== rel) return null;
     const buf = readFileSync(abs);
-    return approvalFingerprint(buf) === fingerprint ? buf : null;
+    // DEV-46: a snapshot checked out with other line endings is still the approved text.
+    return matchesSomeLineEndingForm(fingerprint, buf, (f) => approvalFingerprint(f)) ? buf : null;
   } catch {
     return null;
   }
@@ -252,7 +259,8 @@ export function recoverApproved(root: string, key: string, fingerprint: string):
   for (const c of commits) {
     try {
       const bytes = execFileSync("git", ["-C", root, "show", `${c}:${rel}`], { stdio: ["ignore", "pipe", "ignore"], maxBuffer: 1 << 26 });
-      if (approvalFingerprint(bytes) === fingerprint) return { source: "git", bytes, commit: c };
+      // DEV-46: Git stores LF; an approval made on a CRLF checkout matches the same text's CRLF form.
+      if (matchesSomeLineEndingForm(fingerprint, bytes, (f) => approvalFingerprint(f))) return { source: "git", bytes, commit: c };
     } catch {
       /* the path is not in that commit */
     }
@@ -280,7 +288,8 @@ export function protectedAnchors(n: number): string[] {
 
 /** Which protected anchors differ between two plan bodies. */
 export function historyMoved(beforeBuf: Buffer, afterBuf: Buffer, n: number): string[] {
-  const body = (b: Buffer) => ((splitDocument(b) as any).body as Buffer).toString("utf-8");
+  // DEV-46: two texts compared now; LF/CRLF alone is not a change of history (nothing else is ignored).
+  const body = (b: Buffer) => ((splitDocument(canonicalLineEndings(b)) as any).body as Buffer).toString("utf-8");
   const a = sectionFingerprints(body(beforeBuf)), b = sectionFingerprints(body(afterBuf));
   return protectedAnchors(n).filter((k) => a[k] !== b[k]);
 }
@@ -294,7 +303,6 @@ export function historyMoved(beforeBuf: Buffer, afterBuf: Buffer, n: number): st
  */
 export function historyCheck(root: string, key: string, buf: Buffer, recordedFp: string | null, cycle: number): { ok: true; basis: string } | { ok: false; code: string; message: string; moved?: string[] } {
   if (cycle < 2) return { ok: true, basis: "cycle 1 has no earlier history" };
-  const body = fingerprintBody(buf);
   if (recordedFp !== null) {
     const got = recoverApproved(root, key, recordedFp);
     if (got !== null) {
@@ -308,11 +316,16 @@ export function historyCheck(root: string, key: string, buf: Buffer, recordedFp:
   const d = readDisposition(root, key, buf);
   const accepted = d.status === "valid" ? [...d.events].reverse().find((e) => e.type === "history-unverified" && (e.state as any).recorded_approval === recordedFp) : undefined;
   if (accepted !== undefined) {
-    const now = sectionFingerprints((((splitDocument(buf) as any).body ?? Buffer.alloc(0)) as Buffer).toString("utf-8"));
     const then = (accepted.params.anchors ?? {}) as Record<string, string>;
-    const moved = protectedAnchors(cycle).filter((k) => k in then && then[k] !== now[k]);
+    // DEV-46: the anchors were recorded from the plan as it was then; the decision still holds for the
+    // same text in another line-ending form — one form must match every anchor, nothing else is ignored.
+    const movedIn = (form: Buffer) => {
+      const now = sectionFingerprints((((splitDocument(form) as any).body ?? Buffer.alloc(0)) as Buffer).toString("utf-8"));
+      return protectedAnchors(cycle).filter((k) => k in then && then[k] !== now[k]);
+    };
+    const moved = lineEndingForms(buf).map(movedIn).reduce((best, m) => (m.length < best.length ? m : best));
     if (moved.length) return { ok: false, code: "HISTORY_CHANGED", message: `the history accepted as unverified changed since (${moved.join(", ")}) — nothing was written`, moved };
-    if (accepted.params.body_fingerprint === body || protectedAnchors(cycle).some((k) => k in then)) return { ok: true, basis: "a recorded history-unverified decision; the earlier cycles are unchanged since it" };
+    if (matchesSomeLineEndingForm(accepted.params.body_fingerprint, buf, fingerprintBody) || protectedAnchors(cycle).some((k) => k in then)) return { ok: true, basis: "a recorded history-unverified decision; the earlier cycles are unchanged since it" };
   }
   return {
     ok: false,

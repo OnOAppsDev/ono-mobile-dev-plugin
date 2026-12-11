@@ -48,6 +48,7 @@ import { routeCommand } from "./next-command.ts";
 import { checkVerification, verificationPath } from "./bug-verification.ts";
 import { readSnapshot } from "./bug-evidence.ts";
 import { writeStdout } from "./write-output.ts";
+import { lineEndingForms, matchesSomeLineEndingForm } from "./line-endings.ts";
 
 const sha = (s: string | Buffer): string => `sha256:${createHash("sha256").update(s).digest("hex")}`;
 const ALGORITHM = "qa-handoff/bug/v1";
@@ -79,6 +80,8 @@ interface Inputs {
   taskStateFp: string | null;
   /** The cycle's consolidated verification artifact, hashed (Bug Flow P1) — null when there is none. */
   verificationFp: string | null;
+  /** DEV-46: the verification artifact's bytes, for the line-ending compatibility of a recorded input fingerprint. */
+  verificationBuf: Buffer | null;
 }
 
 function loadInputs(req: Request): { ok: true; inputs: Inputs } | { ok: false; check: CheckResult } {
@@ -111,8 +114,9 @@ function loadInputs(req: Request): { ok: true; inputs: Inputs } | { ok: false; c
   }
   const currentIds = (v.tasks as Array<{ id: string; cycle: number }>).filter((t) => t.cycle === v.frontmatter.fix_cycle).map((t) => t.id);
   const verAbs = join(root, verificationPath(key, v.frontmatter.fix_cycle));
-  const verificationFp = existsSync(verAbs) ? sha(readFileSync(verAbs, "utf-8")) : null;
-  return { ok: true, inputs: { key, root, planAbs, planBuf, fm: v.frontmatter, cycle: v.frontmatter.fix_cycle, currentIds, review: readReviewRecord(root, key, v.frontmatter.fix_cycle), taskStateFp, verificationFp } };
+  const verificationBuf = existsSync(verAbs) ? readFileSync(verAbs) : null;
+  const verificationFp = verificationBuf === null ? null : sha(verificationBuf.toString("utf-8"));
+  return { ok: true, inputs: { key, root, planAbs, planBuf, fm: v.frontmatter, cycle: v.frontmatter.fix_cycle, currentIds, review: readReviewRecord(root, key, v.frontmatter.fix_cycle), taskStateFp, verificationFp, verificationBuf } };
 }
 
 /**
@@ -121,16 +125,16 @@ function loadInputs(req: Request): { ok: true; inputs: Inputs } | { ok: false; c
  * result and binding (not its reviewer or time), and the cycle's consolidated verification.
  * Null when an input is missing.
  */
-function inputFingerprint(i: Inputs): string | null {
+function inputFingerprint(i: Inputs, planBuf: Buffer = i.planBuf, verificationFp: string | null = i.verificationFp): string | null {
   const r = i.review?.frontmatter;
   if (!r || i.taskStateFp === null) return null;
   return sha(canonical({
     algorithm: ALGORITHM,
     bug_key: i.key,
     fix_cycle: i.cycle,
-    bug_work_plan_fingerprint: approvalFingerprint(i.planBuf),
+    bug_work_plan_fingerprint: approvalFingerprint(planBuf),
     task_state_fingerprint: i.taskStateFp,
-    verification_fingerprint: i.verificationFp,
+    verification_fingerprint: verificationFp,
     review: {
       findings_fingerprint: r.findings_fingerprint,
       reviewed_tree_fingerprint: r.reviewed_tree_fingerprint,
@@ -138,6 +142,17 @@ function inputFingerprint(i: Inputs): string | null {
       task_state_fingerprint: r.task_state_fingerprint,
     },
   }));
+}
+
+/**
+ * DEV-46: whether `recorded` is the input fingerprint of the current inputs — the plan and the
+ * verification artifact as they are now, or the same texts in another line-ending form (a handoff
+ * generated on a checkout with other line endings). Every other input is compared as before.
+ */
+function inputIsCurrent(i: Inputs, recorded: string | undefined): boolean {
+  if (typeof recorded !== "string" || recorded === "") return false;
+  const verForms = i.verificationBuf === null ? [null] : lineEndingForms(i.verificationBuf).map((b) => sha(b.toString("utf-8")));
+  return lineEndingForms(i.planBuf).some((plan) => verForms.some((ver) => inputFingerprint(i, plan, ver) === recorded));
 }
 
 /** A Major finding's stable id: its normalized content, hashed. */
@@ -192,14 +207,15 @@ function handoffState(i: Inputs) {
   const want = expectedIdentity(i);
   const off = Object.keys(want).filter((k) => h.fm[k] !== want[k]);
   if (!foreign && off.length > 0) reasons.push({ code: "HANDOFF_IDENTITY_MISMATCH", message: `the handoff's ${off.join(", ")} no longer match the plan and review` });
-  const inputCurrent = current !== null && h.fm.handoff_input_fingerprint === current;
+  const inputCurrent = current !== null && (h.fm.handoff_input_fingerprint === current || inputIsCurrent(i, h.fm.handoff_input_fingerprint));
   if (!foreign && !inputCurrent) reasons.push({ code: "HANDOFF_INPUTS_CHANGED", message: "the plan approval, task state or review changed since this handoff was generated" });
   let approvalValid = false;
   if (h.fm.status === "ready-for-qa") {
     const acks = listOf(h.fm.acknowledged_majors).sort();
     const majors = majorsOf(i).map((m) => m.id).sort();
     approvalValid = !!h.fm.approved_by && h.fm.approved_by !== "null" && plainIdentityProblem(h.fm.approved_by) === null &&
-      h.fm.approved_fingerprint === approvalFingerprintFor(h.body, h.fm.handoff_input_fingerprint ?? "", acks) && JSON.stringify(acks) === JSON.stringify(majors);
+      // DEV-46: the approval binds the handoff body as approved; the same text in another line-ending form is that body.
+      matchesSomeLineEndingForm(h.fm.approved_fingerprint, h.body, (b) => approvalFingerprintFor(b, h.fm.handoff_input_fingerprint ?? "", acks)) && JSON.stringify(acks) === JSON.stringify(majors);
     if (!approvalValid) reasons.push({ code: "HANDOFF_APPROVAL_INVALID", message: "status is ready-for-qa but the approval does not match the handoff body, its inputs or the Major findings it acknowledges" });
   } else if (h.fm.status !== "draft") {
     reasons.push({ code: "HANDOFF_STATUS_INVALID", message: `status "${h.fm.status}" is neither draft nor ready-for-qa` });

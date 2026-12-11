@@ -358,8 +358,11 @@ export function isBugPlan(fm: Frontmatter | null | undefined): boolean {
  * table elsewhere in the plan nor the template's commented example cycle is mistaken for one.
  * The rows are still read by the one parser.
  */
-export function taskRowsText(markdown: string): string {
-  if (!isBugPlan(readFrontmatter(Buffer.from(markdown, "utf-8")))) return markdown;
+export function taskRowsText(markdownIn: string): string {
+  if (!isBugPlan(readFrontmatter(Buffer.from(markdownIn, "utf-8")))) return markdownIn;
+  // DEV-46: the sections are found in the plan's LF form, so a plan checked out with CRLF has the same
+  // rows (a row's fingerprint is whitespace-normalised, so it is the same either way).
+  const markdown = markdownIn.replace(/\r\n/g, "\n");
   const section = (name: string) => {
     const start = markdown.indexOf(`\n## ${name}\n`);
     if (start === -1) return "";

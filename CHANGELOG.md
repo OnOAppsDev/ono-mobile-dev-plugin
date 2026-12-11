@@ -50,6 +50,9 @@ version below is the plugin's own `version` in
 - **Shared approval helpers moved, unchanged:** the helpers every approval shares (`fingerprintPayload`, `plainIdentityProblem`, `rewriteFrontmatterValues`) moved byte-for-byte to `scripts/approval-core.ts` and are re-exported by `work-approval.ts`. The bug approval and its fingerprint are unchanged.
 - **Optional key insertion:** `rewriteFrontmatterValues` gained an optional key insertion, used only by feature approvals.
 
+### Fixed
+- **DEV-46 — a Git line-ending conversion read as tampering or a change** (Windows `core.autocrlf`, both directions; Bug and Feature; affects 0.9.5). A bug cycle completed on macOS, checked out on Windows, showed its plan approval stale, its review record "edited" (`REVIEW_RECORD_INCONSISTENT`), its verification invalid, its QA handoff blocked and the cycle back in progress; a reviewed feature showed `REVIEW_SPEC_CHANGED` and asked to regenerate the Design. Now a recorded fingerprint also matches the same text written all-LF or all-CRLF — nothing else — and records are read at LF or CRLF line ends. Fingerprint generation, the Bug fingerprint literals, record integrity and approving are unchanged; no record is rewritten. Records written by 0.9.5 are verified as they are (`scripts/fixtures/upgrade-095`).
+
 ### Limits
 - **Detection only:** feature approval detects changed content but can't restore earlier approved content (snapshots: DEV-32).
 - **External editors:** the lock and compare-before-write don't protect against an editor writing between the final compare and the rename.
