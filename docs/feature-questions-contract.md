@@ -3,6 +3,7 @@
 > **0.9.6 (DEV-41, package B2q).** Helper: `scripts/feature-questions.ts`. Tests: `scripts/feature-questions.test.ts`.
 > Owner decisions D-q1, D-q2, D-q3a, D-q3b and D-q4 (9 Dec 2026) are final for this package.
 > - **In this package:** the questions file, its lifecycle, and the gates at the three planning approvals (Feature Analysis, Detailed Design, Dev Plan and Task Breakdown) and before the flow generates the Design or the breakdown.
+> - **Command guidance:** `docs/command-handoff.md` § Feature open questions, used by `/analyze-feature`, `/dev-design-start` and `/dev-feature-start`.
 > - **Still to come:** the task gate (`implementation`, `task:<id>`) with B3a; the QA-handoff gate and the readiness blocker with B4b; the Guardian human-only prompt, write protection and summary line (G10–G13) with B6.
 
 ## What it is

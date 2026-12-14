@@ -284,9 +284,10 @@ try {
       "agents/feature-architect.md": "c715811b78c1804368766551cf42f46beec568d78a91397a4ea5f57d96bca582",
       // 0.8.0 Feature Flow continuity: the feature planning commands end with the Continue step (feature-flow.test.ts pins it) — re-pinned on purpose.
       // Re-pinned for 0.9.6 DEV-16 B2 (2026-12-09): the feature planning commands ask for approval in the chat and record it through the helper, on purpose; planning-approval.test.ts (D3/D4) pins the new steps.
-      "commands/analyze-feature.md": "d5cad117eccb97f24eb00acdc06560041e77cb04e523a384d96fce21f5f4d00a",
-      "commands/dev-design-start.md": "a2f4f79cd8dfa98308283fc1607075d46506edb58149436e859057b1daa76e8e",
-      "commands/dev-feature-start.md": "a827640c77dc86559b5d421524927405a85598b645c7fffde24b8e52201732b2",
+      // Re-pinned for 0.9.6 DEV-41 B2q (2026-12-13), owner-authorised: the three feature planning commands record open questions, read their stage's answers (analyze-feature 6a, dev-design-start 1/2c/5, dev-feature-start 1/3a) and handle questions-blocking, pointing to docs/command-handoff.md § Feature open questions; no Bug Flow step changed. feature-questions.test.ts (K1–K12) pins the new steps.
+      "commands/analyze-feature.md": "ea99db7347aa075dbc2f74e95f44e3ee6d7b0a9304ed5a326911ddfd0454aaee",
+      "commands/dev-design-start.md": "a7d72a99d488016d78ac42b49a5aa466cd75630ad2dda1009877b8a43fe5f64c",
+      "commands/dev-feature-start.md": "567b1d0abf6e859c6b08e4c80af30d37b5ae17707559eb6be8598e99fcf76475",
     };
     for (const [f, h] of Object.entries(FEATURE)) check(`15 ${f} is unchanged`, sha(withoutPreflight(readFileSync(join(REPO_ROOT, f)))) === h);
     const it = read("commands/implement-task.md");

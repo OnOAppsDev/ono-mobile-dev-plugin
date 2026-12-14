@@ -361,6 +361,28 @@ try {
     check("P7 the wording never says the approval accepts answers or risks", ![r1, r3, r4, r6].some((x) => /accepts as written|your approval accepts|approving accepts/i.test(x.question)));
   }
 
+  /* ── K. Command guidance (B2q completion): one shared procedure, three pointers, no restated rules ── */
+  {
+    const handoff = read("docs/command-handoff.md");
+    const sec = handoff.split("## Feature open questions")[1] ?? "";
+    check("K1 command-handoff defines the question procedure once and defers the rules to the helper contract", sec.length > 1500 && handoff.split("## Feature open questions").length === 2 && sec.includes("`docs/feature-questions-contract.md`") && /the helper enforces them/.test(sec));
+    check("K2 …recording: --needed-before by the earliest stage; --mandatory only on the developer's word", /`--needed-before`: the earliest stage/.test(sec) && /`--mandatory` only when the developer says/.test(sec));
+    check("K3 …provenance: --by is the named person who answered, never inferred, never Claude", /`--by` is the person who gave the answer, as the developer names them in the chat — never inferred, never Claude/.test(sec));
+    check("K4 …binding: the token goes into the document exactly as returned; never composed or edited", /put the token next to it exactly as returned\. Never compose, copy forward or edit a token/.test(sec));
+    check("K5 …person-only decisions: accept, blocking withdraw, reopen, clear-mandatory run only on explicit instruction with --expect; never propose accepting a mandatory question", /run it only on their explicit instruction, with `--expect`/.test(sec) && /Never propose accepting a mandatory question/.test(sec) && /An accepted risk satisfies only that question's gate, never an approval/.test(sec));
+    check("K6 …import: propose, the developer confirms, apply with --plan and --expect", /`import --propose`/.test(sec) && /apply only the list the developer confirms: `import --plan <file\.json> --by <developer> --expect <file_sha256>`/.test(sec));
+    check("K7 …questions-blocking: message verbatim, no next step; never a hand edit, never \"yes\" as an answer", /report `message` verbatim/.test(sec) && /Never edit the questions file by hand/.test(sec) && /never treat a reply such as "yes" as an answer/.test(sec));
+    const cmds: Array<[string, RegExp]> = [["analyze-feature", /6a\. \*\*Record open questions as they come up\.\*\*/], ["dev-design-start", /2c\. \*\*Read the answers for the Design\.\*\* .*with `impact` `dd`/], ["dev-feature-start", /3a\. \*\*Read the answers for planning and the breakdown\.\*\* .*with `impact` `plan`/]];
+    for (const [c, step] of cmds) {
+      const t = read(`commands/${c}.md`);
+      check(`K8 /${c}: its question step points to the shared procedure`, step.test(t) && t.includes("§ Feature open questions"));
+      check(`K9 /${c}: questions-blocking is handled — message verbatim, no next step`, /- `questions-blocking` → open questions stop the flow — `docs\/command-handoff\.md` § Feature open questions \(step 6\): report `message` verbatim and offer no next step/.test(t));
+      check(`K10 /${c}: restates none of the helper's rules (no refusal codes, hashes or transitions of its own)`, !/QUESTION_NOT_ACCEPTABLE|QUESTION_ACCEPTANCE_STALE|answer_hash|history_head|clear-mandatory|withdraw --blocking/.test(t));
+    }
+    check("K11 /dev-design-start and /dev-feature-start stop before writing on questions-blocking", /If the stage is `questions-blocking`.*do not write the DD/.test(read("commands/dev-design-start.md")) && /If the stage is `questions-blocking`.*do not write the breakdown/.test(read("commands/dev-feature-start.md")));
+    check("K12 deferred: /implement-task (B3a), /create-dev-qa-notes (B4b) and the Guardian (B6) carry no question guidance yet", !/open questions|feature-questions/i.test(read("commands/implement-task.md")) && !/open questions|feature-questions/i.test(read("commands/create-dev-qa-notes.md")));
+  }
+
   /* ── W. Writes: the lock, compare-before-write, CRLF ── */
   {
     const r = repo();

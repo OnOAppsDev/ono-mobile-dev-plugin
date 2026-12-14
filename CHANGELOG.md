@@ -40,6 +40,7 @@ version below is the plugin's own `version` in
   - a person may accept the risk of an open question, for that question's gate only, but never of a mandatory one; every decision is bound to the question as shown (`--expect`);
   - hand-written or appended content is classified through `import` before an approval;
   - the approval question names the answers incorporated into the documents being approved, and says that approving does not accept a risk, clear a mandatory question or decide any other question; with no questions, the wording is unchanged;
+  - `/analyze-feature` records questions as they come up; `/dev-design-start` and `/dev-feature-start` read their stage's answers, write them into the document with their tokens, and stop on `questions-blocking` (one shared procedure, `docs/command-handoff.md` § Feature open questions).
 - **Approvals hold across line endings:** the Feature approval fingerprint reads every CRLF as LF — and nothing else — so a planning document approved in a Windows (`core.autocrlf`) checkout stays approved on macOS and Linux, and the other way round. Whitespace, Unicode form and every other byte still count; writes and compare-before-write still use the exact bytes; the Bug Work Plan fingerprint is unchanged.
 
 ### Upgrade note: approvals given before 0.9.6
