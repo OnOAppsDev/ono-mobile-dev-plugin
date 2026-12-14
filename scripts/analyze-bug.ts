@@ -1080,6 +1080,11 @@ export function appendCycle(req: BugRequest, developer?: DeveloperCycle): Record
   }
   const split = splitDocument(buf) as any;
   let body: string = split.body.toString("utf-8");
+  // DEV-47.1: a plan checked out with CRLF (Git core.autocrlf) is one line-ending form — the cycle is
+  // appended to its LF form and the result written back all-CRLF, so it reads exactly as the LF plan
+  // would and every earlier line keeps its bytes. A body mixing LF and CRLF is not converted.
+  const crlf = body.includes("\r\n") && !/(^|[^\r])\n/.test(body);
+  if (crlf) body = body.replace(/\r\n/g, "\n");
   const fm = a.plan.frontmatter;
   const n: number = fm.fix_cycle;
   const next = n + 1;
@@ -1146,7 +1151,7 @@ export function appendCycle(req: BugRequest, developer?: DeveloperCycle): Record
   const head = body.slice(0, at).replace(/\n*$/, "\n");
   body = `${head}\n${block}${body.slice(at)}`;
 
-  const assembled = Buffer.concat([split.leading, Buffer.from([split.open, ...split.inner, split.close].join(split.eol) + split.eol, "utf-8"), Buffer.from(body, "utf-8")]);
+  const assembled = Buffer.concat([split.leading, Buffer.from([split.open, ...split.inner, split.close].join(split.eol) + split.eol, "utf-8"), Buffer.from(crlf ? body.replace(/\n/g, "\r\n") : body, "utf-8")]);
   const values: Record<string, string> = { fix_cycle: String(next) };
   if (changed) {
     values.bug_evidence_fingerprint = a.intake.bug_evidence_fingerprint;

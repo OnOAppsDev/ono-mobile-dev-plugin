@@ -462,6 +462,58 @@ try {
     const contract = read("docs/bug-work-plan-contract.md");
     check("the contract documents fix cycles", /### Cycle <n>/.test(contract) && /Verification delta/.test(contract) && /BUG_CYCLE_NEW/.test(contract));
   }
+
+  /* ── DEV-47.1: a new fix cycle on a plan checked out with CRLF (a real core.autocrlf checkout) ──
+   * Before the correction append-cycle looked for "\n## Repo Knowledge Reference\n" in the raw body
+   * and refused a CRLF plan with PLAN_INVALID (fail-closed, but the bug could not continue on Windows).
+   * Now an all-CRLF body is appended to in its LF form and written back all-CRLF: the result reads
+   * exactly as the LF run's, every earlier section keeps its bytes, and a mixed plan is untouched. */
+  {
+    const lf = cycle1();
+    const cr = cycle1();
+    git(cr.root, "config", "core.autocrlf", "true");
+    for (const f of git(cr.root, "ls-files").split("\n")) rmSync(join(cr.root, f));
+    git(cr.root, "checkout", "--", ".");
+    const crC1 = readFileSync(cr.plan, "utf-8");
+    const allCrlf = (t: string) => t.includes("\r\n") && !/(^|[^\r])\n/.test(t);
+    check("EOL-C0 the checkout is real: the plan is all-CRLF, and reads exactly as the LF plan", allCrlf(crC1) && crC1.replace(/\r\n/g, "\n") === readFileSync(lf.plan, "utf-8"));
+    const sl = S(lf.root), sc = S(cr.root);
+    check("EOL-C1 start: a verified reopen is the same new cycle on CRLF as on LF", sc?.outcome === "BUG_CYCLE_NEW" && sc.ok === true && sc.next_cycle === 2 && sl?.outcome === sc.outcome && sl.evidence_class === sc.evidence_class && sl.proceed === sc.proceed, show(sc));
+    const al = APPEND(lf.root), ac = APPEND(cr.root);
+    const lfC2 = readFileSync(lf.plan, "utf-8"), crC2 = readFileSync(cr.plan, "utf-8");
+    check("EOL-C2 append-cycle appends Cycle 2 to the CRLF plan (it was PLAN_INVALID)", ac?.ok === true && ac.outcome === "CYCLE_APPENDED" && ac.cycle === 2 && al?.outcome === "CYCLE_APPENDED", show(ac));
+    check("EOL-C3 the CRLF result reads exactly as the LF result", crC2.replace(/\r\n/g, "\n") === lfC2);
+    check("EOL-C4 the plan is still all-CRLF — nothing was converted to LF", allCrlf(crC2));
+    const b = anchors(crC1), a2 = anchors(crC2);
+    check("EOL-C5 history keeps its bytes: Tasks and the shared analysis are unchanged in the CRLF file", ["tasks", "root-cause", "fix-design", "verification-strategy", "reproduction-evidence", "observed-vs-expected", "blast-radius"].every((k) => b[k] === a2[k] && b[k] !== undefined));
+    check("EOL-C6 the change is the LF run's change: the same lines added and removed", git(cr.root, "diff", "--numstat", "--", "docs/bugs/BUG-44/bug-work-plan.md") === git(lf.root, "diff", "--numstat", "--", "docs/bugs/BUG-44/bug-work-plan.md"));
+    const again = APPEND(cr.root);
+    check("EOL-C7 re-running append on CRLF never appends Cycle 2 twice", again?.ok === false && readFileSync(cr.plan, "utf-8") === crC2, show(again));
+    const s2 = S(cr.root);
+    check("EOL-C8 re-running analyze on the unfinished CRLF cycle resumes it — never appends", s2?.outcome === "BUG_CYCLE_INCOMPLETE" && s2.cycle === 2, show(s2));
+    const filledCr = fillCycle(lfC2, 2).replace(/\n/g, "\r\n");
+    writeFileSync(cr.plan, filledCr);
+    check("EOL-C9 the filled CRLF cycle is checked exactly as on LF", CHECK(cr.root)?.ok === true && validateBugWorkPlan(Buffer.from(filledCr)).ok === true, show(CHECK(cr.root)));
+    const ap = approveWorkPackage(cr.plan, { by: "dana", fingerprint: approvalFingerprint(readFileSync(cr.plan)) as string });
+    const s3 = S(cr.root);
+    check("EOL-C10 the CRLF cycle is approved through the one approval and the bug proceeds", ap?.ok === true && verifyApproval(readFileSync(cr.plan)).status === "approved" && s3?.outcome === "BUG_PLAN_APPROVED", show(s3));
+    // A mixed body (some lines LF, some CRLF) is not one line-ending form: append-cycle behaves exactly as before.
+    const mx = cycle1();
+    const mixed = readFileSync(mx.plan, "utf-8").replace("\n## Root Cause\n", "\r\n## Root Cause\r\n");
+    writeFileSync(mx.plan, mixed);
+    approveThroughHistory(mx.plan);
+    const mixedNow = readFileSync(mx.plan, "utf-8");
+    const am = APPEND(mx.root);
+    const after = readFileSync(mx.plan, "utf-8");
+    check("EOL-C11 a mixed plan is not converted: no CRLF is added or removed by the append", (after.match(/\r\n/g) ?? []).length === (mixedNow.match(/\r\n/g) ?? []).length && am?.outcome === "CYCLE_APPENDED", show(am));
+    // Changed evidence: the refreshed sections are located in the LF form too (they were never reached on CRLF).
+    const lb = cycle1(), cb = cycle1();
+    const crlfCopy = readFileSync(cb.plan, "utf-8").replace(/\n/g, "\r\n");
+    writeFileSync(cb.plan, crlfCopy);
+    const alb = APPEND(lb.root, QA_CHANGED), acb = APPEND(cb.root, QA_CHANGED);
+    const lbText = readFileSync(lb.plan, "utf-8"), cbText = readFileSync(cb.plan, "utf-8");
+    check("EOL-C12 changed evidence on CRLF: refreshed and appended exactly as on LF, still all-CRLF", acb?.outcome === "CYCLE_APPENDED" && alb?.outcome === "CYCLE_APPENDED" && cbText.replace(/\r\n/g, "\n") === lbText && allCrlf(cbText) && /\*Refreshed for Cycle 2/.test(cbText), show(acb));
+  }
 } finally {
   rmSync(TMP, { recursive: true, force: true });
 }
