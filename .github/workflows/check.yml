@@ -178,7 +178,7 @@ jobs:
       - name: Bug lifecycle suites
         run: |
           fail=0
-          for s in pre-pr-dependencies validation-evidence task-state task-resume lifecycle-lock bug-lifecycle work-approval approval-literals feature-approval bug-work-plan analyze-bug bug-implementation edit-approval scope-nongoals accessibility-declaration bug-handoff-content bug-verification bug-review qa-handoff-gate bug-fix-cycles pr-readiness planning-approval feature-flow feature-review pre-pr migrate-planning-doc document-chain feature-questions; do
+          for s in pre-pr-dependencies validation-evidence task-state task-resume lifecycle-lock bug-lifecycle work-approval approval-literals feature-approval bug-work-plan analyze-bug bug-implementation edit-approval scope-nongoals accessibility-declaration bug-handoff-content bug-verification bug-review qa-handoff-gate bug-fix-cycles pr-readiness planning-approval feature-flow feature-review pre-pr migrate-planning-doc document-chain feature-questions feature-task-gate feature-consistency; do
             echo "::group::$s"
             node --no-warnings "scripts/$s.test.ts" || { echo "FAILED: $s"; fail=1; }
             echo "::endgroup::"
