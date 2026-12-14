@@ -110,7 +110,7 @@ const KIND_IDENTITY: Partial<Record<DocKind, { field: string; value: string }>> 
  */
 export const PROTECTED_KEYS = [
   "feature", "status", "author", "date",
-  "approved_by", "approved_fingerprint", "approved_cycle",
+  "approved_by", "approved_fingerprint", "approved_cycle", "approved_upstream",
   "source_link", "source_fingerprint", "design_reference_fingerprint", "surface", "capability",
   "feature_analysis_link", "dd_link", "dev_plan_link",
 ] as const;

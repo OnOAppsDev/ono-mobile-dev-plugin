@@ -104,7 +104,7 @@ export const FEATURE_KINDS: Record<FeatureApprovalKind, KindDef> = {
 export const FEATURE_KIND_NAMES: ReadonlySet<string> = new Set(Object.keys(FEATURE_KINDS));
 
 /** The approval-binding keys (B0 §6). Present at all → the bound contract applies. */
-export const BINDING_KEYS = ["approved_by", "approved_fingerprint", "approved_cycle"] as const;
+export const BINDING_KEYS = ["approved_by", "approved_fingerprint", "approved_cycle", "approved_upstream"] as const;
 const NULL_RAW = new Set(["", "null", "~"]);
 const DOC_MAX_BYTES = 2 * 1024 * 1024;
 
@@ -255,6 +255,11 @@ export function contentFingerprint(root: string, kind: FeatureApprovalKind, path
 
 /* ---------------------------------------------------------------- verify */
 
+/** The member's recorded approved_upstream — null when absent or null. */
+function recordedUpstream(m: { raw: Record<string, string> }): string | null {
+  return "approved_upstream" in m.raw && !NULL_RAW.has(m.raw.approved_upstream) ? m.raw.approved_upstream.replace(/^["']|["']$/g, "") : null;
+}
+
 type MemberState = { state: "draft" | "legacy" | "bound" | "invalid"; reasons: Reason[]; recorded: Record<string, string | null> };
 
 function memberState(m: Member, approvedStatus: string, fingerprint: string): MemberState & { stale?: boolean } {
@@ -269,6 +274,10 @@ function memberState(m: Member, approvedStatus: string, fingerprint: string): Me
   if (!recorded.approved_fingerprint) bad.push({ code: "APPROVAL_INCOMPLETE", message: `${m.rel}: status is ${approvedStatus} but approved_fingerprint is empty`, field: "approved_fingerprint" });
   else if (!FP_HEX.test(recorded.approved_fingerprint)) bad.push({ code: "APPROVAL_FINGERPRINT_MALFORMED", message: `${m.rel}: approved_fingerprint is not sha256:<64 hex>` });
   if ("approved_cycle" in m.raw && !NULL_RAW.has(m.raw.approved_cycle)) bad.push({ code: "APPROVAL_CYCLE_UNEXPECTED", message: `${m.rel}: approved_cycle is ${m.raw.approved_cycle} — a feature approval has no cycle; only absent or null is valid` });
+  // B3a document consistency (§8): approved_upstream records the upstream version an approval was made against.
+  const up = recordedUpstream(m);
+  if (up !== null && m.role === "feature-analysis") bad.push({ code: "APPROVAL_UPSTREAM_UNEXPECTED", message: `${m.rel}: approved_upstream is set, but a Feature Analysis has no upstream; only absent or null is valid` });
+  else if (up !== null && !FP_HEX.test(up)) bad.push({ code: "APPROVAL_UPSTREAM_MALFORMED", message: `${m.rel}: approved_upstream is not sha256:<64 hex>` });
   if (bad.length) return { state: "invalid", reasons: bad, recorded };
   return { state: "bound", reasons: [], recorded, stale: recorded.approved_fingerprint !== fingerprint };
 }
@@ -293,6 +302,9 @@ export function verifyFeatureApproval(root: string, kind: FeatureApprovalKind, p
 
   const invalid = states.filter(({ s }) => s.state === "invalid");
   if (invalid.length) return out("invalid", invalid.flatMap(({ s }) => s.reasons));
+  // B3a §8.2: on a current approval the recorded upstream version is exactly the current upstream's.
+  const upMismatch = c.upstream === null ? [] : states.filter(({ m, s }) => s.state === "bound" && !s.stale && recordedUpstream(m) !== null && recordedUpstream(m) !== c.upstream!.fingerprint);
+  if (upMismatch.length) return out("invalid", upMismatch.map(({ m }) => ({ code: "APPROVAL_UPSTREAM_MISMATCH", message: `${m.rel}: approved_upstream ${recordedUpstream(m)} is not the upstream version this approval binds (${c.upstream!.fingerprint}) — written by hand, not by an approval` })));
 
   if (states.length === 1) {
     const s = states[0].s;
@@ -352,7 +364,131 @@ export function approvalQuestionsGate(root: string, kind: FeatureApprovalKind, c
   return questionsGate(root, c.feature, KIND_STAGE[kind], { approving: kind, docs: gateDocs(root, c) });
 }
 
-const KEY_REASONS = new Set(["APPROVAL_INCOMPLETE", "APPROVER_INVALID", "APPROVAL_FINGERPRINT_MALFORMED", "APPROVAL_CYCLE_UNEXPECTED"]);
+/* ------------------------------------------------- document consistency (B3a §8) */
+
+export const CONSISTENCY_MARKER = /<!--\s*ono:consistency\b([^>]*?)-->/g;
+const MARKER_EXACT = /^ (feature-analysis|dd) (sha256:[0-9a-f]{64}) $/;
+const ASSESSMENT_LABEL = /^\*\*Consistency assessment \((revised|unchanged)\):\*\*(.*)$/;
+
+export interface Assessment { upstream_kind: string; upstream_fingerprint: string; outcome: "revised" | "unchanged" | null; rationale: string; path: string }
+
+/** Every consistency marker in `buf`'s body (LF form), with the rationale that follows it, and the malformed count. */
+export function consistencyMarkers(buf: Buffer, path: string): { markers: Assessment[]; malformed: number } {
+  const split = splitDocument(buf);
+  const body = canonicalLineEndings("error" in split ? buf : split.body).toString("utf-8");
+  const markers: Assessment[] = [];
+  let malformed = 0;
+  for (const m of body.matchAll(CONSISTENCY_MARKER)) {
+    const exact = MARKER_EXACT.exec(m[1]);
+    if (!exact) { malformed++; continue; }
+    const after = body.slice((m.index ?? 0) + m[0].length).split("\n");
+    const rest = after[0].trim() === "" ? after.slice(1) : after;
+    const first = rest.findIndex((l) => l.trim() !== "");
+    let outcome: Assessment["outcome"] = null;
+    let rationale = "";
+    if (first >= 0) {
+      const lab = ASSESSMENT_LABEL.exec(rest[first].trim());
+      if (lab) {
+        outcome = lab[1] as Assessment["outcome"];
+        const lines = [lab[2]];
+        for (const l of rest.slice(first + 1)) { if (l.trim() === "" || /^<!--/.test(l.trim())) break; lines.push(l); }
+        rationale = lines.join(" ").replace(/\s+/g, " ").trim();
+      }
+    }
+    markers.push({ upstream_kind: exact[1], upstream_fingerprint: exact[2], outcome, rationale, path });
+  }
+  return { markers, malformed };
+}
+
+/** The approval record a file carries: status approved, bound — from bytes. Null when none. */
+function boundRecord(buf: Buffer | null, approvedStatus: string): { approved_fingerprint: string; approved_upstream: string | null; approved_by: string | null } | null {
+  if (buf === null) return null;
+  const split = splitDocument(buf);
+  if ("error" in split) return null;
+  const raw: Record<string, string> = {};
+  for (const line of split.inner) {
+    const mm = /^([A-Za-z_][A-Za-z0-9_-]*):(.*)$/.exec(line);
+    if (mm) raw[mm[1]] = splitValueAndComment(mm[2]).value.trim().replace(/^["']|["']$/g, "");
+  }
+  if (raw.status !== approvedStatus || !raw.approved_fingerprint || !FP_HEX.test(raw.approved_fingerprint)) return null;
+  return { approved_fingerprint: raw.approved_fingerprint, approved_upstream: recordedUpstream({ raw }), approved_by: raw.approved_by ?? null };
+}
+
+function headBytes(root: string, rel: string): Buffer | null {
+  try {
+    return execFileSync("git", ["-C", root, "show", `HEAD:${rel}`], { stdio: ["ignore", "pipe", "ignore"], maxBuffer: DOC_MAX_BYTES + 1024 });
+  } catch {
+    return null;
+  }
+}
+
+export interface ConsistencyCheck {
+  required: boolean;
+  ok: boolean;
+  /** Why it is (not) required — initial · current · upstream-unchanged · upstream-changed · upstream-unknown */
+  basis: string;
+  upstream: { kind: string; path: string; fingerprint: string } | null;
+  prior_upstream: string | null;
+  reasons: Reason[];
+  assessment: Assessment | null;
+  /** The exact marker the document must carry for the current upstream (null when no upstream). */
+  marker: string | null;
+}
+
+/**
+ * Whether approving `c` needs a consistency assessment, and whether the documents carry it (B3a §8.3).
+ * Read-only: one `git show` per member for the committed record. The caller holds the feature lock when approving.
+ */
+export function consistencyCheck(root: string, kind: FeatureApprovalKind, c: Content): ConsistencyCheck {
+  const none = (basis: string, prior: string | null = null): ConsistencyCheck => ({ required: false, ok: true, basis, upstream: c.upstream, prior_upstream: prior, reasons: [], assessment: null, marker: c.upstream ? `<!-- ono:consistency ${c.upstream.kind} ${c.upstream.fingerprint} -->` : null });
+  if (c.upstream === null) return none("no-upstream");
+  const def = FEATURE_KINDS[kind];
+  // 1. The prior content-bound approval: the working-tree record, else the committed one.
+  let prior: ReturnType<typeof boundRecord> = null;
+  let trusted = true;
+  for (const m of c.members) {
+    const wt = boundRecord(m.buf, def.approvedStatus);
+    const head = boundRecord(headBytes(root, m.rel), def.approvedStatus);
+    const rec = wt ?? head;
+    if (rec === null) continue;
+    // §8.2: the same approval committed with another upstream version — the working-tree value is not trusted.
+    if (wt !== null && head !== null && wt.approved_fingerprint === head.approved_fingerprint && wt.approved_upstream !== head.approved_upstream) trusted = false;
+    if (prior !== null && prior.approved_upstream !== rec.approved_upstream) trusted = false;
+    prior = prior ?? rec;
+  }
+  if (prior === null) return none("initial");
+  if (prior.approved_fingerprint === c.fingerprint) return none("current", prior.approved_upstream);
+  if (trusted && prior.approved_upstream !== null && prior.approved_upstream === c.upstream.fingerprint) return none("upstream-unchanged", prior.approved_upstream);
+  const basis = !trusted || prior.approved_upstream === null ? "upstream-unknown" : "upstream-changed";
+  const marker = `<!-- ono:consistency ${c.upstream.kind} ${c.upstream.fingerprint} -->`;
+  const found = c.members.map((m) => consistencyMarkers(m.buf, m.rel));
+  const all = found.flatMap((f) => f.markers);
+  const malformed = found.reduce((n, f) => n + f.malformed, 0);
+  const name = UPSTREAM_LABEL[kind];
+  const why = basis === "upstream-unknown"
+    ? `the ${name} version this was last approved against is not recorded reliably (${prior.approved_upstream === null ? "an approval from before approved_upstream existed" : "the recorded value does not match the committed record"})`
+    : `the ${name} changed since the last approval (${prior.approved_upstream} → ${c.upstream.fingerprint})`;
+  const reasons: Reason[] = [];
+  if (malformed > 0) reasons.push({ code: "CONSISTENCY_MARKER_MALFORMED", message: `${malformed} malformed ono:consistency marker(s) — a marker is exactly ${marker.replace(c.upstream.fingerprint, "sha256:<64 hex>")}` });
+  const match = all.find((a) => a.upstream_kind === c.upstream!.kind && a.upstream_fingerprint === c.upstream!.fingerprint);
+  if (!match) {
+    if (all.some((a) => a.upstream_kind !== c.upstream!.kind)) reasons.push({ code: "CONSISTENCY_ASSESSMENT_MISMATCH", message: `a consistency marker names the ${all.find((a) => a.upstream_kind !== c.upstream!.kind)!.upstream_kind}, but this document's upstream is the ${name} — it is not an assessment of this document's upstream` });
+    else if (all.length) reasons.push({ code: "CONSISTENCY_ASSESSMENT_STALE", message: `${why}; the consistency assessment present is for another ${name} version — assess again against the current one: ${marker}` });
+    else reasons.push({ code: "CONSISTENCY_ASSESSMENT_REQUIRED", message: `${why}; before it is approved again, assess it: revise or regenerate it, or record why no revision is needed — add ${marker} followed by "**Consistency assessment (revised|unchanged):** <rationale>"` });
+  } else if (match.outcome === null || match.rationale.split(/\s+/).filter(Boolean).length < 3) {
+    reasons.push({ code: "CONSISTENCY_RATIONALE_MISSING", message: `${match.path}: the consistency marker for the current ${name} is not followed by "**Consistency assessment (revised|unchanged):** <rationale>" with a rationale of at least three words` });
+  }
+  return { required: true, ok: reasons.length === 0, basis, upstream: c.upstream, prior_upstream: prior.approved_upstream, reasons, assessment: match ?? null, marker };
+}
+
+/** The approval-question sentence for a required, recorded assessment (B3a §8.5): states it, and what the plugin checked. */
+export function consistencySentence(kind: FeatureApprovalKind, cc: ConsistencyCheck, verb: "Approving" | "Reconfirming" = "Approving"): string {
+  if (!cc.required || !cc.ok || cc.assessment === null) return "";
+  const name = LABEL[kind].name, up = UPSTREAM_LABEL[kind];
+  return ` The ${up} changed since the ${name} was last approved; the ${name} records its assessment against the current ${up} (${cc.assessment.outcome === "revised" ? "revised for the change" : "no revision needed"}): "${cc.assessment.rationale}". The plugin checked only that this assessment exists and names the current ${up} — whether it is right is your judgement; ${verb.toLowerCase()} covers the ${name} with it in.`;
+}
+
+const KEY_REASONS = new Set(["APPROVAL_INCOMPLETE", "APPROVER_INVALID", "APPROVAL_FINGERPRINT_MALFORMED", "APPROVAL_CYCLE_UNEXPECTED", "APPROVAL_UPSTREAM_MALFORMED", "APPROVAL_UPSTREAM_MISMATCH"]);
 
 export interface ApproveOptions {
   by?: string;
@@ -411,6 +547,12 @@ export function approveFeature(root: string, kind: FeatureApprovalKind, path: st
     return refuse(qg.reasons[0].code, `${qg.reasons.map((r) => r.message).join("; ")} — nothing was approved`, { questions_gate: { stage: qg.stage, file: qg.file, path: qg.path, reasons: qg.reasons, blocking: qg.blocking } });
   }
 
+  // B3a §8.3: after a material upstream change, an assessment for the current upstream first.
+  const cc = consistencyCheck(root, kind, c);
+  if (!cc.ok) {
+    return refuse(cc.reasons[0].code, `${cc.reasons.map((r) => r.message).join("; ")} — nothing was approved`, { consistency: cc });
+  }
+
   const result = (changed: boolean, written: string[]) => ({
     ok: true,
     status: "approved" as FeatureApprovalStatus,
@@ -429,6 +571,7 @@ export function approveFeature(root: string, kind: FeatureApprovalKind, path: st
   for (const m of c.members) {
     const values: Record<string, string> = { status: def.approvedStatus, approved_by: by, approved_fingerprint: c.fingerprint };
     if ("approved_cycle" in m.raw) values.approved_cycle = "null";
+    if (c.upstream !== null) values.approved_upstream = c.upstream.fingerprint;
     const rw = rewriteFrontmatterValues(m.buf, values, { insertAfter: "status" });
     if (!rw.ok) return refuse(rw.code, `${m.rel}: ${rw.message} — nothing was written`);
     targets.push({ m, out: rw.buf });
@@ -511,6 +654,8 @@ export interface ApprovalRequest {
   questions: QuestionView[];
   /** DEV-41 B2q: the question gate at this approval; `ok: false` means approve will refuse. */
   questions_gate: { ok: boolean; file: string; reasons: Array<{ code: string; message: string }> };
+  /** B3a §8: whether this approval needs a consistency assessment, and whether the documents carry it; `ok: false` means approve will refuse. */
+  consistency: ConsistencyCheck;
 }
 
 const LABEL: Record<string, { name: string; plural: boolean }> = {
@@ -590,8 +735,9 @@ export function approvalRequest(root: string, kind: FeatureApprovalKind, path: s
     question = `The ${label.name} for "${c.feature}" ${label.plural ? "are" : "is"} ready for your review: ${paths}. Do you approve ${stands}? To approve, reply: Approve, as <your name>. ${others}`;
   }
   const qg = approvalQuestionsGate(root, kind, c);
-  // The questions sentence goes before the reply instruction, so the stated answer stays last.
-  const qs = questionsSentence(label, qg.questions, mode === "reconfirm" ? "Reconfirming" : "Approving");
+  const cc = consistencyCheck(root, kind, c);
+  // The questions and consistency sentences go before the reply instruction, so the stated answer stays last.
+  const qs = questionsSentence(label, qg.questions, mode === "reconfirm" ? "Reconfirming" : "Approving") + consistencySentence(kind, cc, mode === "reconfirm" ? "Reconfirming" : "Approving");
   if (qs) {
     const at = question.search(/ To (approve|reconfirm), reply: /);
     question = at < 0 ? question + qs : question.slice(0, at) + qs + question.slice(at);
@@ -615,6 +761,7 @@ export function approvalRequest(root: string, kind: FeatureApprovalKind, path: s
     ...(migrate.length ? { migrate_first: migrate } : {}),
     questions: qg.questions,
     questions_gate: { ok: qg.ok, file: qg.file, reasons: qg.reasons.map((r) => ({ code: r.code, message: r.message })) },
+    consistency: cc,
   };
 }
 
@@ -640,7 +787,7 @@ export function featureCli(args: string[]): Record<string, any> {
   const [cmd, path] = args;
   const kind = (flag("kind") ?? "") as FeatureApprovalKind;
   const usage = "usage: work-approval.ts verify <path> --kind feature-analysis|dd|feature-plan [--root <dir>] | approve <path> --kind … --by <identity> --fingerprint <approval_fingerprint> [--root <dir>]";
-  if (cmd !== "verify" && cmd !== "approve") return refuse("UNKNOWN_COMMAND", usage);
+  if (cmd !== "verify" && cmd !== "approve" && cmd !== "consistency") return refuse("UNKNOWN_COMMAND", usage + " | consistency <path> --kind dd|feature-plan");
   if (!path || path.startsWith("--")) return refuse("MISSING_ARGUMENT", `${cmd} needs <path>`);
   if (!FEATURE_KIND_NAMES.has(kind)) return refuse("UNKNOWN_KIND", `no feature approval contract for kind "${kind}"`);
   const abs = resolve(path);
@@ -652,6 +799,12 @@ export function featureCli(args: string[]): Record<string, any> {
   const root = resolveRoot(abs, flag("root"));
   if (root === null) return { path, ...refuse("ROOT_UNRESOLVED", `${path} is not inside a Git repository and no --root was given — Feature Flow approval needs a Git repository`) };
   if (cmd === "verify") return { path, ...verifyFeatureApproval(root, kind, abs) };
+  if (cmd === "consistency") {
+    // B3a §8: read-only — whether an approval needs an assessment, and the exact marker to write.
+    const c = contentFingerprint(root, kind, abs);
+    if (!c.ok) return { path, ...refuse(c.reasons[0].code, c.reasons[0].message, { reasons: c.reasons }) };
+    return { path, ok: true, kind, ...consistencyCheck(root, kind, c) };
+  }
   // The feature named by the document decides the lock. It is re-checked under the lock.
   const pre = readOrNull(abs);
   const slug = pre === null ? null : (readFrontmatter(pre)?.feature ?? null);

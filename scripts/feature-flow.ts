@@ -43,6 +43,7 @@ export type Stage =
   | "awaiting-approval"
   | "approval-invalid"
   | "questions-blocking"
+  | "consistency-assessment-required"
   | "design-missing"
   | "breakdown-missing"
   | "upstream-stale"
@@ -195,6 +196,16 @@ function waiting(root: string, kind: FeatureApprovalKind, primary: FeatureDoc, d
       ...(request?.command_unavailable ? { command_unavailable: request.command_unavailable } : {}),
       next_command: nextCommand(regen, primary.fm.feature ?? ""),
       message: `The ${name} cannot be approved as it is (${request?.command_unavailable ?? (reasons.map((x) => x.code).join(", ") || "not verifiable")}). Next: correct or regenerate it (/${regen}); approval stays a human step.`,
+    });
+  }
+  // B3a §8: after a material upstream change, the document's consistency assessment comes before its approval question.
+  if (!request.consistency.ok) {
+    const cc = request.consistency;
+    return out("consistency-assessment-required", {
+      waiting_on: null,
+      consistency: { basis: cc.basis, upstream: cc.upstream, prior_upstream: cc.prior_upstream, marker: cc.marker, reasons: cc.reasons },
+      next_command: null,
+      message: `The ${name} cannot be presented for approval yet: ${cc.reasons.map((r) => r.message).join("; ")}. Assess it against the current upstream — revise or regenerate it where the change requires, or record why no revision is needed — writing ${cc.marker} followed by "**Consistency assessment (revised|unchanged):** <rationale>" into it (docs/command-handoff.md § Approving a feature planning document); then ask for its approval. The marker shows only that an assessment was recorded for this upstream version; its correctness is the approver's judgement.`,
     });
   }
   // DEV-41 B2q: the stage's open questions come before its approval question — approve would refuse.

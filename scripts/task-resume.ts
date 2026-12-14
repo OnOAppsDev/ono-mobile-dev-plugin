@@ -29,6 +29,7 @@ import { splitDocument, fingerprintBody } from "./migrate-planning-doc.ts";
 import { lineEndingForm, matchesSomeLineEndingForm } from "./line-endings.ts";
 import { evidenceCredit } from "./validation-evidence.ts";
 import { planSection } from "./plan-sections.ts";
+import { withoutAssessmentBlocks } from "./consistency-blocks.ts";
 
 /* --------------------------------------------------------------- hashing */
 
@@ -697,6 +698,17 @@ function sameTextFp(recorded: unknown, buf: Buffer | null | undefined, fp: (b: B
   return buf && typeof recorded === "string" && recorded !== current && matchesSomeLineEndingForm(recorded, buf, fp) ? recorded : current;
 }
 
+/**
+ * B3a (document consistency): as sameTextFp, and also when the only change to the upstream body since the
+ * value was recorded is one or more added consistency-assessment blocks (consistency-blocks.ts) — an
+ * assessment, "unchanged" or "revised", is not itself a reason to regenerate what was built from it.
+ */
+function sameTextOrAssessedFp(recorded: unknown, buf: Buffer | null | undefined, fp: (b: Buffer) => string | null, current: string | null): string | null {
+  const same = sameTextFp(recorded, buf, fp, current);
+  if (same === recorded || !buf || typeof recorded !== "string") return same;
+  return withoutAssessmentBlocks(buf).some((c) => fp(c) === recorded || matchesSomeLineEndingForm(recorded, c, fp)) ? recorded : current;
+}
+
 /** DEV-47: the recorded design-reference fingerprint when it names the same local design text with other line endings; else the current one. */
 function sameDesignText(root: string, fm: Record<string, unknown> | null | undefined, evidence: unknown, current: string | null): string | null {
   const recorded = fm?.design_reference_fingerprint;
@@ -780,7 +792,7 @@ export function chainFromDocs(docs: ChainDocs): ChainResult {
   // DEV-46: a document's recorded source_fingerprint (SHARED-013, generation unchanged) still names the
   // same text when the upstream now has other line endings — only its LF/CRLF forms are tried.
   const ddChecks = [compare("source", dd?.fm?.source_fingerprint, sameTextFp(dd?.fm?.source_fingerprint, fa?.buf, fingerprintBody, bodyFp(fa)), "feature analysis body"), compareDesignFields(dd, fa)];
-  const tbChecks = [compare("source", tb.fm?.source_fingerprint, sameTextFp(tb.fm?.source_fingerprint, dd?.buf, fingerprintBody, bodyFp(dd)), "DD body"), compareDesignFields(tb, dd)];
+  const tbChecks = [compare("source", tb.fm?.source_fingerprint, sameTextOrAssessedFp(tb.fm?.source_fingerprint, dd?.buf, fingerprintBody, bodyFp(dd)), "DD body"), compareDesignFields(tb, dd)];
 
   const raw: Array<Omit<StageVerdict, "status">> = [
     { stage: "feature-analysis", command: "/analyze-feature", document: fa?.rel ?? null, ownStatus: fa?.fm ? ownStatus(faChecks) : "unknown", checks: faChecks },
