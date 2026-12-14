@@ -54,6 +54,7 @@ import { basename, dirname, extname, isAbsolute, join, posix, relative, resolve,
 import { createHash, randomBytes } from "crypto";
 import { validateBugWorkPlan, bugWorkPlanPath, labelledBlock } from "./bug-work-plan.ts";
 import { canonicalLineEndings } from "./line-endings.ts";
+import { planCycleBlock, planSection } from "./plan-sections.ts";
 import { plainIdentityProblem, verifyApproval } from "./work-approval.ts";
 import { bugKeyOf, readTaskState } from "./task-state.ts";
 import { filesFromCell, rowCells } from "./task-resume.ts";
@@ -107,20 +108,13 @@ function labelled(text: string, label: string): string {
   const re = new RegExp(`^\\s*-\\s*\\*\\*${label.replace(/[/]/g, "\\/")}:\\*\\*(.*)$`, "m");
   return re.exec(text)?.[1] ?? "";
 }
+// DEV-47.2: sections are found by the validator's own heading grammar (plan-sections.ts). A section that
+// is missing or appears more than once reads as "" here, which deriveScope reports as unreadable.
 function section(body: string, heading: string): string {
-  const i = body.indexOf(`\n## ${heading}\n`);
-  if (i < 0) return "";
-  const rest = body.slice(i + heading.length + 5);
-  const j = rest.indexOf("\n## ");
-  return j < 0 ? rest : rest.slice(0, j);
+  return planSection(body, heading) ?? "";
 }
 function cycleBlock(body: string, n: number): string {
-  const fixCycles = section(body, "Fix Cycles");
-  const i = fixCycles.indexOf(`### Cycle ${n}\n`);
-  if (i < 0) return "";
-  const rest = fixCycles.slice(i);
-  const j = rest.indexOf("\n### Cycle ", 1);
-  return j < 0 ? rest : rest.slice(0, j);
+  return planCycleBlock(body, n) ?? "";
 }
 
 /** A plan path as a scope path: relative, normalised, never escaping the root. Null when it cannot be one. */

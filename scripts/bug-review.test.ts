@@ -15,6 +15,7 @@ import { createHash } from "crypto";
 import { tmpdir } from "os";
 import { join, dirname } from "path";
 import * as Review from "./bug-review.ts";
+import { planContext } from "./bug-implementation.ts";
 import { approveWorkPackage, approvalFingerprint } from "./work-approval.ts";
 import { approveThroughHistory } from "./bug-fixture.ts";
 import { writeTaskState, stateFilePath } from "./task-state.ts";
@@ -343,11 +344,15 @@ try {
     check("25-EOL …and a definite root-cause pass on it is refused (INVALID_CHECKS)", certainCr?.ok === false && certainCr.code === "INVALID_CHECKS" && /inference/.test(certainCr.reason), show(certainCr));
     const evid = repo({ plan: PLAN.replace(/\n/g, "\r\n") });
     check("25-EOL an evidence-labelled root cause in a CRLF plan still allows a definite verdict (no fail-closed over-reach)", C(evid.root)?.context?.root_cause_inference === false);
-    // A Root Cause the plan reader cannot find (a heading the validator accepts with a trailing space) is
-    // never an established cause: no definite verdict, even though its text is evidence-labelled.
-    const hidden = repo({ plan: PLAN.replace("\n## Root Cause\n", "\n## Root Cause \n") });
-    const ch = C(hidden.root);
-    check("25-EOL an unreadable Root Cause counts as [inference]: a definite root-cause pass is refused", ch?.context?.root_cause_inference === true && record(hidden.root, review(ch))?.code === "INVALID_CHECKS", show(ch?.context?.root_cause_inference));
+    // DEV-47.2 (2026-12-14, owner-authorised): the plan reader uses the validator's heading grammar, so a Root Cause
+    // heading the validator accepts with a trailing space is read exactly as the plain heading (before, it was
+    // unreadable and counted as [inference]). A Root Cause the reader cannot find is still never an established cause.
+    const variantRc = repo({ plan: PLAN.replace("\n## Root Cause\n", "\n## Root Cause \n") });
+    const cv = C(variantRc.root), ce = C(repo({ plan: PLAN }).root);
+    check("25-EOL a Root Cause heading variant is read exactly as the plain heading (DEV-47.2)", cv?.context?.root_cause_inference === ce?.context?.root_cause_inference && cv?.context?.root_cause === ce?.context?.root_cause && cv?.context?.root_cause !== "", show(cv?.context?.root_cause_inference));
+    const fm = { fix_cycle: 1, bug_key: "BUG-1" };
+    const missingRc = planContext(Buffer.from(PLAN.replace("\n## Root Cause\n", "\n```\n## Root Cause\n```\n")), fm);
+    check("25-EOL an unreadable Root Cause counts as [inference]: never an established cause", missingRc.root_cause === "" && missingRc.root_cause_inference === true, JSON.stringify([missingRc.root_cause, missingRc.root_cause_inference]));
   }
 
   /* ── 1, 35–40. the command and everything that must not move ───────────── */

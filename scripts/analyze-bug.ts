@@ -60,6 +60,7 @@ import { canonicalLineEndings, matchesSomeLineEndingForm } from "./line-endings.
 import { rowCells, sectionFingerprints } from "./task-resume.ts";
 import { readTaskState, stateFilePath, BUG_REPRO_CRITERION, splitAcceptanceCriteria } from "./task-state.ts";
 import { writeStdout } from "./write-output.ts";
+import { planSection, planSectionSpan } from "./plan-sections.ts";
 // 0.9.0 — the single-target routing exception, and nothing else: Project Knowledge is read here
 // only to prove the repository's one routing pair (routing section). It never decides whether
 // the bug exists, its capability, its fix or any approval.
@@ -1093,11 +1094,11 @@ export function appendCycle(req: BugRequest, developer?: DeveloperCycle): Record
   const failed: string = ro?.failed_fix_build ?? "";
   const earlier = (ro?.previous_fix_claims ?? []).filter((c: any) => c.build !== failed);
   const changed = a.evidence_class === "changed";
+  // DEV-47.2: sections are located by the validator's own heading grammar (plan-sections.ts) — never a
+  // guessed offset; a section that cannot be located refuses the append and nothing is written.
   const sectionBody = (name: string) => {
-    const start = body.indexOf(`\n## ${name}\n`);
-    const from = start + `\n## ${name}\n`.length;
-    const end = body.indexOf("\n## ", from);
-    return { start, from, end, text: body.slice(from, end) };
+    const s = planSectionSpan(body, name);
+    return s === null ? null : { ...s, text: body.slice(s.from, s.end) };
   };
   const quote = (t: string) => t.trim().split("\n").map((l) => (l.trim() === "" ? ">" : `> ${l}`)).join("\n");
 
@@ -1127,8 +1128,10 @@ export function appendCycle(req: BugRequest, developer?: DeveloperCycle): Record
       ];
   const evidenceChange: string[] = [];
   if (changed) {
-    const oldRepro = stripComments(sectionBody("Reproduction Evidence").text);
-    const oldObserved = stripComments(sectionBody("Observed vs Expected").text);
+    const reproNow = sectionBody("Reproduction Evidence"), observedNow = sectionBody("Observed vs Expected");
+    if (reproNow === null || observedNow === null) return refuse("PLAN_INVALID", "the plan's Reproduction Evidence or Observed vs Expected section cannot be located — nothing was appended");
+    const oldRepro = stripComments(reproNow.text);
+    const oldObserved = stripComments(observedNow.text);
     evidenceChange.push(
       `- **Evidence change:** \`${fm.bug_evidence_fingerprint}\` → \`${a.intake.bug_evidence_fingerprint}\` (${a.drift.join(", ")}). Reproduction Evidence and Observed vs Expected were refreshed for this cycle; their previous text:`,
       "",
@@ -1140,14 +1143,16 @@ export function appendCycle(req: BugRequest, developer?: DeveloperCycle): Record
     const marker = `*Refreshed for Cycle ${next}: the bug evidence changed (${a.drift.join(", ")}). The previous evidence is kept under \`### Cycle ${next}\`.*`;
     for (const [name, content] of [["Reproduction Evidence", repro], ["Observed vs Expected", observed]] as const) {
       const sec = sectionBody(name);
+      if (sec === null) return refuse("PLAN_INVALID", `the plan's ${name} section cannot be located — nothing was appended`);
       body = `${body.slice(0, sec.from)}\n${marker}\n\n${content.join("\n")}\n${body.slice(sec.end)}`;
     }
   }
   const table = ["| id | description | platform | files touched | depends-on | size | acceptance criteria |", "|---|---|---|---|---|---|---|"];
   const block = [`### Cycle ${next}`, "", ...lines, ...(evidenceChange.length ? ["", ...evidenceChange] : []), "", ...table, ""].join("\n");
   body = body.replace("No additional fix cycles yet. Cycle 1 is the Tasks section above.", "Cycle 1 is the Tasks section above.");
-  const at = body.indexOf("\n## Repo Knowledge Reference\n");
-  if (at === -1) return refuse("PLAN_INVALID", "the plan has no Repo Knowledge Reference section to append before");
+  const rk = planSectionSpan(body, "Repo Knowledge Reference");
+  if (rk === null) return refuse("PLAN_INVALID", "the plan has no Repo Knowledge Reference section to append before");
+  const at = rk.start;
   const head = body.slice(0, at).replace(/\n*$/, "\n");
   body = `${head}\n${block}${body.slice(at)}`;
 
@@ -1191,12 +1196,9 @@ export function appendCycle(req: BugRequest, developer?: DeveloperCycle): Record
 
 /* ------------------------------------------------------------------- check */
 
+// DEV-47.2: found by the validator's own heading grammar (plan-sections.ts); missing or duplicated reads as "".
 function sectionText(body: string, name: string): string {
-  const start = body.indexOf(`\n## ${name}\n`);
-  if (start === -1) return "";
-  const from = start + `\n## ${name}\n`.length;
-  const next = body.indexOf("\n## ", from);
-  return body.slice(from, next === -1 ? body.length : next);
+  return planSection(body, name) ?? "";
 }
 const stripComments = (s: string) => s.replace(/<!--[\s\S]*?-->/g, "").trim();
 

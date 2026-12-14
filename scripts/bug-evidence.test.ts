@@ -304,7 +304,8 @@ try {
       // 2026-12-07, 0.9.5 — re-pinned on purpose (PR #70 Windows CI): relativeTo reconciles only another spelling of the root itself (a Windows 8.3 short name, a letter case), by directory identity (device and inode) of an ancestor of the resolved file; the path below the root is used as written. Verdicts, scope and records are unchanged (edit-approval.test.ts AL-1–AL-6b).
       // 2026-12-08, 0.9.5 — re-pinned on purpose (PR #70 Windows CI, issue A): testsFor builds the conventional test paths with path.posix, so on Windows they are "/" paths that match their scope entries, as on every other platform; the derivation rules, non-goal exclusions, expansions and verdicts are unchanged (edit-approval.test.ts CT-1–CT-8).
       // 2026-12-14, 0.9.6 — re-pinned on purpose (DEV-47, owner-authorised): deriveScope reads the plan in its LF form (CRLF as LF, nothing else) and reports `unreadable` when a section or label the validator requires cannot be read; evaluate (PLAN_UNREADABLE → ask), approveCycle and cycleScope refuse on it. scope-nongoals.test.ts E-1…E-29 pin the behaviour.
-      "scripts/edit-approval.ts": "2be506867650486a346a0773d141856fa01c5454ae9c20d9ae9450b25cd0a5fc",
+      // 2026-12-14, 0.9.6 — re-pinned on purpose (DEV-47.2, owner-authorised): section() and cycleBlock() find sections through the validator's own heading grammar (plan-sections.ts) — a heading the validator accepts is read, a fenced heading is not one, a missing or duplicated section reads as "" (unreadable). Verdicts on plain headings are unchanged; scope-nongoals.test.ts E-17…E-29 and G-1…G-6 pin the behaviour.
+      "scripts/edit-approval.ts": "b15dade91a83a5b41f7fe79530737961b41e769561baf32cdc2aabfff99b2aef",
       "agents/feature-implementer.md": "052fec8ac10f83b1b78a94eca52a0260be977fcd4c92c629db91fd66d7b49991",
     };
     for (const [f, h] of Object.entries(PINS)) check(`37 ${f} is unchanged`, sha(readFileSync(join(REPO_ROOT, f))) === h);

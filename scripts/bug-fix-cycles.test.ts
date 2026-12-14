@@ -514,6 +514,36 @@ try {
     const lbText = readFileSync(lb.plan, "utf-8"), cbText = readFileSync(cb.plan, "utf-8");
     check("EOL-C12 changed evidence on CRLF: refreshed and appended exactly as on LF, still all-CRLF", acb?.outcome === "CYCLE_APPENDED" && alb?.outcome === "CYCLE_APPENDED" && cbText.replace(/\r\n/g, "\n") === lbText && allCrlf(cbText) && /\*Refreshed for Cycle 2/.test(cbText), show(acb));
   }
+
+  /* ── DEV-47.2: /analyze-bug locates sections by the validator's heading grammar ──
+   * Before, append-cycle and the plan check matched "\n## <name>\n" exactly: a heading the validator
+   * accepts with a trailing space or closing #s was not found (append refused PLAN_INVALID; the check
+   * reported the section empty), and a section it could not find was spliced at a guessed offset. */
+  {
+    const variantOf = (t: string, name: string, h: string) => t.replace(`\n## ${name}\n`, `\n${h}\n`);
+    // Repo Knowledge Reference with a trailing space: the cycle is appended before it, as on the plain heading.
+    const ex = cycle1(), vr = cycle1();
+    writeFileSync(vr.plan, variantOf(readFileSync(vr.plan, "utf-8"), "Repo Knowledge Reference", "## Repo Knowledge Reference "));
+    approveThroughHistory(vr.plan);
+    const ae = APPEND(ex.root), av = APPEND(vr.root);
+    const exText = readFileSync(ex.plan, "utf-8"), vrText = readFileSync(vr.plan, "utf-8");
+    check("H-1 append-cycle finds a Repo Knowledge Reference heading the validator accepts (trailing space) and appends before it", av?.outcome === "CYCLE_APPENDED" && ae?.outcome === "CYCLE_APPENDED" && vrText.indexOf("### Cycle 2") < vrText.indexOf("\n## Repo Knowledge Reference \n"), show(av));
+    const norm = (t: string) => t.replace(/^approved_fingerprint: .*$/m, "").replace(/^approved_by: .*$/m, "");
+    check("H-2 …and the result is the plain-heading result but for that heading line", norm(vrText.replace("\n## Repo Knowledge Reference \n", "\n## Repo Knowledge Reference\n")) === norm(exText));
+    // Changed evidence with closing #s on Reproduction Evidence: the refresh lands in that section, nowhere else.
+    const ec = cycle1(), vc = cycle1();
+    writeFileSync(vc.plan, variantOf(readFileSync(vc.plan, "utf-8"), "Reproduction Evidence", "## Reproduction Evidence ##"));
+    approveThroughHistory(vc.plan);
+    const aec = APPEND(ec.root, QA_CHANGED), avc = APPEND(vc.root, QA_CHANGED);
+    const ecText = readFileSync(ec.plan, "utf-8"), vcText = readFileSync(vc.plan, "utf-8");
+    check("H-3 changed evidence: the refresh is written into a Reproduction Evidence heading with closing #s exactly as into the plain heading", avc?.outcome === "CYCLE_APPENDED" && aec?.outcome === "CYCLE_APPENDED" && norm(vcText.replace("\n## Reproduction Evidence ##\n", "\n## Reproduction Evidence\n")) === norm(ecText), show(avc));
+    check("H-4 …and every earlier section keeps its bytes (Tasks, Root Cause, Fix Design)", ["tasks", "root-cause", "fix-design"].every((k) => anchors(readFileSync(vc.plan, "utf-8"))[k] === anchors(variantOf(readFileSync(ec.plan, "utf-8"), "Reproduction Evidence", "## Reproduction Evidence ##"))[k]));
+    // The plan check reads a Root Cause heading the validator accepts exactly as the plain one.
+    const ck = cycle1(), vk = cycle1();
+    writeFileSync(vk.plan, variantOf(readFileSync(vk.plan, "utf-8"), "Root Cause", "## Root Cause "));
+    const pe = CHECK(ck.root), pv = CHECK(vk.root);
+    check("H-5 the plan check gives the same problems for a Root Cause heading with a trailing space as for the plain heading", JSON.stringify((pv?.problems ?? []).map((p: any) => p.code)) === JSON.stringify((pe?.problems ?? []).map((p: any) => p.code)) && pv?.ok === pe?.ok, show(pv));
+  }
 } finally {
   rmSync(TMP, { recursive: true, force: true });
 }

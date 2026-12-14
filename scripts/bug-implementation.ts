@@ -34,6 +34,7 @@ import { existsSync, readFileSync, realpathSync, statSync } from "fs";
 import { join, relative, sep } from "path";
 import { validateBugWorkPlan, bugWorkPlanPath, labelledBlock } from "./bug-work-plan.ts";
 import { canonicalLineEndings } from "./line-endings.ts";
+import { planCycleBlock, planSection } from "./plan-sections.ts";
 import { verifyApproval } from "./work-approval.ts";
 import { runIntake, evidenceDrift, type BugRequest } from "./analyze-bug.ts";
 import { bugKeyOf, parseBreakdown, readTaskState, splitAcceptanceCriteria, stateFilePath } from "./task-state.ts";
@@ -55,12 +56,9 @@ export const BUG_EXPECTATIONS = [
 ] as const;
 
 const stripComments = (s: string) => s.replace(/<!--[\s\S]*?-->/g, "").trim();
+// DEV-47.2: found by the validator's own heading grammar (plan-sections.ts); missing or duplicated reads as "".
 function section(body: string, name: string): string {
-  const start = body.indexOf(`\n## ${name}\n`);
-  if (start === -1) return "";
-  const from = start + `\n## ${name}\n`.length;
-  const next = body.indexOf("\n## ", from);
-  return stripComments(body.slice(from, next === -1 ? body.length : next));
+  return stripComments(planSection(body, name) ?? "");
 }
 const labelled = (text: string, label: string): string | null => {
   const esc = label.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
@@ -96,8 +94,7 @@ export function planContext(buf: Buffer, fm: Record<string, any>): Record<string
   const rootCause = section(body, "Root Cause");
   const v = validateBugWorkPlan(buf);
   const cycle = fm.fix_cycle > 1 ? (v.cycles as Array<Record<string, any>>).find((c) => c.cycle === fm.fix_cycle) : undefined;
-  const fixCycles = section(body, "Fix Cycles");
-  const cycleAt = cycle ? fixCycles.lastIndexOf(`### Cycle ${cycle.cycle}\n`) : -1;
+  const cycleText = cycle ? stripComments(planCycleBlock(body, cycle.cycle) ?? "") : "";
   return {
     bug: {
       bug_key: fm.bug_key,
@@ -142,7 +139,7 @@ export function planContext(buf: Buffer, fm: Record<string, any>): Record<string
           kind: cycle.kind ?? "qa",
           replan_decided_by: cycle.replan_decided_by ?? null,
           history_integrity: cycle.history_integrity ?? null,
-          section: cycleAt === -1 ? "" : fixCycles.slice(cycleAt),
+          section: cycleText,
         }
       : null,
   };

@@ -28,6 +28,7 @@ import { execFileSync } from "child_process";
 import { splitDocument, fingerprintBody } from "./migrate-planning-doc.ts";
 import { lineEndingForm, matchesSomeLineEndingForm } from "./line-endings.ts";
 import { evidenceCredit } from "./validation-evidence.ts";
+import { planSection } from "./plan-sections.ts";
 
 /* --------------------------------------------------------------- hashing */
 
@@ -367,12 +368,9 @@ export function taskRowsText(markdownIn: string): string {
   // DEV-46: the sections are found in the plan's LF form, so a plan checked out with CRLF has the same
   // rows (a row's fingerprint is whitespace-normalised, so it is the same either way).
   const markdown = markdownIn.replace(/\r\n/g, "\n");
-  const section = (name: string) => {
-    const start = markdown.indexOf(`\n## ${name}\n`);
-    if (start === -1) return "";
-    const next = markdown.indexOf("\n## ", start + 1);
-    return markdown.slice(start, next === -1 ? markdown.length : next);
-  };
+  // DEV-47.2: the sections are found by the validator's own heading grammar (plan-sections.ts); a section
+  // that is missing or appears more than once has no rows.
+  const section = (name: string) => planSection(markdown, name) ?? "";
   return `${section("Tasks")}\n${section("Fix Cycles")}`.replace(/<!--[\s\S]*?-->/g, "");
 }
 

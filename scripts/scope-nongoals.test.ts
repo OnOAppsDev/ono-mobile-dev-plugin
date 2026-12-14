@@ -14,6 +14,7 @@
  *   node --no-warnings scripts/scope-nongoals.test.ts
  */
 
+import { splitDocument } from "./migrate-planning-doc.ts";
 import { execFileSync, spawnSync } from "child_process";
 import { createHash } from "crypto";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "fs";
@@ -277,11 +278,63 @@ try {
 
     // Missing, malformed or ambiguous required scope data never becomes an open scope.
     const NG1 = BASE.replace("- **Non-goals:** coupon validation, cart badge, tax rounding.", `- **Non-goals:** leave \`${VM}\` alone.`);
+    // DEV-47.2 (2026-12-14, owner-authorised): the scope reader uses the validator's own heading grammar
+    // (plan-sections.ts). The heading variants DEV-47 reported as PLAN_UNREADABLE are now read exactly as the
+    // plain heading — the non-goal is excluded and the scope is approvable; they were E-17's PLAN_UNREADABLE cases.
+    const exact = derive(NG1);
     for (const [name, t] of [["a trailing space on the Fix Design heading", NG1.replace("\n## Fix Design\n", "\n## Fix Design \n")], ["closing hashes on the Fix Design heading", NG1.replace("\n## Fix Design\n", "\n## Fix Design ##\n")], ["two spaces after ##", NG1.replace("\n## Fix Design\n", "\n##  Fix Design\n")]] as const) {
       const r = repo(t);
       const s = EA.cycleScope({ root: r.root, work: W }) as any;
+      const d = derive(t);
       const a = EA.approveCycle({ root: r.root, work: W, by: "dana" }) as any;
-      check(`E-17 ${name}: valid to the validator, but the scope reader cannot read the section → PLAN_UNREADABLE; never approvable`, validateBugWorkPlan(Buffer.from(t)).ok && s.outcome === "PLAN_UNREADABLE" && a.ok === false && a.code === "PLAN_UNREADABLE", JSON.stringify([s.outcome, a.code]));
+      start(r, "T2");
+      check(`E-17 ${name}: valid to the validator and read by the scope reader exactly as the plain heading — the non-goal excluded`, validateBugWorkPlan(Buffer.from(t)).ok && d.unreadable === null && JSON.stringify(d.scope) === JSON.stringify(exact.scope) && JSON.stringify(d.non_goal_paths) === JSON.stringify([VM]) && s.ok !== false, JSON.stringify([s.outcome, d.unreadable]));
+      check(`E-17 ${name}: approvable, and under the approval the non-goal file asks while the in-scope file is allowed`, a.ok === true && CHECK(r, VM).decision === "ask" && CHECK(r, MAIN).decision === "allow", JSON.stringify([a.code, CHECK(r, VM).outcome]));
+    }
+    // What the validator accepts but the scope reader still cannot read stays PLAN_UNREADABLE: a required label
+    // present only inside an HTML comment (the validator reads comments; the scope never does).
+    const HIDDEN = NG1.replace(`- **Non-goals:** leave \`${VM}\` alone.`, `<!--\n- **Non-goals:** leave \`${VM}\` alone.\n-->`);
+    {
+      const r = repo(HIDDEN);
+      const s = EA.cycleScope({ root: r.root, work: W }) as any;
+      const a = EA.approveCycle({ root: r.root, work: W, by: "dana" }) as any;
+      check("E-17b a Non-goals label only inside a comment: valid to the validator, unreadable to the scope → PLAN_UNREADABLE; never approvable", validateBugWorkPlan(Buffer.from(HIDDEN)).ok && s.outcome === "PLAN_UNREADABLE" && a.ok === false && a.code === "PLAN_UNREADABLE", JSON.stringify([s.outcome, a.code]));
+    }
+    // Duplicate or contradictory sections never create a broader scope: neither occurrence is read.
+    const DUP = NG1.replace("\n## Root Cause\n", "\n## Fix Design\n\n- **Non-goals:** none.\n\n## Root Cause\n");
+    const dupScope = EA.deriveScope(Buffer.from(DUP), validateBugWorkPlan(Buffer.from(NG1)) as any);
+    check("E-17c a duplicated Fix Design (one saying \"none.\") is invalid to the validator and unreadable to the scope — never the permissive copy", validateBugWorkPlan(Buffer.from(DUP)).ok === false && dupScope.unreadable === "the plan's Fix Design section cannot be read", JSON.stringify(dupScope.unreadable));
+    // A heading inside a code fence is not a heading — to the validator and now to the scope reader. Before
+    // DEV-47.2 the reader took the first "## Fix Design" line, fenced or not: a fenced copy saying "none."
+    // earlier in the plan replaced the real non-goals and let the non-goal file into scope.
+    const FENCED = NG1.replace("\n## Root Cause\n", "\n```md\n## Fix Design\n\n- **Non-goals:** none.\n```\n\n## Root Cause\n");
+    {
+      const r = repo(FENCED);
+      const d = derive(FENCED);
+      const a = EA.approveCycle({ root: r.root, work: W, by: "dana" }) as any;
+      start(r, "T2");
+      check("E-17d a fenced \"## Fix Design\" copy is not the section: the real non-goals are read, the non-goal file excluded", validateBugWorkPlan(Buffer.from(FENCED)).ok && d.unreadable === null && JSON.stringify(d.non_goal_paths) === JSON.stringify([VM]) && !d.scope.some((e: any) => e.path === VM), JSON.stringify([d.unreadable, d.non_goal_paths]));
+      check("E-17d …and under its approval the hook asks for the non-goal file", a.ok === true && CHECK(r, VM).decision === "ask" && hook(r, VM).decision === "ask", JSON.stringify([a.code, CHECK(r, VM).outcome]));
+    }
+    // DEV-47.2: one grammar — for every heading form, the validator accepts the plan exactly when the readers find the section.
+    {
+      const { planSection, planCycleBlock } = await import("./plan-sections.ts");
+      const forms = ["## Fix Design", "## Fix Design ", "## Fix Design ##", "##  Fix Design", "##\tFix Design", "## Fix Design\t", "## Fix Design #",
+        "##Fix Design", "## fix design", "### Fix Design", " ## Fix Design", "## Fix  Design", "## Fix Design:", "# Fix Design"];
+      const rows = forms.map((h) => {
+        const t = NG1.replace("\n## Fix Design\n", `\n${h}\n`);
+        const body = (splitDocument(Buffer.from(t)) as any).body.toString("utf-8");
+        return { h, valid: validateBugWorkPlan(Buffer.from(t)).ok === true, read: planSection(body, "Fix Design") !== null, scope: derive(t).unreadable === null };
+      });
+      check("G-1 the validator and the section reader agree on every heading form (accepted ⇔ read)", rows.every((r) => r.valid === r.read), JSON.stringify(rows.filter((r) => r.valid !== r.read)));
+      check("G-2 the accepted forms are exactly: plain, trailing whitespace, closing #s, extra spaces or a tab after ##", JSON.stringify(rows.filter((r) => r.valid).map((r) => r.h)) === JSON.stringify(forms.slice(0, 7)), JSON.stringify(rows.map((r) => [r.h, r.valid])));
+      check("G-3 every form the reader cannot find leaves the scope unreadable — never an empty non-goal list", rows.every((r) => r.read || !r.scope), JSON.stringify(rows.filter((r) => !r.read && r.scope)));
+      const cyc = "## Fix Cycles\n\nx\n\n### Cycle 2\n\n- **Changed non-goals:** a\n\n### Cycle 3\n\n- **Changed non-goals:** b\n\n## Repo Knowledge Reference\n";
+      check("G-4 a cycle block ends at the next cycle and at the section's end", planCycleBlock(cyc, 2) === "### Cycle 2\n\n- **Changed non-goals:** a\n" && planCycleBlock(cyc, 3) === "### Cycle 3\n\n- **Changed non-goals:** b\n");
+      check("G-5 a duplicated or fenced cycle heading is never read as the cycle", planCycleBlock(cyc.replace("### Cycle 3", "### Cycle 2"), 2) === null && planCycleBlock(cyc.replace("### Cycle 2\n", "```\n### Cycle 2\n```\n"), 2) === null);
+      const tasksVariant = derive(NG1.replace("\n## Tasks\n", "\n## Tasks \n"));
+      check("G-7 the task rows of a Tasks heading the validator accepts (trailing space) are read: the same scope as the plain heading", validateBugWorkPlan(Buffer.from(NG1.replace("\n## Tasks\n", "\n## Tasks \n"))).ok && JSON.stringify(tasksVariant.scope) === JSON.stringify(exact.scope), JSON.stringify(tasksVariant.scope.map((e: any) => e.path)));
+      check("G-6 a section ends at the next level-1 or level-2 heading, never at a level-3 one, and skips fenced headings", planSection("## A\nx\n### s\ny\n```\n## B\n```\nz\n## C\n", "A") === "x\n### s\ny\n```\n## B\n```\nz");
     }
     // An approval recorded before the plan became unreadable: every edit asks (PLAN_UNREADABLE), nothing is allowed.
     const amb = repo(NG1);
@@ -289,8 +342,8 @@ try {
     start(amb, "T2");
     check("E-18 setup: an approved cycle, the in-scope file allowed, the non-goal file asked", CHECK(amb, MAIN).decision === "allow" && CHECK(amb, VM).decision === "ask");
     const vBefore = validateBugWorkPlan(readFileSync(amb.plan)) as any;
-    const unreadable = EA.deriveScope(Buffer.from(readFileSync(amb.plan, "utf-8").replace("\n## Fix Design\n", "\n## Fix Design \n")), vBefore);
-    check("E-19 the scope reader reports a section it cannot read instead of an empty non-goal list", unreadable.unreadable === "the plan's Fix Design section cannot be read", JSON.stringify(unreadable.unreadable));
+    const unreadable = EA.deriveScope(Buffer.from(readFileSync(amb.plan, "utf-8").replace(`- **Non-goals:** leave \`${VM}\` alone.`, `<!--\n- **Non-goals:** leave \`${VM}\` alone.\n-->`)), vBefore);
+    check("E-19 the scope reader reports a label it cannot read instead of an empty non-goal list", unreadable.unreadable === "the Fix Design's Non-goals cannot be read", JSON.stringify(unreadable.unreadable));
     const noNg = EA.deriveScope(Buffer.from(NG1.replace(`- **Non-goals:** leave \`${VM}\` alone.`, "- **Not-goals:** nothing")), validateBugWorkPlan(Buffer.from(NG1)) as any);
     check("E-20 a Non-goals label that cannot be read is reported, never an empty list", noNg.unreadable !== null && /Non-goals/.test(noNg.unreadable ?? ""), JSON.stringify(noNg.unreadable));
     const none = derive(BASE.replace("- **Non-goals:** coupon validation, cart badge, tax rounding.", "- **Non-goals:** none."));
@@ -302,26 +355,42 @@ try {
     check("E-23 bug-claims skips an active scope that cannot be derived (it never widens AMBIGUOUS)", /if \(s\.unreadable !== null\) continue;/.test(claims));
     const variant = NG1.replace("\n## Fix Design\n", "\n## Fix Design \n");
     const { activeScopes } = await import("./bug-claims.ts");
-    const readable = repo(NG1), unreadableRepo = repo(variant);
-    const rs = activeScopes(readable.root, "OTHER"), us = activeScopes(unreadableRepo.root, "OTHER");
+    const readable = repo(NG1), unreadableRepo = repo(HIDDEN), variantRepo = repo(variant);
+    const rs = activeScopes(readable.root, "OTHER"), us = activeScopes(unreadableRepo.root, "OTHER"), vs = activeScopes(variantRepo.root, "OTHER");
     check("E-23b closed-work ownership: a readable active plan's scope covers its files, never its non-goal file", rs.length === 1 && rs[0].covers(MAIN) && !rs[0].covers(VM), JSON.stringify(rs.map((x: any) => x.key)));
+    check("E-23b …a heading variant is read the same way (DEV-47.2)", vs.length === 1 && vs[0].covers(MAIN) && !vs[0].covers(VM), JSON.stringify(vs.map((x: any) => x.key)));
     check("E-23b …an active plan whose scope cannot be read covers nothing (its files stay KNOWN_REMAINING, never AMBIGUOUS)", us.length === 0, JSON.stringify(us.map((x: any) => x.key)));
     // A cycle approval recorded by 0.9.5 on a plan whose Fix Design heading it could not read: 0.9.5 derived —
-    // and recorded — a scope with the non-goal file in it. The hook now asks for every edit under it.
-    {
-      const old = repo(variant);
+    // and recorded — a scope with the non-goal file in it (the scope of the plan with no non-goals).
+    const v095Scope = derive(NG1.replace(`- **Non-goals:** leave \`${VM}\` alone.`, "- **Non-goals:** none."));
+    const withRecorded095 = (t: string) => {
+      const old = repo(t);
       const donor = repo(NG1);
       EA.approveCycle({ root: donor.root, work: W, by: "dana" });
       mkdirSync(dirname(recPath(old)), { recursive: true });
       writeFileSync(recPath(old), readFileSync(recPath(donor)));
-      const v095Scope = EA.deriveScope(readFileSync(old.plan), validateBugWorkPlan(readFileSync(old.plan)) as any);
       reseal(old, (j) => { j.approved_plan_fingerprint = (validateBugWorkPlan(readFileSync(old.plan)) as any).frontmatter.approved_fingerprint; j.approved_scope = v095Scope.scope; });
       start(old, "T3");
-      check("E-29 setup: the recorded (0.9.5-derived) scope holds the non-goal file", v095Scope.scope.some((e) => e.path === VM) && v095Scope.unreadable !== null);
+      return old;
+    };
+    {
+      check("E-29 setup: the recorded (0.9.5-derived) scope holds the non-goal file", v095Scope.scope.some((e) => e.path === VM));
+      // The heading variant is now read: the non-goal is enforced again under the 0.9.5 approval.
+      const old = withRecorded095(variant);
       const cv = CHECK(old, VM), cm = CHECK(old, MAIN), hv = hook(old, VM);
-      check("E-29 under that approval the non-goal file is never allowed: PLAN_UNREADABLE, the hook asks", cv.decision === "ask" && cv.outcome === "PLAN_UNREADABLE" && hv.decision === "ask", JSON.stringify([cv.outcome, hv]));
-      check("E-29 …nor any other file (the whole scope is underivable)", cm.decision === "ask" && cm.outcome === "PLAN_UNREADABLE");
-      const ex2 = EA.expandScope({ root: old.root, work: W, file: BANNER, task: "T3", reason: "x", by: "dana" }) as any;
+      check("E-29 heading variant under that approval: the recorded scope is no longer the derived scope — INVALID_APPROVAL, the hook asks for the non-goal file", cv.decision === "ask" && cv.outcome === "INVALID_APPROVAL" && /not the scope the approved plan derives/.test(cv.reason ?? "") && hv.decision === "ask", JSON.stringify([cv.outcome, hv]));
+      check("E-29 …and for every other file until the cycle is approved again (fail-closed, never the 0.9.5 scope)", cm.decision === "ask" && cm.outcome === "INVALID_APPROVAL", JSON.stringify(cm));
+      const ex = EA.expandScope({ root: old.root, work: W, file: BANNER, task: "T3", reason: "x", by: "dana" }) as any;
+      check("E-29 …no expansion can be recorded under it", ex.ok === false && ex.code === "NO_VALID_APPROVAL", JSON.stringify(ex));
+      const again = EA.approveCycle({ root: old.root, work: W, by: "dana" }) as any;
+      const ex3 = EA.expandScope({ root: old.root, work: W, file: VM, task: "T3", reason: "x", by: "dana" }) as any;
+      check("E-29 re-approved: the in-scope file is allowed, the non-goal file asks and cannot be added by an expansion", again.ok === true && CHECK(old, MAIN).decision === "allow" && CHECK(old, VM).decision === "ask" && ex3.ok === false && ex3.code === "NON_GOAL_CONFLICT", JSON.stringify([again.code, CHECK(old, VM).outcome, ex3.code]));
+      // A label the scope still cannot read: every edit asks under the same recorded approval.
+      const hid = withRecorded095(HIDDEN);
+      const hcv = CHECK(hid, VM), hcm = CHECK(hid, MAIN), hhv = hook(hid, VM);
+      check("E-29 unreadable label under that approval: the non-goal file is never allowed — PLAN_UNREADABLE, the hook asks", hcv.decision === "ask" && hcv.outcome === "PLAN_UNREADABLE" && hhv.decision === "ask", JSON.stringify([hcv.outcome, hhv]));
+      check("E-29 …nor any other file (the whole scope is underivable)", hcm.decision === "ask" && hcm.outcome === "PLAN_UNREADABLE");
+      const ex2 = EA.expandScope({ root: hid.root, work: W, file: BANNER, task: "T3", reason: "x", by: "dana" }) as any;
       check("E-29 …and no expansion can be recorded under it", ex2.ok === false && ex2.code === "NO_VALID_APPROVAL", JSON.stringify(ex2));
     }
     // /analyze-bug's plan check: the same verdict on LF and CRLF.
