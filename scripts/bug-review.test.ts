@@ -333,6 +333,21 @@ try {
     const certain = record(ri.root, review(ci));
     check("25 a definite root-cause pass on an [inference] root cause is refused", certain?.ok === false && certain.code === "INVALID_CHECKS" && /inference/.test(certain.reason), show(certain));
     check("25 …not-verifiable is accepted", record(ri.root, review(ci, { checks: review(ci).checks.map((x: any) => (x.id === "root-cause" ? { ...x, status: "not-verifiable", note: "Consistent with the inferred cause; not proven" } : x)) }))?.ok === true);
+    // DEV-47: the same plan written with CRLF (a Windows checkout). Before 0.9.6 its Root Cause read as
+    // empty, the [inference] label was lost, and a definite pass was accepted.
+    const rc = repo({ plan: inferPlan.replace(/\n/g, "\r\n") });
+    const cc = C(rc.root);
+    check("25-EOL setup: the plan on disk is CRLF and the review context is available", readFileSync(rc.plan, "latin1").includes("\r\n") && cc?.ok === true, show(cc));
+    check("25-EOL an [inference] root cause in a CRLF plan is flagged exactly as in its LF copy", cc?.context?.root_cause_inference === true && JSON.stringify(cc.context.non_goals) === JSON.stringify(ci.context.non_goals) && cc.context.fix_design === ci.context.fix_design);
+    const certainCr = record(rc.root, review(cc));
+    check("25-EOL …and a definite root-cause pass on it is refused (INVALID_CHECKS)", certainCr?.ok === false && certainCr.code === "INVALID_CHECKS" && /inference/.test(certainCr.reason), show(certainCr));
+    const evid = repo({ plan: PLAN.replace(/\n/g, "\r\n") });
+    check("25-EOL an evidence-labelled root cause in a CRLF plan still allows a definite verdict (no fail-closed over-reach)", C(evid.root)?.context?.root_cause_inference === false);
+    // A Root Cause the plan reader cannot find (a heading the validator accepts with a trailing space) is
+    // never an established cause: no definite verdict, even though its text is evidence-labelled.
+    const hidden = repo({ plan: PLAN.replace("\n## Root Cause\n", "\n## Root Cause \n") });
+    const ch = C(hidden.root);
+    check("25-EOL an unreadable Root Cause counts as [inference]: a definite root-cause pass is refused", ch?.context?.root_cause_inference === true && record(hidden.root, review(ch))?.code === "INVALID_CHECKS", show(ch?.context?.root_cause_inference));
   }
 
   /* ── 1, 35–40. the command and everything that must not move ───────────── */

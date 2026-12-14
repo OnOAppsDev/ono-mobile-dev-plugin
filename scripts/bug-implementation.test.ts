@@ -266,6 +266,32 @@ try {
     check("23 …and names the plan as the upstream that moved", v3.upstreamChanged.includes("plan"));
     writeFileSync(plan, original);
 
+    // DEV-47 — a real Git line-ending re-checkout of the plan (core.autocrlf, both ways) moves nothing the
+    // run recorded; a real change on the CRLF checkout still invalidates exactly the work built on it.
+    const planRel = plan.slice(root.length + 1).split("\\").join("/");
+    const committed = git(root, "show", `HEAD:${planRel}`) + "\n" === original || git(root, "show", `HEAD:${planRel}`) === original;
+    const reCheckout = (autocrlf: "true" | "false") => {
+      git(root, "config", "core.autocrlf", autocrlf);
+      rmSync(plan);
+      git(root, "checkout", "--", planRel);
+    };
+    reCheckout("true");
+    const crlfText = readFileSync(plan, "latin1");
+    const crlfUtf8 = readFileSync(plan, "utf-8");
+    check("EOL-R0 setup: the plan is committed as written, and Git checked it out with CRLF", committed && crlfText.includes("\r\n") && !/[^\r]\n/.test(crlfText) && readFileSync(plan, "utf-8").replace(/\r\n/g, "\n") === original);
+    const e1 = resumeTask(root, W, "T1", plan);
+    check("EOL-R1 LF→CRLF checkout: the run resumes; no checkpoint invalidated, no validation rerun, no upstream moved", e1.status === "resume" && e1.checkpoints.invalidated.length === 0 && e1.checkpoints.valid.length === 2 && e1.validations.rerun.length === 0 && e1.upstreamChanged.length === 0, JSON.stringify([e1.status, e1.checkpoints, e1.validations.rerun, e1.upstreamChanged]));
+    writeFileSync(plan, readFileSync(plan, "utf-8").replace("the discounted subtotal is computed but never read.", "the coupon is dropped by the mapper."));
+    const e2 = resumeTask(root, W, "T1", plan);
+    check("EOL-R2 a real Root Cause change on the CRLF checkout invalidates the step built on it, carries the rest, names the plan", e2.checkpoints.invalidated.some((c) => c.stepId === "s1") && e2.checkpoints.valid.includes("s2") && e2.upstreamChanged.includes("plan"), JSON.stringify([e2.checkpoints, e2.upstreamChanged]));
+    writeFileSync(plan, crlfUtf8.replace("- **Non-goals:**", "- **Non-goals:** the mapper;"));
+    const e3 = resumeTask(root, W, "T1", plan);
+    check("EOL-R3 a real Fix Design change on CRLF invalidates the step citing plan#fix-design", e3.checkpoints.invalidated.some((c) => c.stepId === "s2") && e3.upstreamChanged.includes("plan"), JSON.stringify(e3.checkpoints));
+    reCheckout("false");
+    const e4 = resumeTask(root, W, "T1", plan);
+    check("EOL-R4 back to LF (CRLF→LF re-checkout): the plan is its original bytes and the run resumes unchanged", readFileSync(plan, "utf-8") === original && e4.status === "resume" && e4.checkpoints.invalidated.length === 0 && e4.upstreamChanged.length === 0, JSON.stringify([e4.status, e4.upstreamChanged]));
+    git(root, "config", "core.autocrlf", "false");
+
     // 19–20 — restart and abandon.
     const rs = writeTaskState(root, W, "T1", "in-progress", { platform: "android" } as any, plan, { mode: "restart" });
     check("19 restart works for bug work", rs.status === "written" && rs.runId === "T1-attempt-2", JSON.stringify(rs));

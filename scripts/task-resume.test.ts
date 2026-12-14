@@ -501,6 +501,45 @@ const cleanup = (fx: Fx) => rmSync(fx.root, { recursive: true, force: true });
   cleanup(fx);
 }
 
+/* ── DEV-47. a line-ending-only re-checkout of the planning inputs moves no basis; a real change does ── */
+{
+  const fx = setup();
+  const runId = interrupted(fx);
+  writeTaskState(fx.root, F, "T1", "in-progress", {}, fx.bd, { mode: "resume" });
+  put(fx.root, "src/b.ts", "export const b = 2; // S2\n");
+  writeCheckpoint(fx.root, F, "T1", runId, "step", { stepId: "S2" }, fx.bd);
+  writeCheckpoint(fx.root, F, "T1", runId, "validation", { command: "eslint src/b.ts", result: "pass", covers: ["src/b.ts"], basis: ["dd#192-screen"] }, fx.bd);
+  const inputs = ["docs/biometric-login-feature-analysis.md", "docs/biometric-login-DD.md", "docs/biometric-login-task-breakdown.md", "docs/biometric-login-dev-plan.md", "specs/biometric-login.md", "design/unlock-spec.md"];
+  const original = Object.fromEntries(inputs.map((f) => [f, readFileSync(join(fx.root, f))]));
+  const reCheckout = (autocrlf: "true" | "false") => {
+    git(fx.root, "config", "core.autocrlf", autocrlf);
+    for (const f of inputs) rmSync(join(fx.root, f));
+    git(fx.root, "checkout", "--", ...inputs);
+  };
+  const v0 = resumeTask(fx.root, F, "T1", fx.bd);
+  reCheckout("true");
+  check("EOL setup: Git checked every planning input out with CRLF (the same text)", inputs.every((f) => { const t = readFileSync(join(fx.root, f), "latin1"); return t.includes("\r\n") && !/[^\r]\n/.test(t) && t.replace(/\r\n/g, "\n") === original[f].toString("latin1"); }));
+  const v1 = resumeTask(fx.root, F, "T1", fx.bd);
+  check("EOL-T1 LF→CRLF: the run resumes exactly as before — same status, valid and invalidated checkpoints, carried and rerun validations", v1.status === v0.status && v1.status === "resume" && JSON.stringify(v1.checkpoints) === JSON.stringify(v0.checkpoints) && JSON.stringify(v1.validations) === JSON.stringify(v0.validations), JSON.stringify([v0.status, v1.status, v1.reasons, v1.checkpoints, v1.validations.rerun]));
+  check("EOL-T2 LF→CRLF: no upstream input reported as moved", v1.upstreamChanged.length === 0, v1.upstreamChanged.join(","));
+  // A real change made on the CRLF checkout: the cited DD section moved.
+  put(fx.root, "docs/biometric-login-DD.md", readFileSync(fx.dd, "utf-8").replace("Wire the unlock screen to the hook.", "Wire the unlock screen to the hook, with a fallback button."));
+  restamp(fx.bd, "source_fingerprint", fingerprintBody(readFileSync(fx.dd)) ?? "");
+  const v2 = resumeTask(fx.root, F, "T1", fx.bd);
+  check("EOL-T3 a real DD change on CRLF still invalidates the step citing the changed section (S2), keeps S1, reruns its validation, names dd", v2.checkpoints.invalidated.some((i) => i.stepId === "S2" && /dd#192-screen/.test(i.reason)) && v2.checkpoints.valid.includes("S1") && v2.validations.rerun.some((r) => r.command === "eslint src/b.ts") && v2.upstreamChanged.includes("dd"), JSON.stringify([v2.checkpoints, v2.validations.rerun, v2.upstreamChanged]));
+  const v2b = resumeTask(fx.root, F, "T1", fx.bd);
+  check("EOL-T3 …deterministically", JSON.stringify(v2b.checkpoints) === JSON.stringify(v2.checkpoints));
+  reCheckout("false");
+  const v3 = resumeTask(fx.root, F, "T1", fx.bd);
+  check("EOL-T4 CRLF→LF: the original bytes are back and the run resumes as before", inputs.every((f) => readFileSync(join(fx.root, f)).equals(original[f])) && v3.status === "resume" && JSON.stringify(v3.checkpoints) === JSON.stringify(v0.checkpoints) && v3.upstreamChanged.length === 0, JSON.stringify([v3.status, v3.upstreamChanged]));
+  // The equivalence is line endings only: trailing whitespace on a cited line is a change.
+  put(fx.root, "docs/biometric-login-DD.md", readFileSync(fx.dd, "utf-8").replace("Wire the unlock screen to the hook.", "Wire the unlock screen to the hook. "));
+  const v4 = resumeTask(fx.root, F, "T1", fx.bd);
+  check("EOL-T5 only line endings are equivalent: a trailing space in the cited section still invalidates S2", v4.checkpoints.invalidated.some((i) => i.stepId === "S2"), JSON.stringify(v4.checkpoints));
+  git(fx.root, "config", "core.autocrlf", "false");
+  cleanup(fx);
+}
+
 /* ── 16–17. implementation reconciliation after an upstream change ───── */
 {
   const fx = setup();

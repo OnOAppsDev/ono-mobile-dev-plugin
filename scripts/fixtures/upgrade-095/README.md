@@ -12,6 +12,8 @@ makes on a Windows checkout — and asserts each file is byte-identical after ve
 | `bug/docs/bugs/BUG-43/verification-c1.md` | the same run: `recordVerification` |
 | `bug/docs/qa/bug-BUG-43-qa-handoff.md` | the same run: `generateHandoff`, then `approveHandoff` (status ready-for-qa) |
 | `bug-crlf/bug-work-plan.crlf-approved.md` | `bwp-cycle1.md` written with CRLF and approved through `approveThroughHistory` — an approval given on a Windows checkout (its fingerprint is the pinned CRLF literal of `approval-literals.test.ts`) |
+| `bug-cycle/docs/tasks/bugs/BUG-43.cycle-approval.json` | generated on 2026-12-14 by the same 0.9.5 code (DEV-47): `edit-approval.ts` `approveCycle` on `bug/docs/bugs/BUG-43/bug-work-plan.md` (branch `fix/bug-43`, by `dana`) — the code-edit approval of fix cycle 1 |
+| `bug-cycle/docs/tasks/bugs/BUG-43.task-state.json` | the same run: `task-state.ts` `writeTaskState` starting T1 — its execution block holds the upstream basis 0.9.5 recorded |
 | `feature/docs/reviews/login/review.md` | `feature-review.test.ts` `reviewed()`: `writeFeatureReview` |
 | `feature/docs/login/*.md` | the same run: the planning documents the review binds |
 

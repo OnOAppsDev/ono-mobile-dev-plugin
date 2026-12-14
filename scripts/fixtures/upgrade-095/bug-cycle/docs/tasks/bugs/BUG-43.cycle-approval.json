@@ -1,0 +1,29 @@
+{
+  "schema": 1,
+  "work_id": "bug:BUG-43",
+  "bug_key": "BUG-43",
+  "fix_cycle": 1,
+  "approved_by": "dana",
+  "approved_plan_fingerprint": "sha256:16fe8b9b96c97281dac6a4cc67a39096078f4161cd08e06ff722ae7ba77e41a4",
+  "branch": "fix/bug-43",
+  "status": "active",
+  "approved_scope": [
+    {
+      "path": "app/src/androidTest/java/com/acme/checkout/CheckoutTotalsTest.kt",
+      "kind": "test",
+      "source": "test for app/src/main/java/com/acme/checkout/CheckoutTotals.kt"
+    },
+    {
+      "path": "app/src/main/java/com/acme/checkout/CheckoutTotals.kt",
+      "kind": "file",
+      "source": "T2 files touched; Fix Design affected files"
+    },
+    {
+      "path": "app/src/test/java/com/acme/checkout/CheckoutTotalsTest.kt",
+      "kind": "file",
+      "source": "T1 files touched"
+    }
+  ],
+  "expansions": [],
+  "record_fingerprint": "sha256:4584b6d9f9adc3787206fc7f5d565d462861700f59f43a30f67fdad98033df25"
+}
