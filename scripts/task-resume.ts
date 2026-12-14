@@ -26,7 +26,7 @@ import { join, isAbsolute, relative, resolve, sep } from "path";
 import { createHash } from "crypto";
 import { execFileSync } from "child_process";
 import { splitDocument, fingerprintBody } from "./migrate-planning-doc.ts";
-import { matchesSomeLineEndingForm } from "./line-endings.ts";
+import { lineEndingForm, matchesSomeLineEndingForm } from "./line-endings.ts";
 import { evidenceCredit } from "./validation-evidence.ts";
 
 /* --------------------------------------------------------------- hashing */
@@ -260,7 +260,7 @@ const norm = (v: unknown): string => (v === null || v === undefined || NULLISH.h
  * An external reference with no usable evidence has NO fingerprint: its state is
  * unverifiable, and the attestation gate is the fallback.
  */
-export function designReferenceState(root: string, fields: Record<string, unknown>, evidence?: unknown): EvidenceResult {
+export function designReferenceState(root: string, fields: Record<string, unknown>, evidence?: unknown, eol?: "lf" | "crlf"): EvidenceResult {
   // A URL field contributes the identity of what it points at, so a re-shared link to the
   // same node is the same reference while a different file or node is a different one.
   const parts = DESIGN_FIELDS.map((k) => {
@@ -279,7 +279,11 @@ export function designReferenceState(root: string, fields: Record<string, unknow
   const ref = norm(fields.design_reference);
   if (ref !== "") {
     const rel = normalizeRel(root, ref);
-    const fp = rel === null ? null : hashRel(root, rel);
+    // DEV-47: `eol` judges a recorded value only — the fingerprint a local design FILE would give written
+    // all-LF or all-CRLF (the same text). A folder, and every generated fingerprint, use the bytes as they are.
+    const asFile = eol !== undefined && rel !== null ? localFile(root, rel) : null;
+    const form = asFile ? lineEndingForm(asFile, eol as "lf" | "crlf") : null;
+    const fp = rel === null ? null : asFile ? (form ? sha(form) : null) : hashRel(root, rel);
     if (fp !== null) parts.push(`content=${fp}`);
   }
   return { status: "ok", fingerprint: sha(parts.join("\n")), detail: "design reference: fields and local content" };
@@ -695,6 +699,13 @@ function sameTextFp(recorded: unknown, buf: Buffer | null | undefined, fp: (b: B
   return buf && typeof recorded === "string" && recorded !== current && matchesSomeLineEndingForm(recorded, buf, fp) ? recorded : current;
 }
 
+/** DEV-47: the recorded design-reference fingerprint when it names the same local design text with other line endings; else the current one. */
+function sameDesignText(root: string, fm: Record<string, unknown> | null | undefined, evidence: unknown, current: string | null): string | null {
+  const recorded = fm?.design_reference_fingerprint;
+  if (!fm || typeof recorded !== "string" || recorded === current) return current;
+  return (["lf", "crlf"] as const).some((eol) => designReferenceState(root, fm, evidence, eol).fingerprint === recorded) ? recorded : current;
+}
+
 /** A repository-local source specification's bytes, when it is one regular file (a directory is compared as before). */
 function localFile(root: string, ref: string): Buffer | null {
   const rel = normalizeRel(root, ref);
@@ -765,7 +776,7 @@ export function chainFromDocs(docs: ChainDocs): ChainResult {
   faChecks.push(
     faDesign !== null && faDesign.fingerprint === null && fa?.fm?.design_reference_fingerprint
       ? unverifiable("design-reference", fa.fm.design_reference_fingerprint, "design reference", faDesign.detail)
-      : compare("design-reference", fa?.fm?.design_reference_fingerprint, faDesign?.fingerprint ?? null, "design reference"),
+      : compare("design-reference", fa?.fm?.design_reference_fingerprint, sameDesignText(root, fa?.fm, docs.designEvidence, faDesign?.fingerprint ?? null), "design reference"),
   );
 
   // DEV-46: a document's recorded source_fingerprint (SHARED-013, generation unchanged) still names the
@@ -854,6 +865,42 @@ export function currentBasis(
   out.design = docs.breakdown.fm ? docs.design.fingerprint : null;
   for (const p of latestProbes(probes)) out[`probe:${p.name}`] = p.outputFingerprint;
   return out;
+}
+
+/**
+ * DEV-47: the basis as it would be computed if every upstream document were written with other line
+ * endings — all-LF, then all-CRLF — the same text, nothing else. A recorded basis value computed when a
+ * document had other line endings (a run begun on macOS, resumed on a Windows `core.autocrlf` checkout,
+ * or the other way round) equals that reference's value in one of these forms. A changed text never
+ * does: every form reads, CRLF as LF, exactly as the current document. Never used to record a basis —
+ * a checkpoint records `currentBasis` — only to judge one (`basisHolds`). External evidence, the design
+ * fields and probe outputs are not files in the checkout, and keep their values.
+ */
+export function basisLineEndingForms(
+  docs: ChainDocs,
+  taskId: string,
+  rowFingerprint: string | null,
+  probes: ProbeRecord[] = [],
+): Array<Record<string, string | null>> {
+  const out: Array<Record<string, string | null>> = [];
+  for (const eol of ["lf", "crlf"] as const) {
+    const swap = (d: Doc | null): Doc | null => (d?.buf ? { ...d, buf: lineEndingForm(d.buf, eol) } : d);
+    const swapped: ChainDocs = { ...docs, breakdown: swap(docs.breakdown) as Doc, dd: swap(docs.dd), analysis: swap(docs.analysis) };
+    const form = currentBasis(swapped, taskId, rowFingerprint, probes);
+    // A repository-local source specification is a file in the checkout too.
+    const src = docs.analysis?.fm?.source_link;
+    const local = typeof src === "string" && docs.requirements?.fingerprint && !isExternalRef(src) ? localFile(docs.root, src) : null;
+    if (local) { const f = lineEndingForm(local, eol); form.requirements = f ? sha(f) : null; }
+    if (docs.breakdown.fm) form.design = designReferenceState(docs.root, docs.breakdown.fm, docs.designEvidence, eol).fingerprint;
+    out.push(form);
+  }
+  return out;
+}
+
+/** Whether a recorded basis value still holds: the current value, or that reference's value in another line-ending form of the same text (DEV-47). */
+export function basisHolds(ref: string, recorded: string | null, now: Record<string, string | null>, forms: Array<Record<string, string | null>> = []): boolean {
+  if (now[ref] === recorded) return true;
+  return typeof recorded === "string" && forms.some((f) => f[ref] === recorded);
 }
 
 /**
@@ -1009,6 +1056,7 @@ function drift(
   basis: Record<string, string | null>,
   now: Record<string, string | null>,
   unver: Set<string> = new Set(),
+  forms: Array<Record<string, string | null>> = [],
 ): { changed: string[]; unverified: string[] } {
   const changed: string[] = [];
   const unverified: string[] = [];
@@ -1019,7 +1067,7 @@ function drift(
   for (const [ref, h] of Object.entries(basis)) {
     if (unver.has(ref) && now[ref] === null) unverified.push(ref);
     else if (!(ref in now)) changed.push(`basis ${ref} no longer exists`);
-    else if (now[ref] !== h) changed.push(`basis ${ref} changed`);
+    else if (!basisHolds(ref, h, now, forms)) changed.push(`basis ${ref} changed`);
   }
   return { changed, unverified };
 }
@@ -1041,9 +1089,10 @@ export function validationVerdicts(
   ex: ExecutionBlock,
   now: Record<string, string | null>,
   unver: Set<string> = new Set(),
+  forms: Array<Record<string, string | null>> = [],
 ): ValidationVerdict[] {
   return latestValidations(ex.validations).map((v) => {
-    const d = drift(root, v.covers, v.basis, now, unver);
+    const d = drift(root, v.covers, v.basis, now, unver, forms);
     const reasons = [...d.changed, ...d.unverified.map((r) => `basis ${r} is unverifiable: its external source was not read`)];
     // DEV-23: the evidence is judged by the same rule the checkpoint applied, and must be the same bytes.
     const ev = evidenceCredit(root, v.evidence);
@@ -1183,8 +1232,9 @@ export function evaluateExecution(input: EvaluateInput): ResumeVerdict {
   const row = rowCells(bdText, taskId);
   const rowFiles = filesFromCell(row?.["files touched"]).map((f) => normalizeRel(root, f)).filter((f): f is string => f !== null);
   const now = currentBasis(docs, taskId, input.rowFingerprint, ex.probes);
+  const forms = basisLineEndingForms(docs, taskId, input.rowFingerprint, ex.probes);
   // Only a verified value on both sides can show movement; an unread source is `unverified`, not moved.
-  verdict.upstreamChanged = [...UPSTREAM_KEYS, ...BUG_UPSTREAM_KEYS].filter((k) => k in ex.upstream && ex.upstream[k] !== null && now[k] !== null && ex.upstream[k] !== now[k]);
+  verdict.upstreamChanged = [...UPSTREAM_KEYS, ...BUG_UPSTREAM_KEYS].filter((k) => k in ex.upstream && ex.upstream[k] !== null && now[k] !== null && !basisHolds(k, ex.upstream[k], now, forms));
 
   /* 1. git: HEAD and branch */
   const g = gitState(root);
@@ -1255,7 +1305,7 @@ export function evaluateExecution(input: EvaluateInput): ResumeVerdict {
       invalid.set(s.id, "the step was redefined by a later plan");
       continue;
     }
-    const d = drift(root, [], c.basis, now, unver);
+    const d = drift(root, [], c.basis, now, unver, forms);
     if (d.changed.length > 0) invalid.set(s.id, d.changed.join("; "));
     else {
       // Done either way — an unverified step is not redone — but never reported valid.
@@ -1306,7 +1356,7 @@ export function evaluateExecution(input: EvaluateInput): ResumeVerdict {
   verdict.checkpoints.invalidated = steps.filter((s) => invalid.has(s.id)).map((s) => ({ stepId: s.id, reason: invalid.get(s.id) ?? "" }));
 
   /* 6. validations, developer testing, self-review (Part D) */
-  const vv = validationVerdicts(root, ex, now, unver);
+  const vv = validationVerdicts(root, ex, now, unver, forms);
   for (const v of vv) {
     const r = v.record;
     for (const w of v.warnings) verdict.validations.warnings.push({ seq: r.seq, command: r.command, kind: r.kind, warning: w });

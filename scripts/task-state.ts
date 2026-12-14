@@ -80,6 +80,7 @@ import {
   chainStatus,
   changedSinceBaseline,
   currentBasis,
+  basisLineEndingForms,
   designReferenceState,
   evaluateExecution,
   filesFromCell,
@@ -1350,7 +1351,7 @@ export function writeTaskState(
   if (nextState === "complete" && execution !== undefined) {
     const docs = resolveDocs(targetRoot, breakdownPath, options.external);
     const now = currentBasis(docs, taskId, fingerprint, execution.probes);
-    const verdicts = validationVerdicts(targetRoot, execution, now, unverifiableRefs(docs));
+    const verdicts = validationVerdicts(targetRoot, execution, now, unverifiableRefs(docs), basisLineEndingForms(docs, taskId, fingerprint, execution.probes));
     const stale: string[] = [];
     for (const v of payload.validation ?? []) {
       const match = verdicts.find((x) => x.record.command === v.command);

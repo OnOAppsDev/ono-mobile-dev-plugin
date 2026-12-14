@@ -9,6 +9,7 @@
  *
  *   canonicalLineEndings    every CRLF pair as LF — the content fingerprint form (Feature approval)
  *   lineEndingForms         the current bytes, and the same text written all-LF and all-CRLF
+ *   lineEndingForm          one of those two converted forms, by name (DEV-47: the task-resume basis)
  *   matchesSomeLineEndingForm
  *                           historical compatibility: a recorded fingerprint, computed when the file
  *                           had other line endings, still matches the same text now
@@ -42,6 +43,17 @@ export function lineEndingForms(b: Buffer): Buffer[] {
     if (canonicalLineEndings(c).equals(canon) && !out.some((x) => x.equals(c))) out.push(c);
   }
   return out;
+}
+
+/**
+ * One of `b`'s two converted forms (DEV-47): the same text written all-LF, or all-CRLF — null when that
+ * form would not read, CRLF as LF, exactly as `b` does. A form of lineEndingForms, named.
+ */
+export function lineEndingForm(b: Buffer, eol: "lf" | "crlf"): Buffer | null {
+  const canon = canonicalLineEndings(b);
+  if (eol === "lf") return canon;
+  const c = crlfOf(canon);
+  return canonicalLineEndings(c).equals(canon) ? c : null;
 }
 
 /**
