@@ -32,6 +32,7 @@
  */
 
 import { spawnSync } from "child_process";
+import { approveFeature, contentFingerprint } from "./feature-approval.ts";
 import { cpSync, mkdtempSync, readFileSync, writeFileSync, rmSync, existsSync, realpathSync } from "fs";
 import { join, dirname, isAbsolute } from "path";
 import { tmpdir } from "os";
@@ -195,6 +196,18 @@ function frontmatter(path: string): Record<string, string> {
   check("A8 an unrecorded dependency is not proof",
     (r.json?.tasks?.T2?.dependsOn ?? []).every((d: string) => r.json.tasks[d].deterministicProof === false));
 
+  // 2026-12-14, 0.9.6 DEV-16 B3a (owner-authorised): a task starts only on a planning chain approved through
+  // the content-bound approval. The fixture's documents carry a hand-set `status: approved` (legacy_unbound):
+  // the start is refused and routed to reconfirmation; a person's approval through the helper (as
+  // /analyze-feature, /dev-design-start and /dev-feature-start record it) then lets every task-state
+  // assertion below run unchanged.
+  const legacyStart = ts(["write", ...base, "--task", "T1", "--state", "in-progress", "--head", "abc1234"]).json;
+  check("A8 B3a: a status-only (legacy) planning chain never authorises a task start — refused, routed to reconfirmation",
+    legacyStart?.status === "refused" && legacyStart.reason === "PLANNING_NOT_APPROVED" && legacyStart.approval_request?.mode === "reconfirm");
+  for (const [kind, p] of [["feature-analysis", fa], ["dd", dd], ["feature-plan", bd]] as const) {
+    const c = contentFingerprint(root, kind, p);
+    if (c.ok) approveFeature(root, kind, p, { by: "dana", fingerprint: c.fingerprint });
+  }
   check("A8 in-progress is recorded before handoff",
     ts(["write", ...base, "--task", "T1", "--state", "in-progress", "--head", "abc1234"]).json?.runId === "T1-attempt-1");
   check("A8 complete is refused without verification",

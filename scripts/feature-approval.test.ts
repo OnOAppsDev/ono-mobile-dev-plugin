@@ -372,7 +372,8 @@ try {
     const bodies = Object.fromEntries([FA, DD, PLAN, TB].map((rel) => [rel, readText(r.root, rel).split(/\r\n---\r\n/)[1]]));
     const crs = Object.fromEntries([FA, DD, PLAN, TB].map((rel) => [rel, (readText(r.root, rel).match(/\r\n/g) ?? []).length]));
     check("B1 the CRLF chain approves", approveChain(r.root));
-    const inserted: Record<string, number> = { [FA]: 2, [DD]: 2, [PLAN]: 2, [TB]: 2 };
+    // 2026-12-14, 0.9.6 B3a §8 (owner-authorised): a downstream approval also writes approved_upstream — one more inserted line on the DD and the plan set; the analysis (no upstream) is unchanged.
+    const inserted: Record<string, number> = { [FA]: 2, [DD]: 3, [PLAN]: 3, [TB]: 3 };
     const bad = [FA, DD, PLAN, TB].filter((rel) => {
       const t = readText(r.root, rel);
       return t.split(/\r\n---\r\n/)[1] !== bodies[rel] || (t.match(/\r\n/g) ?? []).length !== crs[rel] + inserted[rel] || /[^\r]\n/.test(t);

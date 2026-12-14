@@ -95,6 +95,8 @@ const PHASES: Phase[] = [
       "bug-lifecycle",
       "pr-scope",
       "feature-flow",
+      "feature-task-gate",
+      "feature-consistency",
       "feature-review",
       "pre-pr",
       "pre-pr-dependencies",

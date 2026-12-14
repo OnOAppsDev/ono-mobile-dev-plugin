@@ -381,7 +381,11 @@ try {
       check(`K10 /${c}: restates none of the helper's rules (no refusal codes, hashes or transitions of its own)`, !/QUESTION_NOT_ACCEPTABLE|QUESTION_ACCEPTANCE_STALE|answer_hash|history_head|clear-mandatory|withdraw --blocking/.test(t));
     }
     check("K11 /dev-design-start and /dev-feature-start stop before writing on questions-blocking", /If the stage is `questions-blocking`.*do not write the DD/.test(read("commands/dev-design-start.md")) && /If the stage is `questions-blocking`.*do not write the breakdown/.test(read("commands/dev-feature-start.md")));
-    check("K12 deferred: /implement-task (B3a), /create-dev-qa-notes (B4b) and the Guardian (B6) carry no question guidance yet", !/open questions|feature-questions/i.test(read("commands/implement-task.md")) && !/open questions|feature-questions/i.test(read("commands/create-dev-qa-notes.md")));
+    // 2026-12-14, 0.9.6 B3a (owner-authorised): /implement-task now carries its question guidance (§5's gate, §7c);
+    // /create-dev-qa-notes (B4b) and the Guardian (B6) are still deferred.
+    check("K12 deferred: /create-dev-qa-notes (B4b) and the Guardian (B6) carry no question guidance yet", !/open questions|feature-questions/i.test(read("commands/create-dev-qa-notes.md")));
+    const it = read("commands/implement-task.md");
+    check("K13 B3a: /implement-task checks the task gate (feature-task-gate.ts check) and records a blocker found mid-task through the helper (§7c), stopping only affected work", it.includes('scripts/feature-task-gate.ts" check') && /## 7c\. A new blocker found during implementation/.test(it) && /--needed-before task:<task-id>/.test(it) && /when it is unclear which tasks do/.test(it) && /Never accept a risk, clear `mandatory` or answer on their behalf/.test(it));
   }
 
   /* ── W. Writes: the lock, compare-before-write, CRLF ── */
@@ -474,7 +478,9 @@ try {
     const g = run(["gate", "--feature", FEATURE, "--stage", "design", "--approving", "dd"]);
     check("C2 CLI gate reports the blocker", g.code === 0 && g.json?.ok === false && g.json.blocking[0] === "Q1", g.raw);
     check("C3 CLI an unknown command is refused, exit 0", run(["frobnicate", "--feature", FEATURE]).json?.code === "UNKNOWN_COMMAND");
-    check("C4 CLI the task, QA-handoff and readiness gates are not claimed in this package", run(["gate", "--feature", FEATURE, "--stage", "implementation"]).json?.code === "STAGE_UNKNOWN");
+    // 2026-12-14, 0.9.6 B3a (owner-authorised): a task boundary is answered by feature-task-gate.ts check (planning and
+    // questions together); gate --stage implementation|task:<id> points there. QA-handoff and readiness: still B4b.
+    check("C4 CLI a task boundary points to feature-task-gate.ts check; QA-handoff and readiness are not claimed", run(["gate", "--feature", FEATURE, "--stage", "implementation"]).json?.code === "STAGE_TASK" && run(["gate", "--feature", FEATURE, "--stage", "qa-handoff"]).json?.code === "STAGE_UNKNOWN");
     const src = readFileSync(join(HERE, "feature-questions.ts"), "utf-8");
     check("C5 boundary: the helper imports no bug module and never writes a planning document", !/from "\.\/(bug-|work-approval|analyze-bug)/.test(src) && !/writeAtomic\([^)]*(FA|DD|TB|dd|fa)\b/.test(src));
     check("C6 boundary: the code-edit hook is unchanged — no question parsing on Write or Edit (D-q4)", !readFileSync(join(REPO_ROOT, "scripts/edit-approval.ts"), "utf-8").includes("feature-questions") && !readFileSync(join(REPO_ROOT, "hooks/require-approval-before-code.sh"), "utf-8").includes("questions"));

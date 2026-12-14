@@ -215,8 +215,9 @@ try {
     const fa = readFileSync(join(r.root, FA), "utf-8");
     const recorded = designReferenceState(r.root, readFrontmatter(Buffer.from(fa)) as any, thenEv).fingerprint;
     put(r.root, FA, fa.replace("design_reference_fingerprint: null", `design_reference_fingerprint: ${recorded}`));
-    // 0.9.6: a bound field changed, so the chain is approved again, as the developer would (content-bound approval).
-    approveWritten(r.root, ALL_APPROVED);
+    // 0.9.6: a bound field changed, so the chain is approved again, as the developer would (content-bound approval)
+    // — after recording that the Design and the plan need no revision for it (B3a document consistency).
+    approveWritten(r.root, ALL_APPROVED, "dana", { assess: "The design fingerprint stamp changes no screen, flow or task." });
     git(r.root, "commit", "-qam", "stamp design fingerprint");
     implement(r, "T1");
     implement(r, "T2");
@@ -230,7 +231,7 @@ try {
     const root = featureRepo(TMP, "figma-root", {});
     // The reference names no node, in every document that carries it (carried verbatim, as generation does).
     for (const doc of [FA, DD, TB, "docs/login/login-dev-plan.md"]) put(root.root, doc, readFileSync(join(root.root, doc), "utf-8").replace("?node-id=42-7", ""));
-    approveWritten(root.root, ALL_APPROVED); // 0.9.6: the edited chain approved again
+    approveWritten(root.root, ALL_APPROVED, "dana", { assess: "Only the node id was dropped from the reference." }); // 0.9.6: the edited chain approved again, assessed (B3a)
     implement(root, "T1");
     implement(root, "T2");
     const c2 = ctx(root.root);

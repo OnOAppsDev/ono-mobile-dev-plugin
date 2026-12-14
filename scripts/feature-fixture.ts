@@ -15,7 +15,7 @@ import { dirname, join } from "path";
 import { fingerprintBody } from "./migrate-planning-doc.ts";
 import { readFrontmatter } from "./task-resume.ts";
 import { writeTaskState } from "./task-state.ts";
-import { approveFeature, contentFingerprint, type FeatureApprovalKind } from "./feature-approval.ts";
+import { approveFeature, consistencyCheck, contentFingerprint, type FeatureApprovalKind } from "./feature-approval.ts";
 
 export const FEATURE = "login";
 export const FIGMA = "https://www.figma.com/design/AbC123/Login?node-id=42-7";
@@ -72,7 +72,7 @@ export interface FeatureRepo {
  * its hand-written `status: approved`: legacy_unbound, never approved.
  */
 export const ALL_APPROVED = { fa: "approved", dd: "approved", tb: "approved", plan: "approved" } as const;
-export function approveWritten(root: string, want: { fa?: string; dd?: string; tb?: string; plan?: string }, by = "dana"): void {
+export function approveWritten(root: string, want: { fa?: string; dd?: string; tb?: string; plan?: string }, by = "dana", o: { assess?: string } = {}): void {
   const steps: Array<[FeatureApprovalKind, string, boolean]> = [
     ["feature-analysis", FA, want.fa === "approved"],
     ["dd", DD, want.dd === "approved"],
@@ -80,8 +80,20 @@ export function approveWritten(root: string, want: { fa?: string; dd?: string; t
   ];
   for (const [kind, rel, yes] of steps) {
     if (!yes) continue;
-    const c = contentFingerprint(root, kind, join(root, rel));
+    let c = contentFingerprint(root, kind, join(root, rel));
     if (!c.ok) continue;
+    // 0.9.6 (B3a): `assess` is the developer's "unchanged" rationale. Given explicitly, a re-approval
+    // after an upstream change first records the consistency assessment, exactly as the person would.
+    // Never implicit: without it a re-approval that needs an assessment is refused, as in production.
+    if (o.assess !== undefined) {
+      const cc = consistencyCheck(root, kind, c as any);
+      if (cc.required && !cc.ok && cc.marker !== null) {
+        const abs = join(root, rel);
+        writeFileSync(abs, `${readFileSync(abs, "utf-8").replace(/\n*$/, "\n")}\n${cc.marker}\n**Consistency assessment (unchanged):** ${o.assess}\n`);
+        c = contentFingerprint(root, kind, abs);
+        if (!c.ok) continue;
+      }
+    }
     approveFeature(root, kind, join(root, rel), { by, fingerprint: c.fingerprint });
   }
 }
