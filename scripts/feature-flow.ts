@@ -36,11 +36,13 @@ import { approvalRequest, type ApprovalRequest, type FeatureApprovalKind } from 
 import { verifyFeatureReview } from "./feature-review.ts";
 import { verifyPrePr } from "./pre-pr.ts";
 import { writeStdout } from "./write-output.ts";
+import { questionsGate, questionsPath, KIND_STAGE, type GateResult } from "./feature-questions.ts";
 
 export type Stage =
   | "analysis-missing"
   | "awaiting-approval"
   | "approval-invalid"
+  | "questions-blocking"
   | "design-missing"
   | "breakdown-missing"
   | "upstream-stale"
@@ -92,6 +94,10 @@ export function featureStatus(req: { root: string; feature: string; doc?: string
   if (!r.fa.approved) return waiting(r.root, "feature-analysis", r.fa, [r.fa], nextCommand("dev-design-start", f), out);
 
   // 2. Detailed Design — regenerated when the approved analysis moved since it was built.
+  if (r.dd === null) {
+    const qg = questionsGate(r.root, f, "design", { approving: null });
+    if (!qg.ok) return questionsBlocking(f, "design", "writing the Detailed Design", qg, out);
+  }
   if (r.dd === null) return out("design-missing", { next_command: nextCommand("dev-design-start", f), message: `Feature Analysis approved. Next: write the Detailed Design.` });
   const ddSrc = r.dd.fm.source_fingerprint ?? null;
   // DEV-46: the same analysis text in another line-ending form is not a change (only LF/CRLF forms are tried).
@@ -101,6 +107,10 @@ export function featureStatus(req: { root: string; feature: string; doc?: string
   if (!r.dd.approved) return waiting(r.root, "dd", r.dd, [r.dd], nextCommand("dev-feature-start", f), out);
 
   // 3. Task Breakdown and Dev Plan — both approved before any task is implemented.
+  if (r.tb === null) {
+    const qg = questionsGate(r.root, f, "breakdown", { approving: null });
+    if (!qg.ok) return questionsBlocking(f, "breakdown", "breaking the Design into tasks", qg, out);
+  }
   if (r.tb === null) return out("breakdown-missing", { next_command: nextCommand("dev-feature-start", f), message: `Detailed Design approved. Next: break it into tasks.` });
   // The upstream chain first: a breakdown generated from a Design that has since changed is
   // regenerated before its approval is asked for again — a new approval is not a reconciliation
@@ -187,12 +197,39 @@ function waiting(root: string, kind: FeatureApprovalKind, primary: FeatureDoc, d
       message: `The ${name} cannot be approved as it is (${request?.command_unavailable ?? (reasons.map((x) => x.code).join(", ") || "not verifiable")}). Next: correct or regenerate it (/${regen}); approval stays a human step.`,
     });
   }
+  // DEV-41 B2q: the stage's open questions come before its approval question — approve would refuse.
+  if (!request.questions_gate.ok) {
+    const qg = { ok: false, stage: KIND_STAGE[kind], file: request.questions_gate.file, path: questionsPath(primary.fm.feature ?? ""), reasons: request.questions_gate.reasons, warnings: [], blocking: [], questions: request.questions } as unknown as GateResult;
+    return questionsBlocking(primary.fm.feature ?? "", KIND_STAGE[kind], `the approval of the ${name}`, qg, out);
+  }
   const verb = request.mode === "reconfirm" ? "reconfirmation" : request.mode === "complete" ? "completion of its approval" : "approval";
   return out("awaiting-approval", {
     waiting_on: docs.map(approval),
     approval_request: request,
     message: `The ${name} ${kind === "feature-plan" ? "wait" : "waits"} for your ${verb}. ${request.question}`,
     after_approval: after,
+  });
+}
+
+
+/**
+ * DEV-41 B2q: a stage stopped by its open questions — never an instruction to proceed. The questions
+ * are resolved through scripts/feature-questions.ts: an answer from a named person (answer --by
+ * --via), a person's risk acceptance (accept, human-only), or a person's withdrawal; an answer that
+ * changes a document is incorporated with its token and the document approved again.
+ */
+function questionsBlocking(feature: string, stage: string, what: string, qg: GateResult, out: (stage: Stage, extra: any) => Record<string, any>): Record<string, any> {
+  const codes = [...new Set(qg.reasons.map((x) => x.code))];
+  const helper = `scripts/feature-questions.ts`;
+  const steps = codes.includes("QUESTIONS_UNMANAGED") || codes.includes("QUESTIONS_UNFILED")
+    ? `classify them first (${helper} import --propose --feature ${feature}, then the developer confirms the list)`
+    : codes.includes("QUESTIONS_INVALID") || codes.includes("QUESTIONS_MISSING")
+      ? `repair or restore ${qg.path} (the reasons say where)`
+      : `get each answer from the person who can give it and record it (${helper} answer --id … --by <who answered> --via …), or — a person's decision only — accept the risk or withdraw the question; an answer that changes a document goes into it with its token, and the document is approved again`;
+  return out("questions-blocking", {
+    questions_gate: { stage, file: qg.file, path: qg.path, reasons: qg.reasons, blocking: qg.blocking },
+    route: `${helper} list --feature ${feature}`,
+    message: `Open questions stop ${what} (${stage}): ${qg.reasons.map((x) => x.message).join("; ")}. Next: ${steps}.`,
   });
 }
 

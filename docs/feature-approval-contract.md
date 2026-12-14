@@ -7,6 +7,7 @@ The bug kind (`bug-work-plan`) is defined in [`bug-work-plan-contract.md`](bug-w
 > **Status in 0.9.6 so far: B1 (the foundation) and B2 (the planning approval chain).**
 > - **Planning approval is content-bound:** every consumer (`feature-flow.ts`, `feature-review.ts`, `pr-readiness.ts`, and `pre-pr.ts` through them) reads it through the `feature-docs.ts` seam, never `status: approved`.
 > - **The commands ask, the helper records:** the commands ask the developer one explicit question and record the answer through the helper (`docs/command-handoff.md` § Approving a feature planning document).
+> - **Open questions (B2q):** approval also refuses on the feature's open questions for that stage (`QUESTIONS_BLOCKING`, `QUESTION_NOT_INCORPORATED`, `QUESTION_BINDING_STALE`, `QUESTION_ACCEPTANCE_STALE`, `QUESTIONS_UNMANAGED`, `QUESTIONS_UNFILED`, `QUESTIONS_INVALID`, `QUESTIONS_MISSING`), and the approval request carries `questions[]` and `questions_gate` (`docs/feature-questions-contract.md`). The fingerprint is unchanged.
 > - **Still to come:** B3a adds the implementation gate (task start, resume and completion refuse an unapproved chain) and consolidated legacy reconfirmation; B3b the code-edit hook; B4b `feature-qa-handoff`.
 > - **Until B3a:** `/implement-task` still reads `status` as text, so its own gate is not yet bound to this verification.
 

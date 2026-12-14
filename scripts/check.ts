@@ -78,6 +78,7 @@ const PHASES: Phase[] = [
       "feature-approval",
       "planning-approval",
       "line-ending-compat",
+      "feature-questions",
       "analyze-bug",
       "bug-implementation",
       "bug-review",

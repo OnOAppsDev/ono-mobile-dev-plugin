@@ -82,6 +82,8 @@ const has = (fm: Frontmatter, k: string) => Object.prototype.hasOwnProperty.call
 export function detectKind(fm: Frontmatter | null): DocShape | null {
   if (fm === null || !has(fm, "feature")) return null;
   if (has(fm, "bug_key") || has(fm, "task_breakdown_link") || has(fm, "generated_by") || has(fm, "review_schema")) return null;
+  // DEV-41 B2q: a feature's open-questions file is never a planning document, whatever else it carries.
+  if (fm.doc_kind === "feature-questions") return null;
   if (has(fm, "feature_analysis_link") && has(fm, "dd_link") && (has(fm, "dev_plan_link") || has(fm, "qa_handoff_link"))) return "task-breakdown";
   if (has(fm, "feature_analysis_link")) return "dd";
   // Keys only the Feature Analysis template has ever defined; `proposed` is only an analysis's status.

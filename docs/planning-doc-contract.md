@@ -470,6 +470,8 @@ still single.
 | `/implement-task` | all four | Deferred — see below |
 | — | `bug-work-plan` | None yet. The kind is recognized, and nothing loads it until the bug flow's command exists. |
 
+> **Not a planning document (0.9.6, DEV-41 B2q).** `docs/<slug>-open-questions.md` (`doc_kind: feature-questions`) is a feature's open-questions file: never approvable, never migrated by this framework, never read as a planning document. See `docs/feature-questions-contract.md`.
+
 ## `source_fingerprint` — upstream-change detection
 
 > **Line endings (0.9.6, DEV-46).** The value is still the sha256 of the exact body bytes when it is

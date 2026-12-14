@@ -64,6 +64,7 @@ import { detectKind, fieldLine } from "./feature-docs.ts";
 import { FP_HEX, fingerprintPayload, plainIdentityProblem, rewriteFrontmatterValues, sha } from "./approval-core.ts";
 import { writeAtomic, readOrNull } from "./atomic-file.ts";
 import { canonicalLineEndings } from "./line-endings.ts";
+import { questionsGate, KIND_STAGE, type GateDocs, type GateResult, type QuestionView } from "./feature-questions.ts";
 import { FEATURE_SLUG, withFeatureLock } from "./lifecycle-lock.ts";
 import { writeStdout } from "./write-output.ts";
 
@@ -327,6 +328,30 @@ function refuse(code: string, message: string, extra: Record<string, unknown> = 
 }
 
 /** Repairable by an approval (the approval keys themselves), as opposed to content that is not the kind. */
+/**
+ * The planning documents a question gate reads for `c` (DEV-41 B2q): the kind's own members and every
+ * upstream document, each as verified here — so a token is checked in exactly the bytes approved.
+ */
+function gateDocs(root: string, c: Content): GateDocs {
+  const d: GateDocs = { plan: [] };
+  let cur: ContentResult = c;
+  for (let depth = 0; cur.ok && depth < 4; depth++) {
+    for (const m of cur.members) {
+      if (m.role === "feature-analysis") d.fa = m.buf;
+      else if (m.role === "dd") d.dd = m.buf;
+      else d.plan!.push(m.buf);
+    }
+    if (cur.upstream === null) break;
+    cur = contentFingerprint(root, cur.upstream.kind, cur.upstream.path);
+  }
+  return d;
+}
+
+/** The question gate at the approval of `kind` (DEV-41 B2q), for the documents of `c`. */
+export function approvalQuestionsGate(root: string, kind: FeatureApprovalKind, c: Content): GateResult {
+  return questionsGate(root, c.feature, KIND_STAGE[kind], { approving: kind, docs: gateDocs(root, c) });
+}
+
 const KEY_REASONS = new Set(["APPROVAL_INCOMPLETE", "APPROVER_INVALID", "APPROVAL_FINGERPRINT_MALFORMED", "APPROVAL_CYCLE_UNEXPECTED"]);
 
 export interface ApproveOptions {
@@ -379,6 +404,11 @@ export function approveFeature(root: string, kind: FeatureApprovalKind, path: st
     if (up.status !== "approved") {
       return refuse("UPSTREAM_NOT_APPROVED", `the upstream ${c.upstream.kind} ${c.upstream.path} is ${up.status}, not approved — ${up.status === "legacy_unbound" ? "reconfirm it" : "approve it"} first; nothing was approved`, { upstream: { kind: c.upstream.kind, path: c.upstream.path, status: up.status } });
     }
+  }
+  // DEV-41 B2q: the open questions of this stage, under the same lock (a library call — no nested lock).
+  const qg = approvalQuestionsGate(root, kind, c);
+  if (!qg.ok) {
+    return refuse(qg.reasons[0].code, `${qg.reasons.map((r) => r.message).join("; ")} — nothing was approved`, { questions_gate: { stage: qg.stage, file: qg.file, path: qg.path, reasons: qg.reasons, blocking: qg.blocking } });
   }
 
   const result = (changed: boolean, written: string[]) => ({
@@ -473,6 +503,14 @@ export interface ApprovalRequest {
    * fingerprint is the migrated content's.
    */
   migrate_first?: Array<{ path: string; kind: Role; doc_schema_version: string | null; current: number }>;
+  /**
+   * DEV-41 B2q (Q1 rule 4): the questions the approver must see — answered with an impact on this
+   * kind, carrying a token in it, or accepted for this stage — with their answer or accepted
+   * assumption, provenance and token state. Empty when the feature has none. Never in the fingerprint.
+   */
+  questions: QuestionView[];
+  /** DEV-41 B2q: the question gate at this approval; `ok: false` means approve will refuse. */
+  questions_gate: { ok: boolean; file: string; reasons: Array<{ code: string; message: string }> };
 }
 
 const LABEL: Record<string, { name: string; plural: boolean }> = {
@@ -481,6 +519,33 @@ const LABEL: Record<string, { name: string; plural: boolean }> = {
   "feature-plan": { name: "Dev Plan and Task Breakdown", plural: true },
 };
 const UPSTREAM_LABEL: Record<string, string> = { dd: "Feature Analysis", "feature-plan": "Detailed Design" };
+/**
+ * What the approval question says about open questions (DEV-41 B2q). Empty when the documents carry no
+ * question, so the no-questions wording is unchanged. It names the answers incorporated into the
+ * documents being approved — each marked there by its token — and says the approval covers the documents
+ * with them in, nothing more. An accepted risk is stated as the separate decision it already is; an
+ * answer not yet incorporated is stated as blocking. Approving never accepts a risk, clears a mandatory
+ * question or decides another question: those are their own decisions (docs/feature-questions-contract.md).
+ */
+export function questionsSentence(label: { name: string; plural: boolean }, questions: QuestionView[], verb: "Approving" | "Reconfirming" = "Approving"): string {
+  if (!questions.length) return "";
+  const docs = `The ${label.name}`;
+  const count = (n: number) => ["no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"][n] ?? String(n);
+  const list = (items: string[]) => { const t = items.join("; "); return /[.!?]"$/.test(t) ? t : `${t}.`; };
+  const answer = (q: QuestionView) => `${q.id} (answered by ${q.answered_by}, via ${q.via}): "${q.answer}"`;
+  const inc = questions.filter((q) => q.status === "answered" && q.token_state === "present");
+  const notInc = questions.filter((q) => q.status === "answered" && q.token_state !== "present");
+  const acc = questions.filter((q) => q.status === "accepted");
+  let s = "";
+  if (inc.length) {
+    s += ` ${docs} ${label.plural ? "incorporate" : "incorporates"} ${inc.length === 1 ? "the answer to one open question, marked in the document by its token" : `the answers to ${count(inc.length)} open questions, each marked in the document by its token`}: ${list(inc.map(answer))}`;
+    s += ` ${verb} covers ${label.plural ? "these documents" : "this document"} with ${inc.length === 1 ? "that answer" : "those answers"} in ${label.plural ? "them" : "it"}; it does not accept a risk, clear a mandatory question or decide any other question.`;
+  }
+  if (notInc.length) s += ` ${docs} ${label.plural ? "do" : "does"} not yet carry the current answer to ${notInc.map((q) => `${q.id} (its token is ${q.token_state})`).join(", ")}, so ${label.plural ? "they" : "it"} cannot be approved until ${label.plural ? "they do" : "it does"}.`;
+  if (acc.length) s += ` Separately, ${acc.map((q) => `${q.id} was not answered: ${q.accepted_by} accepted its risk as a decision of its own, proceeding on "${q.assumption}"`).join("; ")}. ${verb} does not change ${acc.length === 1 ? "that decision" : "those decisions"}.`;
+  return s;
+}
+
 /** The approval helper, by its absolute path with `/` separators — a literal Guardian can read. */
 export const WORK_APPROVAL_SCRIPT = resolve(import.meta.dirname ?? dirname(new URL(import.meta.url).pathname), "work-approval.ts").split(sep).join("/");
 const UNSAFE_IN_COMMAND = /["$`\\\r\n%!]/;
@@ -524,6 +589,13 @@ export function approvalRequest(root: string, kind: FeatureApprovalKind, path: s
     mode = "approve";
     question = `The ${label.name} for "${c.feature}" ${label.plural ? "are" : "is"} ready for your review: ${paths}. Do you approve ${stands}? To approve, reply: Approve, as <your name>. ${others}`;
   }
+  const qg = approvalQuestionsGate(root, kind, c);
+  // The questions sentence goes before the reply instruction, so the stated answer stays last.
+  const qs = questionsSentence(label, qg.questions, mode === "reconfirm" ? "Reconfirming" : "Approving");
+  if (qs) {
+    const at = question.search(/ To (approve|reconfirm), reply: /);
+    question = at < 0 ? question + qs : question.slice(0, at) + qs + question.slice(at);
+  }
   const answer = mode === "reconfirm" ? "Reconfirm, as <your name>" : "Approve, as <your name>";
   const migrate = c.members.filter((m) => m.fm.doc_schema_version !== String(CURRENT_SCHEMA_VERSION[m.role])).map((m) => ({ path: m.rel, kind: m.role, doc_schema_version: m.fm.doc_schema_version ?? null, current: CURRENT_SCHEMA_VERSION[m.role] }));
   const primary = c.members[c.members.length - 1].abs.split(sep).join("/");
@@ -541,6 +613,8 @@ export function approvalRequest(root: string, kind: FeatureApprovalKind, path: s
     command,
     ...(unsafe !== undefined ? { command_unavailable: `${unsafe} contains a character that cannot be written into a literal command safely — the approval is not offered; move the document or the plugin to a plain path` } : {}),
     ...(migrate.length ? { migrate_first: migrate } : {}),
+    questions: qg.questions,
+    questions_gate: { ok: qg.ok, file: qg.file, reasons: qg.reasons.map((r) => ({ code: r.code, message: r.message })) },
   };
 }
 

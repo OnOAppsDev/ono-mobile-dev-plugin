@@ -33,6 +33,13 @@ version below is the plugin's own `version` in
   - a breakdown written from a Design that changed since is regenerated (`/dev-feature-start`) before the plan set's approval is asked for again, as in 0.9.5: a new approval is not a reconciliation with the changed Design.
 - **Canonical approval calls:** the approval command is one literal call (absolute paths, no shell variable, wrapper or substitution), so the Platform Guardian can show exactly which decision, by whom, on what. This follows the 9 Dec Windows field QA, where a variable-built call left Guardian's prompt without the approver's name.
 - **`approval-invalid` stage:** for documents that can't be approved as they are.
+- **Feature open questions** (DEV-41, B2q; `scripts/feature-questions.ts`, [`docs/feature-questions-contract.md`](docs/feature-questions-contract.md)):
+  - one file per feature, `docs/<slug>-open-questions.md`, with structured records, a generated summary and a free-text Notes region;
+  - every question names the stage it is needed before; an open question stops that stage's approval (`QUESTIONS_BLOCKING`) and the flow (`questions-blocking`) before it offers the approval or generates the next document;
+  - an answer records who gave it and how (`--by`, `--via`); an answer that changes a document must be in it, as an `ono:q` token, before the document is approved (`QUESTION_NOT_INCORPORATED`), and a changed answer makes the token stale;
+  - a person may accept the risk of an open question, for that question's gate only, but never of a mandatory one; every decision is bound to the question as shown (`--expect`);
+  - hand-written or appended content is classified through `import` before an approval;
+  - the approval question names the answers incorporated into the documents being approved, and says that approving does not accept a risk, clear a mandatory question or decide any other question; with no questions, the wording is unchanged;
 - **Approvals hold across line endings:** the Feature approval fingerprint reads every CRLF as LF — and nothing else — so a planning document approved in a Windows (`core.autocrlf`) checkout stays approved on macOS and Linux, and the other way round. Whitespace, Unicode form and every other byte still count; writes and compare-before-write still use the exact bytes; the Bug Work Plan fingerprint is unchanged.
 
 ### Upgrade note: approvals given before 0.9.6
