@@ -4,7 +4,8 @@
 > Owner decisions D-q1, D-q2, D-q3a, D-q3b and D-q4 (9 Dec 2026) are final for this package.
 > - **In this package:** the questions file, its lifecycle, and the gates at the three planning approvals (Feature Analysis, Detailed Design, Dev Plan and Task Breakdown) and before the flow generates the Design or the breakdown.
 > - **Command guidance:** `docs/command-handoff.md` § Feature open questions, used by `/analyze-feature`, `/dev-design-start` and `/dev-feature-start`.
-> - **Still to come:** the task gate (`implementation`, `task:<id>`) with B3a; the QA-handoff gate and the readiness blocker with B4b; the Guardian human-only prompt, write protection and summary line (G10–G13) with B6.
+> - **The task gate (B3a):** `task-state.ts` refuses to start, resume or complete a task its `implementation` or `task:<id>` questions block, with sign-off strictness (`docs/task-state-contract.md` § *Feature work: direct invocation*).
+> - **Still to come:** the QA-handoff gate and the readiness blocker with B4b; the Guardian human-only prompt, write protection and summary line (G10–G13) with B6.
 
 ## What it is
 
@@ -131,7 +132,7 @@ The gate is a library call (`questionsGate`), so it takes no lock and runs under
   - **`approval_request`** carries `questions[]`: answered with impact on the kind, carrying a token in it, or accepted for its stage. Each entry has the answer or assumption, author, `via`, impact and `token_state`. It also carries `questions_gate`.
   - **The approval question** gains one sentence, before the reply instruction, only when there are such questions: it names each answer **incorporated into the documents being approved** (marked there by its token), with who answered and how, and says the approval covers the documents with those answers in them and **does not accept a risk, clear a mandatory question or decide any other question**. An accepted risk is stated as the separate decision a person already made; an answer not yet incorporated is stated as blocking. The answer to give (`Approve, as <name>` / `Reconfirm, as <name>`), the command and the fingerprint are unchanged, and a feature with no questions keeps the B2 wording exactly. Pinned verbatim by `feature-questions.test.ts` P1–P7.
   - **`feature-flow.ts status`** shows stage `questions-blocking`, with no approval question and no next command, before an approval and before `/dev-design-start` or `/dev-feature-start`.
-- **Not continuous (D-q4).** The code-edit hook stays approval-only and never reads questions. Questions are enforced at lifecycle boundaries: the planning approvals here; task start, resume and complete with B3a; QA handoff and readiness with B4b. Stopping operations (checkpoint, failed, blocked, abandon) are never refused for question reasons.
+- **Not continuous (D-q4).** The code-edit hook stays approval-only and never reads questions. Questions are enforced at lifecycle boundaries: the planning approvals here; task start, resume and complete (B3a, `scripts/feature-task-gate.ts`, sign-off strictness at `task:<id>`); QA handoff and readiness with B4b. Stopping operations (checkpoint, failed, blocked, abandon) are never refused for question reasons.
 
 ## Writes
 

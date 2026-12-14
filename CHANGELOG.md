@@ -9,9 +9,23 @@ version below is the plugin's own `version` in
 
 ## [Unreleased]
 
-0.9.6 in progress, not released. DEV-16 (Feature Flow approval), packages B1 (the foundation) and B2 (the planning approval chain).
+0.9.6 in progress, not released. DEV-16 (Feature Flow approval), packages B1 (the foundation), B2 (the planning approval chain) and B3a (the implementation gate).
 
 ### Added
+- **Feature implementation gate** (DEV-16 B3a with DEV-41's task-level question gate; `scripts/feature-task-gate.ts`, [`docs/task-state-contract.md`](docs/task-state-contract.md) § *Feature work: direct invocation*). `task-state.ts` now checks feature work itself, as it has checked bug work since 0.9.5:
+  - **Start, restart, resume and complete** are refused unless:
+    - the run's `--breakdown` is the feature's own (`FEATURE_PLAN_MISMATCH`);
+    - the planning chain is approved and current as `feature-flow.ts status` decides it (`PLANNING_NOT_APPROVED`, with the flow's stage, message and next command — content-bound approvals, regenerate-first, legacy routed to reconfirmation; never a `status` field);
+    - the task's questions don't block it (`QUESTIONS_BLOCKING_TASK`: `implementation` blocks every task, `task:<id>` only that task; sign-off strictness).
+  - **Every feature write** runs under the feature lock. Checkpoints, `failed`, `blocked` and `abandon` are never refused for approval or question reasons.
+  - **Read-only verdict:** `feature-task-gate.ts check`, and `implementation_gate` in `task-state.ts resume`.
+  - **`/implement-task`** asks the flow and the gate instead of reading `status`, and gains §7c: recording a blocker found mid-task, stopping only the affected work, keeping its progress.
+- **Document consistency** (DEV-16 B3a; [`docs/feature-approval-contract.md`](docs/feature-approval-contract.md) § *Document consistency*). After a material upstream change, a Detailed Design or plan set is approved again only once it carries an assessment for exactly the current upstream version: an `<!-- ono:consistency … -->` marker (from `work-approval.ts consistency`) and a `revised` or `unchanged` rationale, bound by the approval like any other content.
+  - **`approved_upstream`:** a downstream approval now also records the upstream version it was made against.
+  - **Refusals:** missing, stale, mismatched, malformed or rationale-less assessments refuse (`CONSISTENCY_*`), and the flow shows `consistency-assessment-required`.
+  - **Unchanged:** regenerate-first; it now sets aside only added assessment blocks.
+  - **Not required:** initial approvals, legacy reconfirmations, downstream-only revisions and line-ending-only conversions.
+  - **Older approvals:** content-bound approvals made before this stay valid while current.
 - **Feature approval foundation** (`scripts/feature-approval.ts`, [`docs/feature-approval-contract.md`](docs/feature-approval-contract.md)), reached through `work-approval.ts --kind feature-analysis | dd | feature-plan`:
   - **Content-bound approval:** each document is approved for its content and its upstream's content. Approving a Design binds the analysis it was written from; approving the Dev Plan and Task Breakdown, as one set, binds the Design.
   - **Statuses:** `legacy_unbound` for documents approved before 0.9.6 (never treated as approved), `partial` for an interrupted set approval, and `APPROVAL_INCOMPLETE` for hand-written approvals.

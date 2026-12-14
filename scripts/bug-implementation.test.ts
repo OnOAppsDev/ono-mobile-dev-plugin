@@ -370,7 +370,8 @@ try {
       "2. Resolve one authoritative repository root (via the helper)": "5f4c303483f78d592a5fba83548573aa5d1486af452f0fb396813e6c320503f6",
       "3. Locate the Task Breakdown for the feature": "475698ed8b848323a984e8f65166e1ed5bb5953206a67d41aa7f3c9d4363b90c",
       "4. Resolve the upstream documents from frontmatter (no filename guessing)": "7b28c0d5151c75303c28a6fe1de766d3dd8267800daa6f02b3bdee36b0e2e739",
-      "5. Approval & readiness gates": "ba2a44848e3a26f26ff8e7b6e0a36da0d42e9da2ff99b999b449d83b44bd14a1",
+      // 2026-12-14, 0.9.6 DEV-16 B3a (owner-authorised) — re-pinned on purpose: the four `status: approved` bullets are replaced by the deterministic gate (feature-task-gate.ts check: planning approved and current through the flow, the task's questions) and one paragraph on the helper's own refusals; every other bullet of §5 is unchanged. feature-task-gate.test.ts and feature-questions.test.ts K13 pin the behaviour; no Bug Flow step moved.
+      "5. Approval & readiness gates": "bebab753e7728f5507f3c3ad4bbc0b50b427cec410939923d8739649c03887c6",
       "5a. Consistency preflight (runs on every invocation)": "e520bfadafec8286b28557ead91f78ab5d852773ea87cc8cf9ff9de4c7d4ece7",
       "5b. Accessibility applicability (decide once, from the confirmed context)": "dc940ea9472aafb271c37e2bde34a3f0d289c5d353b79767ac32a439e9f0bee0",
       "6. Task state and dependency completeness (read the store, then decide)": "1b5557e69e6c0d15e7e7f8c98bc4df73c5ef9105a7adabe5f5b8171deb97a3e5",

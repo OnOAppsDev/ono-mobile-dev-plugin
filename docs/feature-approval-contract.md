@@ -8,8 +8,9 @@ The bug kind (`bug-work-plan`) is defined in [`bug-work-plan-contract.md`](bug-w
 > - **Planning approval is content-bound:** every consumer (`feature-flow.ts`, `feature-review.ts`, `pr-readiness.ts`, and `pre-pr.ts` through them) reads it through the `feature-docs.ts` seam, never `status: approved`.
 > - **The commands ask, the helper records:** the commands ask the developer one explicit question and record the answer through the helper (`docs/command-handoff.md` § Approving a feature planning document).
 > - **Open questions (B2q):** approval also refuses on the feature's open questions for that stage (`QUESTIONS_BLOCKING`, `QUESTION_NOT_INCORPORATED`, `QUESTION_BINDING_STALE`, `QUESTION_ACCEPTANCE_STALE`, `QUESTIONS_UNMANAGED`, `QUESTIONS_UNFILED`, `QUESTIONS_INVALID`, `QUESTIONS_MISSING`), and the approval request carries `questions[]` and `questions_gate` (`docs/feature-questions-contract.md`). The fingerprint is unchanged.
-> - **Still to come:** B3a adds the implementation gate (task start, resume and completion refuse an unapproved chain) and consolidated legacy reconfirmation; B3b the code-edit hook; B4b `feature-qa-handoff`.
-> - **Until B3a:** `/implement-task` still reads `status` as text, so its own gate is not yet bound to this verification.
+> - **The implementation gate (B3a):** task start, restart, resume and completion refuse unless the planning chain is approved and current through this verification (`docs/task-state-contract.md` § *Feature work: direct invocation*); `/implement-task` asks the flow, never `status`.
+> - **Document consistency (B3a):** after a material upstream change, a downstream approval needs an assessment for the current upstream version (§ Document consistency).
+> - **Still to come:** consolidated reconfirmation (planned for review with B3b; per-document reconfirmation exists); B3b the code-edit hook; B4b `feature-qa-handoff`.
 
 ## Kinds
 
@@ -188,6 +189,69 @@ work-approval.ts approve <path> --kind <kind> --by <identity> --fingerprint <app
   - recovery is explicit only;
   - it removes a lock only when its owner provably no longer exists on this host;
   - otherwise it prints the manual procedure.
+
+## Document consistency (B3a)
+
+A new upstream approval isn't proof that a downstream document still fits its upstream. After a material upstream change, a downstream document (the Detailed Design, or the Dev Plan and Task Breakdown) is approved again only once it carries an assessment for exactly the current upstream version. Implemented in `feature-approval.ts` (`consistencyCheck`), as one more precondition of `approve` and one more part of the approval request. It is not a separate approval.
+
+**`approved_upstream` (an approval-binding key).**
+- **Value:** `sha256:<64 hex>`, written by `approve` together with `approved_by` and `approved_fingerprint`, on the Detailed Design and on both plan-set members (the same value on both).
+- **Meaning:** the upstream's content fingerprint when the approval was written. That fingerprint covers the upstream's body, leading text, bound fields and its own upstream; it is LF-canonical.
+- **Never in a content payload**, so it can't make a fingerprint depend on itself.
+- **Never written by a migration** (`PROTECTED_KEYS`).
+- **Integrity:**
+
+  | Condition | Reason code |
+  |---|---|
+  | Malformed | `APPROVAL_UPSTREAM_MALFORMED` |
+  | Set on a Feature Analysis | `APPROVAL_UPSTREAM_UNEXPECTED` |
+  | On a current approval, not equal to the current upstream fingerprint | `APPROVAL_UPSTREAM_MISMATCH` |
+
+  Each of these is invalid, never approved, and repaired by a re-approval.
+
+**The assessment (in the downstream body):**
+
+```
+<!-- ono:consistency feature-analysis|dd sha256:<the current upstream fingerprint> -->
+**Consistency assessment (revised|unchanged):** <rationale, at least three words>
+```
+
+- **Getting the marker:** `work-approval.ts consistency <path> --kind dd|feature-plan` (read-only) returns the exact marker.
+- **Placement:** for the plan set, in either member. Markers for earlier upstream versions may stay as history.
+- **Binding:** the marker names the upstream version. Its bytes, and the rationale's, are part of the downstream body, which the downstream approval fingerprint covers. So the person's approval binds the whole document, its assessment and the upstream version. There is no circularity, and nothing is left out of the fingerprint.
+
+**When it is required (deterministic).** At approval of `dd` or `feature-plan`, an assessment is required when the most recent content-bound approval of the document meets all three conditions:
+- it exists (taken from the working-tree record, or else from the committed (HEAD) version, so a regenerated document still counts);
+- it is not current;
+- its `approved_upstream` isn't the current upstream fingerprint. That includes when the value is absent (a record from before this amendment), or untrusted because the committed record shows the same approval with another value.
+
+When required, `approve` refuses, writing nothing, for any of these:
+
+| Reason code | Meaning |
+|---|---|
+| `CONSISTENCY_ASSESSMENT_REQUIRED` | No marker |
+| `CONSISTENCY_ASSESSMENT_STALE` | Markers only for other upstream versions |
+| `CONSISTENCY_ASSESSMENT_MISMATCH` | A marker naming another upstream kind |
+| `CONSISTENCY_MARKER_MALFORMED` | A marker that isn't exactly the format above |
+| `CONSISTENCY_RATIONALE_MISSING` | No label line, or a rationale under three words |
+
+`feature-flow.ts status` then shows stage `consistency-assessment-required`, which carries the marker and has no approval question, and the task gate refuses. Once the assessment is recorded, the approval question states the outcome, quotes the rationale, and says that the plugin checked only that it exists and names the current upstream; whether it is right is the approver's judgement.
+
+**Not required:**
+- an initial approval;
+- a legacy (status-only) reconfirmation, where no content-bound relationship existed to assess;
+- a downstream-only revision;
+- a line-ending-only conversion.
+
+**Regenerate-first comes first and is unchanged.** The one adjustment: the SHARED-013 comparison of a breakdown's `source_fingerprint` with its Design's body sets aside added assessment blocks only (`consistency-blocks.ts`). Recording an assessment in the Design doesn't by itself make the breakdown regenerate; any other byte does.
+
+**Legacy and upgrade:**
+- **Released 0.9.5 documents** are `legacy_unbound` and reconfirmed per document.
+- **Content-bound approvals from before this amendment** (no `approved_upstream`) stay approved while current, and are never rewritten or invalidated. Once stale, their upstream relationship is unknown, so an explicit assessment is required. Nothing is invented.
+
+**Not claimed:**
+- that a marker proves the assessment is correct;
+- that a forgery of `approved_upstream` committed together with an unrelated downstream edit is detectable without snapshots (DEV-32). It can only skip the assessment requirement; the approval itself still needs the person's decision.
 
 ## Limits (stated, not solved)
 

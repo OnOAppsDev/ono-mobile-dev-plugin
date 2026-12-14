@@ -65,6 +65,17 @@ Chaining is a convenience, never an approval. The invoked command re-runs every 
 5. **A refusal is reported, never worked around.** If the helper refuses (`FINGERPRINT_MISMATCH` — the content changed since the question was asked; `UPSTREAM_NOT_APPROVED`; a lock outcome), report it verbatim, run `feature-flow.ts status` again and ask its fresh question. Never edit `status`, `approved_by` or `approved_fingerprint` by hand, and never tell anyone to.
 6. **Then continue as usual.** After the approval is recorded, run `feature-flow.ts status` again and offer its next step under § Continuing.
 
+**`consistency-assessment-required`** (0.9.6, B3a: `docs/feature-approval-contract.md` § Document consistency). An upstream document changed materially since this document was approved, so it is assessed before it is approved again; a new upstream approval is not proof that it still fits.
+1. **Assess the document against the upstream change.** If it needs revising, revise it, or regenerate it when the flow says `upstream-stale` (regeneration comes first, as always).
+2. **Record the assessment in the document,** where the reader will see it:
+   - first, the exact `consistency.marker` from the flow (or `work-approval.ts consistency <path> --kind dd|feature-plan`), on its own line;
+   - then `**Consistency assessment (revised):** <what changed and why>` or `**Consistency assessment (unchanged):** <why the document still fits>`, in at least one full sentence.
+
+   Never compose or edit a marker: when the upstream changes again, the helper returns a new one.
+3. **Ask for approval as usual.** Run `feature-flow.ts status` again; its approval question quotes the rationale and says that the plugin checked only that the assessment exists and names the current upstream. Whether it is right is the approver's judgement.
+
+Nothing else satisfies this stage: no status field, no earlier approval, no statement in the chat.
+
 `approval-invalid` means the documents cannot be approved as they are (`approval.reasons`): report the message verbatim and offer its `next_command`, which regenerates or corrects them.
 
 **What the answer does not cover.** The Guardian's confirmation, the answer and the recorded fingerprint all concern one decision on one content. A later change to that content, to a bound field or to the upstream document makes the approval stale, and the flow asks again; re-approving unchanged content changes nothing downstream.

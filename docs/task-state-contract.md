@@ -602,10 +602,40 @@ The CLI re-checks bug work itself, so a direct invocation cannot bypass `/implem
 
 Every bug write runs under the bug's lifecycle lock (`docs/bug-work-plan-contract.md` § *Consistency lock*); a refusal is `status: refused` with the gate's outcome as `reason`.
 
+## Feature work: direct invocation (0.9.6, DEV-16 B3a)
+
+The CLI checks feature work itself, the same way it checks bug work, so a direct invocation can't start, resume or complete a task whose planning isn't approved and current. This is done by `scripts/feature-task-gate.ts`, loaded at run time. The library functions are unchanged, and bug work still goes through `bug-task-gate.ts`.
+
+| Write | Precondition |
+|---|---|
+| `write --state in-progress` (start, restart, resume) and `write --state complete` | 1. `--breakdown` is the feature's own Task Breakdown: the same file the feature resolves to, kind `task-breakdown`, `feature` exactly the run's slug. Otherwise the refusal is `FEATURE_PLAN_MISMATCH`.<br>2. Planning is approved and current, as `feature-flow.ts status` decides it: the flow is at `implementation`, `dependencies-blocked`, `review-required`, `review-blocking`, `pre-pr-required` or `ready-for-pr`. Otherwise the refusal is `PLANNING_NOT_APPROVED`, and it carries the flow's stage, message and next command.<br>3. The task's question gate passes: `feature-questions.ts` at `task:<id>`, with sign-off strictness. Otherwise the refusal is `QUESTIONS_BLOCKING_TASK`, and it carries the gate's reasons. |
+| `checkpoint` | No precondition beyond the helper's own checks. Evidence of work already done is never refused because a plan went stale or a question was raised mid-run; completion decides whether it counts. |
+| `write --state failed` or `blocked`, and `abandon` | None. Stopping or recovering work never needs a current approval, and is never refused for a question. |
+
+**How step 2 is decided.** It uses the content-bound approvals (`docs/feature-approval-contract.md`) of the Feature Analysis, the Detailed Design and the Dev Plan / Task Breakdown set, with their transitive upstream. B2's regenerate-first order comes before any re-approval: a breakdown generated from a Design that changed since is regenerated first. The stage's own open questions are included.
+- **No `status` field is ever read as approval.**
+- **Legacy approvals** (`legacy_unbound`) and partial or invalid ones refuse. The route is the flow's: reconfirm, approve or regenerate.
+- **A line-ending-only conversion is not a planning change.** The fingerprints are LF-canonical.
+
+**How step 3 is decided.** An open `implementation` question blocks every task; a `task:<id>` question blocks only that task; an earlier stage's open question blocks too.
+- **Accepted risks:** one satisfies the gate only while the question is unchanged and its scope covers the task.
+- **Answers:** an answer with impact on a planning document must be in it with its current token (`QUESTION_NOT_INCORPORATED`, `QUESTION_BINDING_STALE`).
+- **The questions file:** an unmanaged, unfiled, invalid or missing-but-tracked file refuses.
+- **The same check, read-only:** `feature-task-gate.ts check --root <dir> --feature <slug> --task <id> --breakdown <path>` gives the whole verdict (planning and questions) that the next start would get. `feature-questions.ts gate --stage task:<id>` refuses with `STAGE_TASK` and points to it, never giving a partial verdict.
+
+**Locking.** Every feature write (start, restart, resume, complete, checkpoint, failed, blocked, abandon) runs under the feature's lifecycle lock (`docs/feature-approval-contract.md` § *Feature lock*). The precondition is evaluated inside it, immediately before the write.
+- A concurrent session gets `LOCK_BUSY` and nothing is written.
+- A question recorded at the same moment can't interleave, because the questions helper takes the same lock.
+
+**The resume verdict.** `task-state.ts resume` (read-only) carries `implementation_gate`: `{ allowed, reason, summary }`, the verdict the next authorising write would get. It is informational and never authorises.
+
+**Not claimed.** This gate doesn't stop a direct code edit: the code-edit hook is a separate boundary, and it never reads questions (D-q4). In-process calls to the library functions aren't gated, exactly as for bugs.
+
 ## Known limitations
 
-- **No locking.** `in-progress` is an advisory marker, not a lock. Two concurrent runs against the
-  same task are not prevented, only made visible afterwards.
+- **No run exclusivity.** `in-progress` is an advisory marker, not a lock: two runs against the same
+  task are not prevented, only made visible afterwards. (Each write itself is serialised — bug work under
+  the bug's lock since 0.9.5, feature work under the feature's lock since 0.9.6 B3a.)
 - **Merge conflicts.** One file per feature limits the blast radius, but two branches implementing
   different tasks of the same feature will conflict on it. Resolve by keeping both task records.
 - **`human-attested` is trusted as written.** The reader cannot tell an honest manual entry from a
