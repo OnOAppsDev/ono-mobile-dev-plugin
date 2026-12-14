@@ -56,7 +56,7 @@ import { readDisposition, describe as describeDisposition, type Disposition } fr
 import { writeAtomic } from "./atomic-file.ts";
 import { withBugLocks } from "./lifecycle-lock.ts";
 import { fingerprintBody, readFrontmatter, splitDocument } from "./migrate-planning-doc.ts";
-import { matchesSomeLineEndingForm } from "./line-endings.ts";
+import { canonicalLineEndings, matchesSomeLineEndingForm } from "./line-endings.ts";
 import { rowCells, sectionFingerprints } from "./task-resume.ts";
 import { readTaskState, stateFilePath, BUG_REPRO_CRITERION, splitAcceptanceCriteria } from "./task-state.ts";
 import { writeStdout } from "./write-output.ts";
@@ -1206,7 +1206,8 @@ export function checkPlan(req: BugRequest): Record<string, any> {
   if (!v.ok) for (const e of v.errors) problems.push({ code: "PLAN_INVALID", message: `${e.code}: ${e.message}` });
   if (a.plan?.drift?.length) problems.push({ code: "PLAN_STALE", message: `the plan no longer matches intake: ${a.plan.drift.join(", ")}` });
 
-  const body = (splitDocument(buf) as any).body?.toString("utf-8") ?? "";
+  // DEV-47: sections are read in the plan's LF form, so a CRLF checkout is checked exactly like its LF copy.
+  const body = canonicalLineEndings((splitDocument(buf) as any).body ?? Buffer.alloc(0)).toString("utf-8");
   for (const name of BUG_WORK_PLAN_SECTIONS) {
     if (stripComments(sectionText(body, name)) === "") problems.push({ code: "SECTION_EMPTY", message: `section "${name}" has no content` });
   }

@@ -53,6 +53,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameS
 import { basename, dirname, extname, isAbsolute, join, posix, relative, resolve, sep } from "path";
 import { createHash, randomBytes } from "crypto";
 import { validateBugWorkPlan, bugWorkPlanPath, labelledBlock } from "./bug-work-plan.ts";
+import { canonicalLineEndings } from "./line-endings.ts";
 import { plainIdentityProblem, verifyApproval } from "./work-approval.ts";
 import { bugKeyOf, readTaskState } from "./task-state.ts";
 import { filesFromCell, rowCells } from "./task-resume.ts";
@@ -163,13 +164,27 @@ function loadPlan(root: string, key: string) {
   return { rel, abs, buf, v, fm: (v.frontmatter ?? {}) as Record<string, any> };
 }
 
-/** The approvable scope of the plan's current fix cycle — deterministic, from the plan alone. */
+/**
+ * The approvable scope of the plan's current fix cycle — deterministic, from the plan alone.
+ *
+ * DEV-47: the plan is read in its LF form (canonicalLineEndings — CRLF as LF, nothing else), so an
+ * otherwise identical plan checked out with CRLF line endings derives exactly the same scope, non-goals
+ * included. `unreadable` is set when a section or label the validator requires for this cycle cannot be
+ * read here: the scope is then never approvable or allowing (every caller fails closed on it), instead
+ * of an empty non-goal list silently letting a path a non-goal names into scope.
+ */
 export function deriveScope(buf: Buffer, v: Record<string, any>) {
-  const text = buf.toString("utf-8").replace(/<!--[\s\S]*?-->/g, "");
+  const text = canonicalLineEndings(buf).toString("utf-8").replace(/<!--[\s\S]*?-->/g, "");
   const cycle = v.frontmatter.fix_cycle as number;
   const tasks = (v.tasks as Array<{ id: string; cycle: number }>).filter((t) => t.cycle === cycle).map((t) => t.id);
   const fixDesign = section(text, "Fix Design");
   const block = cycle > 1 ? cycleBlock(text, cycle) : "";
+  const unreadable =
+    fixDesign.trim() === "" ? "the plan's Fix Design section cannot be read"
+    : labelledBlock(fixDesign, "Non-goals") === null ? "the Fix Design's Non-goals cannot be read"
+    : cycle > 1 && block === "" ? `the plan's Cycle ${cycle} section cannot be read`
+    : cycle > 1 && labelledBlock(block, "Changed non-goals") === null ? `Cycle ${cycle}'s Changed non-goals cannot be read`
+    : null;
   // 0.9.5 (DEV-26.1): a non-goal is its whole item — the lead-in and every nested bullet. Before,
   // only the lead-in line was read, so a path named in a nested bullet could stay in scope. Only
   // backticked repository paths exclude anything (`backticked` below); prose never does.
@@ -197,7 +212,7 @@ export function deriveScope(buf: Buffer, v: Record<string, any>) {
     for (const t of testsFor(p)) if (!sources.has(t) && !underNonGoal(t)) sources.set(t, { kind: "test", sources: [`test for ${p}`] });
   }
   const scope: ScopeEntry[] = [...sources].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([path, e]) => ({ path, kind: e.kind, source: e.sources.join("; ") }));
-  return { fix_cycle: cycle, tasks, scope, non_goal_paths: nonGoalPaths, non_goals: nonGoalText.trim(), ignored };
+  return { fix_cycle: cycle, tasks, scope, non_goal_paths: nonGoalPaths, non_goals: nonGoalText.trim(), ignored, unreadable };
 }
 
 export const inScope = (rel: string, scope: ScopeEntry[], expansions: Expansion[]) =>
@@ -361,6 +376,8 @@ function evaluate(root: string, key: string, rel?: string): Verdict {
   if (verifyApproval(plan.buf).status !== "approved") return v("PLAN_APPROVAL_STALE", `the Bug Work Plan for ${work_id} is no longer approved as written — re-approve it through /analyze-bug`);
   if (plan.fm.approved_fingerprint !== r.approved_plan_fingerprint) return v("PLAN_CHANGED", `the Bug Work Plan for ${work_id} changed and was approved again since this cycle was approved`);
   const scope = deriveScope(plan.buf, plan.v);
+  // DEV-47: required scope data that cannot be read never allows an edit.
+  if (scope.unreadable !== null) return v("PLAN_UNREADABLE", `${scope.unreadable} — the approved scope of ${work_id} cannot be derived, so no edit is allowed under it; check the plan (/analyze-bug)`);
   if (canonical(scope.scope) !== canonical(r.approved_scope)) {
     // 0.9.5 (DEV-26.1): name what moved, so the developer knows why the cycle needs approving again.
     const now = new Set(scope.scope.map((e) => e.path));
@@ -474,7 +491,9 @@ export function cycleScope(req: { root: string; work: string }): Record<string, 
   if ("error" in w) return w.error;
   const plan = loadPlan(w.root, w.key);
   if (plan === null || !plan.v.ok) return { ok: false, outcome: "BUG_PLAN_INVALID", reason: `no valid Bug Work Plan for ${w.key}` };
-  return { ok: true, outcome: "SCOPE", work_id: `bug:${w.key}`, ...deriveScope(plan.buf, plan.v) };
+  const scope = deriveScope(plan.buf, plan.v);
+  if (scope.unreadable !== null) return { ok: false, outcome: "PLAN_UNREADABLE", reason: scope.unreadable };
+  return { ok: true, outcome: "SCOPE", work_id: `bug:${w.key}`, ...scope };
 }
 
 export function cycleStatus(req: { root: string; work: string }): Record<string, any> {
@@ -521,6 +540,7 @@ export function approveCycle(req: { root: string; work: string; by?: string; tas
   if (branch === null) return refuse("BRANCH_UNKNOWN", "the current branch cannot be read — a cycle approval is bound to a branch");
   if (PROTECTED_BRANCHES.has(branch)) return refuse("BRANCH_PROTECTED", `${branch} is protected — create a fix branch first`);
   const scope = deriveScope(plan.buf, plan.v);
+  if (scope.unreadable !== null) return refuse("PLAN_UNREADABLE", `${scope.unreadable} — the cycle's scope cannot be derived, so it cannot be approved`, { route: "/analyze-bug <bug-ref>" });
   const state = readTaskState(w.root, `bug:${w.key}`, plan.abs);
   const complete = scope.tasks.length > 0 && scope.tasks.every((id) => state.tasks[id]?.deterministicProof === true);
   if (scope.tasks.length === 0) return refuse("CYCLE_COMPLETE", `fix cycle ${scope.fix_cycle} has nothing left to implement`);

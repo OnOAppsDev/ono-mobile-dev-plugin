@@ -33,6 +33,7 @@
 import { existsSync, readFileSync, realpathSync, statSync } from "fs";
 import { join, relative, sep } from "path";
 import { validateBugWorkPlan, bugWorkPlanPath, labelledBlock } from "./bug-work-plan.ts";
+import { canonicalLineEndings } from "./line-endings.ts";
 import { verifyApproval } from "./work-approval.ts";
 import { runIntake, evidenceDrift, type BugRequest } from "./analyze-bug.ts";
 import { bugKeyOf, parseBreakdown, readTaskState, splitAcceptanceCriteria, stateFilePath } from "./task-state.ts";
@@ -82,9 +83,14 @@ function analyzeRoute(fm: Record<string, any>, source: { qaRepo?: string; report
  * the plan's sections, comments stripped. `root_cause_inference` is true when the Root Cause
  * is labelled `[inference]` and cites no `[evidence: …]` or `[reused: …]` — a hypothesis, not
  * an established cause.
+ *
+ * DEV-47: the body is read in its LF form (CRLF as LF, nothing else), so a plan checked out with CRLF
+ * line endings gives exactly the context of its LF copy — before, every section read as empty, and the
+ * non-goals and the root cause's [inference] label with them. A Root Cause that cannot be read is never
+ * an established cause: `root_cause_inference` is then true, so no review can certify it.
  */
 export function planContext(buf: Buffer, fm: Record<string, any>): Record<string, any> {
-  const body = (splitDocument(buf) as any).body.toString("utf-8");
+  const body = canonicalLineEndings((splitDocument(buf) as any).body).toString("utf-8");
   const fixDesign = section(body, "Fix Design");
   const verification = section(body, "Verification Strategy");
   const rootCause = section(body, "Root Cause");
@@ -107,7 +113,7 @@ export function planContext(buf: Buffer, fm: Record<string, any>): Record<string
     observed_vs_expected: section(body, "Observed vs Expected"),
     affected: section(body, "Affected Capability & Surfaces"),
     root_cause: rootCause,
-    root_cause_inference: /\[inference\]/.test(rootCause) && !/\[(evidence|reused): [^\]]+\]/.test(rootCause),
+    root_cause_inference: rootCause === "" || (/\[inference\]/.test(rootCause) && !/\[(evidence|reused): [^\]]+\]/.test(rootCause)),
     blast_radius: section(body, "Blast Radius"),
     fix_design: fixDesign,
     // 0.9.5 (DEV-26): with its nested bullets — before, only the lead-in line survived.
