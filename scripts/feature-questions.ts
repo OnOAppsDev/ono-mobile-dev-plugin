@@ -460,12 +460,13 @@ const STAGE_DOCS: Array<{ kind: ImpactKind; stage: string; pick: (d: GateDocs) =
  * document, where only open questions and the file itself can stop it — nothing is incorporated yet).
  * Pure apart from reading the questions file and asking git whether it is tracked.
  */
-export function questionsGate(root: string, slug: string, stage: string, opts: { approving?: string | null; docs?: GateDocs } = {}): GateResult {
+export function questionsGate(root: string, slug: string, stage: string, opts: { approving?: string | null; docs?: GateDocs; signOff?: boolean } = {}): GateResult {
   const p = parseQuestions(root, slug);
   const approving = opts.approving ?? null;
   const docs = opts.docs ?? {};
   const base = { stage, path: p.path, reasons: [] as Reason[], warnings: [] as Reason[], blocking: [] as string[], questions: [] as QuestionView[] };
-  const signOff = approving !== null;
+  // B3a: a task start, resume or completion authorises work — sign-off strictness without an approving kind.
+  const signOff = opts.signOff ?? approving !== null;
   if (p.state === "none") {
     if (trackedAtHead(root, p.path)) return { ...base, ok: false, file: "missing", reasons: [{ code: "QUESTIONS_MISSING", message: `${p.path} is tracked at HEAD but missing from the working tree — restore it (git checkout -- ${p.path}); deleting it never clears its questions` }] };
     return { ...base, ok: true, file: "none" };
@@ -962,7 +963,11 @@ export function questionsCli(args: string[]): Out {
     }
     case "gate": {
       const stage = flag("stage") ?? "";
-      if (!["analysis", "design", "breakdown"].includes(stage)) return refuse("STAGE_UNKNOWN", "gate --stage analysis|design|breakdown (the task, QA-handoff and readiness gates arrive with their packages)");
+      if (stage === "implementation" || TASK_STAGE.test(stage)) {
+        // B3a: a task's gate also needs its planning documents — one read-only command gives the whole verdict.
+        return refuse("STAGE_TASK", "a task's gate is feature-task-gate.ts check --feature <slug> --task <id> --breakdown <path> --root <dir> (planning approval and the task's questions, exactly as task-state.ts applies them)");
+      }
+      if (!["analysis", "design", "breakdown"].includes(stage)) return refuse("STAGE_UNKNOWN", "gate --stage analysis|design|breakdown; a task's gate is feature-task-gate.ts check (the QA-handoff and readiness gates arrive with their packages)");
       return questionsGate(root, feature, stage, { approving: flag("approving") ?? null }) as unknown as Out;
     }
     case "summary": return questionsSummary(root, feature);

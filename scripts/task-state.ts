@@ -1899,8 +1899,16 @@ async function main(): Promise<void> {
   // ENG-003: the upstream SDLC chain verdict and its earliest stale stage.
   if (mode === "chain") print({ status: "ok", ...chainStatus(root, requireBreakdown(), external) });
 
-  // ENG-003: the read-only resume verdict for one task's recorded run.
-  if (mode === "resume") print(resumeTask(root, feature, flag("task") ?? "", requireBreakdown(), external));
+  // ENG-003: the read-only resume verdict for one task's recorded run. 0.9.6 (DEV-16 B3a): for feature
+  // work it also carries the implementation gate's verdict — informational, never authorising.
+  if (mode === "resume") {
+    const bd = requireBreakdown();
+    const verdict = resumeTask(root, feature, flag("task") ?? "", bd, external);
+    if (isBugWork(feature)) print(verdict);
+    const g = await import("./feature-task-gate.ts");
+    const stop = g.featureTaskPrecondition(root, feature, flag("task") ?? "", "resume", bd);
+    print({ ...verdict, implementation_gate: stop === null ? { allowed: true, reason: null, summary: null } : { allowed: false, reason: stop.reason, summary: stop.summary, route: stop.route ?? null } });
+  }
 
   // ENG-003: append a checkpoint to the active run. The only write the shared
   // implementation methodology may perform; it can never set a lifecycle state.
@@ -1908,8 +1916,14 @@ async function main(): Promise<void> {
   // preconditions of what it does (scripts/bug-task-gate.ts) — authorising writes need the full
   // implementation gate and the cycle's code-edit approval; stopping writes need none. Loaded at
   // run time, only for bug work, so this module's static imports stay as they were.
+  // 0.9.6 (DEV-16 B3a): feature work likewise — every write under the feature's lock, authorising writes
+  // after the feature task gate (scripts/feature-task-gate.ts: planning approved and current, the run's
+  // breakdown the feature's own, the task's question gate); stopping writes and checkpoints need none.
   const guarded = async (op: "start" | "restart" | "resume" | "complete" | "checkpoint" | "stop", run: () => unknown): Promise<unknown> => {
-    if (!isBugWork(feature)) return run();
+    if (!isBugWork(feature)) {
+      const f = await import("./feature-task-gate.ts");
+      return f.guardedFeatureWrite(existsSync(root) ? realpathSync(root) : root, feature, flag("task") ?? "", op, breakdown, run);
+    }
     const g = await import("./bug-task-gate.ts");
     return g.guardedBugWrite(existsSync(root) ? realpathSync(root) : root, feature, flag("task") ?? "", op, { qaRepo: flag("qa-repo"), report: flag("report") }, run);
   };
