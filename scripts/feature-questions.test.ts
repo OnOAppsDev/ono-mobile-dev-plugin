@@ -16,6 +16,7 @@
 import { spawnSync, execFileSync } from "child_process";
 import { readFileSync, writeFileSync, rmSync, unlinkSync, existsSync, readdirSync } from "fs";
 import { join, dirname } from "path";
+import { pathToFileURL } from "url";
 import * as Q from "./feature-questions.ts";
 import { approveFeature, contentFingerprint, verifyFeatureApproval, approvalRequest } from "./feature-approval.ts";
 import { featureStatus } from "./feature-flow.ts";
@@ -390,7 +391,7 @@ try {
     const nested = withFeatureLock(r.root, FEATURE, "test holder", () => add(r.root, { question: "Second?" }));
     check("W1 a write while this process holds the feature lock → LOCK_NESTED (one lock, never nested), nothing written", (nested as any).ok === false && (nested as any).code === "LOCK_NESTED" && !/Second\?/.test(qtext(r.root)), show(nested));
     const holder = spawnSync(process.execPath, ["--no-warnings", "-e", `
-      const L = await import(${JSON.stringify(join(HERE, "lifecycle-lock.ts"))});
+      const L = await import(${JSON.stringify(pathToFileURL(join(HERE, "lifecycle-lock.ts")).href)});
       const { spawnSync } = await import("child_process");
       const out = L.withFeatureLock(${JSON.stringify(r.root)}, "login", "other session", () => {
         return spawnSync(process.execPath, ["--no-warnings", ${JSON.stringify(join(HERE, "feature-questions.ts"))}, "add", "--feature", "login", "--root", ${JSON.stringify(r.root)}, "--by", "Lee", "--question", "Third?", "--group", "team", "--needed-before", "design", "--source", "x"], { encoding: "utf-8" }).stdout;
