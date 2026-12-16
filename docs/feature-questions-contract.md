@@ -5,7 +5,8 @@
 > - **In this package:** the questions file, its lifecycle, and the gates at the three planning approvals (Feature Analysis, Detailed Design, Dev Plan and Task Breakdown) and before the flow generates the Design or the breakdown.
 > - **Command guidance:** `docs/command-handoff.md` § Feature open questions, used by `/analyze-feature`, `/dev-design-start` and `/dev-feature-start`.
 > - **The task gate (B3a):** `task-state.ts` refuses to start, resume or complete a task its `implementation` or `task:<id>` questions block, with sign-off strictness (`docs/task-state-contract.md` § *Feature work: direct invocation*).
-> - **Still to come:** the QA-handoff gate and the readiness blocker with B4b; the Guardian human-only prompt, write protection and summary line (G10–G13) with B6.
+> - **The QA-handoff gate and the readiness blocker (with DEV-16 B4b):** the handoff approval runs the gate at `qa-handoff` with sign-off strictness and binds the accepted risks it needs (`docs/feature-approval-contract.md` § Feature QA handoff); PR readiness blocks with `QUESTIONS_BLOCKING` (`docs/pr-readiness-contract.md`). The release boundary is enforced at `/prepare-mobile-release` (`scripts/feature-release-gate.ts`; § Stages). Recording a question decision never makes the internal review stale: the questions file is a work document in the pull request's scope, not code.
+> - **Still to come:** the Guardian human-only prompt, write protection and summary line (G10–G13) with B6.
 
 ## What it is
 
@@ -88,7 +89,7 @@ Free text placed by a person.
 
 - A question blocks every boundary it names and every later one.
 - `task:<id>` blocks only that task, then `qa-handoff` and `release`; `implementation` blocks every task.
-- `release` has no Dev Plugin boundary. It is reported, never claimed as enforced.
+- `release` is enforced at `/prepare-mobile-release` by `scripts/feature-release-gate.ts --root <dir> --feature <f>…`. For each feature it runs the gate at `release` with sign-off strictness, so every row of the table below blocks. A feature with no resolvable Task Breakdown is `FEATURE_DOCS_UNRESOLVED`, and an empty feature list is `RELEASE_FEATURES_REQUIRED`. Any blocker makes the release `no_go`; the script never waives one. PR readiness only warns about release-only questions (`QUESTIONS_BEFORE_RELEASE`), because a pull request isn't the release.
 - "Phase N" is written `task:T4,T5,T6`; there is no phase concept.
 
 ## Lifecycle (D-q3a, D-q3b)

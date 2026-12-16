@@ -4,7 +4,7 @@ platform: # react-native | ios | android | react — carried over verbatim from 
 device_type: # mobile | tv — carried over verbatim from the Task Breakdown, never re-detected here
 dd_link: # path to the approved DD, carried over from the Task Breakdown's dd_link
 task_breakdown_link: # path to the approved Task Breakdown this handoff was written from (the generated feature artifact, NOT templates/task-breakdown-template.md)
-status: draft # draft | ready-for-qa — /create-dev-qa-notes always writes `draft`. A human reviews the notes and flips it to `ready-for-qa`; until then the handoff is not dev-signed-off and QA-side tooling should treat it as incomplete.
+status: draft # draft | ready-for-qa — /create-dev-qa-notes always writes `draft`. `ready-for-qa` is reached only through the handoff's approval (0.9.6, DEV-16 B4b: `work-approval.ts approve --kind feature-qa-handoff`, from `feature-qa-handoff.ts check`'s approval_request), which also writes approved_by, approved_fingerprint, approved_upstream and acknowledged_majors. A status edited by hand is never ready-for-qa; until approved the handoff is not dev-signed-off and QA-side tooling should treat it as incomplete.
 generated_by: create-dev-qa-notes
 date: # YYYY-MM-DD
 ---

@@ -261,9 +261,11 @@ try {
     const fs = skill.slice(skill.indexOf("## Feature review"));
     check("skill: the four feature checks with their rules", ["FEATURE-CHECK-ACCEPTANCE", "FEATURE-CHECK-DESIGN", "FEATURE-CHECK-UI-REFERENCE", "FEATURE-CHECK-TESTS"].every((x) => fs.includes(x)));
     const qa = read("commands/create-dev-qa-notes.md");
-    const gateAt = qa.indexOf("## 2a. Internal review gate (feature handoff)");
-    check("QA handoff (m7): the feature review gate runs in the flow — after the root is resolved, before anything is gathered or written", gateAt > qa.indexOf("## 2. Resolve one authoritative repository root") && gateAt < qa.indexOf("## 3. Locate the Task Breakdown") && qa.slice(gateAt, qa.indexOf("## 3. ")).includes('scripts/feature-review.ts" verify'));
-    check("QA handoff (m7): no stray appended gate after the bug section", !qa.slice(qa.indexOf("## Bug handoff")).includes("Internal review gate"));
+    // 2026-12-16, 0.9.6 DEV-16 B4b — re-pinned on purpose: the m7 review gate is now part of the handoff readiness check
+    // (feature-qa-handoff.ts check runs feature-review.ts verify, H3/H4), still before anything is gathered or written.
+    const gateAt = qa.indexOf("## 2a. Handoff readiness (feature handoff)");
+    check("QA handoff (m7): the feature review gate runs in the flow — after the root is resolved, before anything is gathered or written", gateAt > qa.indexOf("## 2. Resolve one authoritative repository root") && gateAt < qa.indexOf("## 3. Locate the Task Breakdown") && qa.slice(gateAt, qa.indexOf("## 3. ")).includes('scripts/feature-qa-handoff.ts" check') && /a fresh internal review without Blocking findings/.test(qa.slice(gateAt, qa.indexOf("## 3. "))));
+    check("QA handoff (m7): no stray appended gate after the bug section", !qa.slice(qa.indexOf("## Bug handoff")).includes("Handoff readiness (feature handoff)"));
     // m7 behaviour: the verdict the gate acts on is the one /pre-pr and readiness use.
     const gateRepo = featureRepo(TMP, "qa-gate");
     implement(gateRepo, "T1");

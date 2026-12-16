@@ -12,7 +12,8 @@ The bug kind (`bug-work-plan`) is defined in [`bug-work-plan-contract.md`](bug-w
 > - **Document consistency (B3a):** after a material upstream change, a downstream approval needs an assessment for the current upstream version (§ Document consistency).
 > - **The code-edit hook (B3b):** during an identified feature run it denies code edits while planning isn't approved and current (`docs/task-state-contract.md` § *Feature work: the code-edit hook*).
 > - **Review binding (B4a):** the feature review record binds each planning document's content fingerprint (§ Review binding).
-> - **Still to come:** B4b `feature-qa-handoff`. Consolidated reconfirmation is optional and deferred; per-document reconfirmation exists.
+> - **The QA handoff (B4b):** `ready-for-qa` only through one approval, after an approved chain, a fresh review without Blocking findings, every task complete, one acknowledgement per Major finding and the questions gate at `qa-handoff`; bound to the handoff, the plan set and the evidence (§ Feature QA handoff).
+> - **Not in 0.9.6 scope:** consolidated reconfirmation is optional and deferred; per-document reconfirmation exists.
 
 ## Kinds
 
@@ -21,7 +22,7 @@ The bug kind (`bug-work-plan`) is defined in [`bug-work-plan-contract.md`](bug-w
 | `feature-analysis` | the Feature Analysis | none. The source specification is bound through `source_link` and `source_fingerprint` | `approved` |
 | `dd` | the Detailed Design | the Feature Analysis named by `feature_analysis_link` | `approved` |
 | `feature-plan` | **a set:** the Dev Plan and the Task Breakdown, named by the breakdown's `dev_plan_link` | the Design named by the breakdown's `dd_link`. The plan's `dd_link` must name the same document | `approved` |
-| `feature-qa-handoff` | the feature QA handoff | the plan set (with the review and task-state evidence) | `ready-for-qa`. **Registered; refused (`KIND_NOT_AVAILABLE`) until DEV-16 B4b** |
+| `feature-qa-handoff` | the feature QA handoff (`docs/qa/<feature>-qa-handoff.md`, or the breakdown's `qa_handoff_link`) | the plan set named by `task_breakdown_link`, plus the evidence of § Feature QA handoff | `ready-for-qa` (B4b) |
 
 For `feature-plan`, the path given is the Task Breakdown.
 
@@ -314,6 +315,36 @@ Here `body`, `leading` and `fields` are the approval's member payload: the LF bo
 **Lock:** `record` runs under the feature lock at the CLI (§ Feature lock).
 
 **Recovery:** run `/review-code --feature <feature>` again. The Feature Flow, `/pre-pr` and PR readiness route a stale review there.
+
+## Feature QA handoff (B4b)
+
+The handoff is written by `/create-dev-qa-notes <feature>` as a draft. It reaches `ready-for-qa` only through `work-approval.ts approve <handoff> --kind feature-qa-handoff --by <identity> --fingerprint <fp> [--ack-major <id>]...`, under the feature lock — the literal command `feature-qa-handoff.ts check` returns as `approval_request.command`. `feature-qa-handoff.ts` is read-only: it supplies the kind's evidence and preconditions to this module (`registerKindHooks`) and reports readiness; without it loaded the kind never verifies (`KIND_HOOKS_UNAVAILABLE`, fail closed). It reads no QA repository and needs no QA Plugin. The bug handoff (`qa-handoff-gate.ts`) is separate and unchanged.
+
+**Fingerprint:** `{algorithm: "work-approval/feature-qa-handoff/v1", body, leading, fields, upstream, evidence}`.
+- `fields`: `feature`, `platform`, `device_type`, `dd_link`, `task_breakdown_link`. Excluded: `generated_by`, `date`, `status` and the approval keys.
+- `upstream`: the plan set's content fingerprint.
+- `evidence`: the review record's `findings_fingerprint` and `scope_fingerprint` (the reviewed code), the task state (sha256 of the canonical store), the Major finding ids (`M-<12 hex>` of each finding's content), and the accepted question risks needed by the handoff (`Q<n>@sha256(reason)`).
+- `acknowledged_majors` is bound through the evidence: on a current approval it must be exactly the Major ids, or the approval is `invalid` (`HANDOFF_ACK_MISMATCH`).
+
+**Preconditions** (each refuses on its own, nothing written):
+
+| | Requirement | Refusal |
+|---|---|---|
+| H1 | Feature Analysis, Detailed Design and plan set approved and current | `PLAN_NOT_APPROVED` (and `UPSTREAM_NOT_APPROVED` for the plan set) |
+| H2 | the handoff's `feature`, `platform`, `device_type`, `dd_link` are the Task Breakdown's | `HANDOFF_IDENTITY_MISMATCH` |
+| H3 | a fresh internal review | `REVIEW_STALE` · `REVIEW_MISSING` · `REVIEW_INVALID` |
+| H4 | no Blocking finding | `BLOCKING_FINDINGS` |
+| H5 | every task of the breakdown complete with deterministic proof | `TASKS_INCOMPLETE` · `TASKS_MISSING` |
+| H6 | the questions gate at `qa-handoff`, sign-off strictness (DEV-41) | `QUESTIONS_BLOCKING`, `QUESTION_NOT_INCORPORATED`, `QUESTIONS_UNMANAGED`, `QUESTIONS_UNFILED`, … |
+| H7 | every QA contract section of `templates/qa-handoff-template.md` | `HANDOFF_SECTIONS_MISSING` |
+| H8 | every accepted question risk needed by the handoff named in it, for QA | `ACCEPTED_QUESTIONS_NOT_LISTED` |
+| H9 | one `--ack-major` per Major finding — none missing, none extra | `MAJOR_ACK_REQUIRED` · `INVALID_ACK` |
+
+**Verification:** as for every kind (§ Verification), with `ready-for-qa` as the approved value. A handoff set to `ready-for-qa` by hand, with no approval keys, is `legacy_unbound` (reconfirm it); with keys that an approval did not write, `invalid` or `approval_stale`. Any change to the handoff's body or bound fields, the plan set, the review's findings or reviewed code, the task state, the Major findings or the accepted risks makes it `approval_stale`. No consistency assessment applies to the handoff (its evidence is bound instead).
+
+**QA Plugin compatibility:** the approval adds frontmatter only; the file still opens with frontmatter, then `# QA Handoff`, then the sections QA Plugin 0.7.0's `/check-qa-coverage` reads (re-checked read-only, 16 Dec 2026).
+
+**Readiness (DEV-41):** PR readiness blocks feature work with `QUESTIONS_BLOCKING` when the questions gate at `qa-handoff` (sign-off strictness) refuses; questions needed only before `release` are a warning (`docs/pr-readiness-contract.md`).
 
 ## Limits (stated, not solved)
 

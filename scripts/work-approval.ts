@@ -457,7 +457,8 @@ function main(): void {
   // 0.9.6 (DEV-16 B1): the feature kinds live in feature-approval.ts (no bug module on their path);
   // loaded only for them, so the bug path is unchanged.
   if (FEATURE_KINDS_CLI.has(kind)) {
-    import("./feature-approval.ts").then((m) => print(m.featureCli(args)));
+    // B4b: through feature-qa-handoff.ts, which registers the QA handoff kind's evidence and preconditions.
+    import("./feature-qa-handoff.ts").then((m) => print(m.featureCli(args)));
     return;
   }
   if (cmd !== "verify" && cmd !== "approve") print(refuse("UNKNOWN_COMMAND", "usage: work-approval.ts verify <path> | approve <path> --by <identity> --fingerprint <approval_fingerprint> [--kind bug-work-plan]"));

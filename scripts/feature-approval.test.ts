@@ -281,7 +281,8 @@ try {
     withEdit(r.root, FA, () => setField(r.root, FA, "doc_schema_version", "2"), () => {
       check("R9 a document not at the current doc_schema_version: SCHEMA_NOT_CURRENT (migrate first)", A.approveFeature(r.root, "feature-analysis", P(r.root, FA), { by: "dana", fingerprint: fpOf(r.root, "feature-analysis") }).code === "SCHEMA_NOT_CURRENT");
     });
-    check("R10 feature-qa-handoff is registered but refused until B4b (verify and approve)", A.verifyFeatureApproval(r.root, "feature-qa-handoff", P(r.root, FA)).reasons[0].code === "KIND_NOT_AVAILABLE" && A.approveFeature(r.root, "feature-qa-handoff", P(r.root, FA), { by: "dana", fingerprint: fp }).code === "KIND_NOT_AVAILABLE");
+    // B4b (2026-12-16): the kind is available; a planning document is never a QA handoff (feature-qa-handoff.test.ts covers the kind).
+    check("R10 feature-qa-handoff: a Feature Analysis is not a QA handoff (KIND_MISMATCH, verify and approve)", A.verifyFeatureApproval(r.root, "feature-qa-handoff", P(r.root, FA)).reasons[0].code === "KIND_MISMATCH" && A.approveFeature(r.root, "feature-qa-handoff", P(r.root, FA), { by: "dana", fingerprint: fp }).code === "KIND_MISMATCH");
     check("R11 an unknown kind is refused", A.approveFeature(r.root, "nope" as any, P(r.root, FA), { by: "dana", fingerprint: fp }).code === "UNKNOWN_KIND");
     check("R12 the lock's feature no longer matching the document: FEATURE_CHANGED", unchanged(() => try_({ feature: "other" }), "FEATURE_CHANGED"));
     withEdit(r.root, DD, () => setField(r.root, DD, "feature_analysis_link", "docs/login/missing.md"), () => {

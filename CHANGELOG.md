@@ -20,6 +20,14 @@ version below is the plugin's own `version` in
   - **Every feature write** runs under the feature lock. Checkpoints, `failed`, `blocked` and `abandon` are never refused for approval or question reasons.
   - **Read-only verdict:** `feature-task-gate.ts check`, and `implementation_gate` in `task-state.ts resume`.
   - **`/implement-task`** asks the flow and the gate instead of reading `status`, and gains §7c: recording a blocker found mid-task, stopping only the affected work, keeping its progress.
+- **Feature QA handoff approval** (DEV-16 B4b, with DEV-41's QA-handoff and readiness gates; `scripts/feature-qa-handoff.ts`, [`docs/feature-approval-contract.md`](docs/feature-approval-contract.md) § *Feature QA handoff*).
+  - **`ready-for-qa` only through one approval:** `work-approval.ts approve --kind feature-qa-handoff`, under the feature lock, from the literal command `feature-qa-handoff.ts check` returns. A status set by hand is never ready-for-qa.
+  - **Preconditions:** the approved planning chain, a fresh review without Blocking findings, every task complete, one acknowledgement per Major finding (none missing, none extra), the questions gate at `qa-handoff`, the QA contract sections, and every accepted question risk named for QA.
+  - **Binding:** the handoff's content and identity fields, the plan set, the review's findings and reviewed code, the task state, the Major findings and the accepted risks. Any change makes the approval stale.
+  - **PR readiness:** feature work is blocked by `QUESTIONS_BLOCKING` when the questions gate at `qa-handoff` refuses; release-only questions are a warning there.
+  - **Release gate:** `/prepare-mobile-release` runs `scripts/feature-release-gate.ts` for every feature it ships. An open question needed before release (or earlier), a stale or out-of-scope accepted risk, an unincorporated answer, or an unmanaged, unfiled or invalid questions file makes it `no_go`. A feature whose planning documents can't be resolved blocks too. The gate never waives anything; only a human decides a no-go.
+  - **`/create-dev-qa-notes <feature>`:** checks readiness first, then asks for the approval (step 10). The QA Plugin is never needed; the bug handoff is unchanged.
+  - **Existing handoffs** marked `ready-for-qa` before 0.9.6 verify as `legacy_unbound` and are reconfirmed when next used.
 - **Review binding** (DEV-16 B4a; [`docs/feature-approval-contract.md`](docs/feature-approval-contract.md) § *Review binding*).
   - **Binding:** the feature review record (`review_schema: 2`) binds each planning document's content fingerprint: its body, leading text and the fields its approval binds.
   - **Effect:** a material planning change makes the review stale. A re-approval of the same content doesn't.
@@ -90,6 +98,7 @@ version below is the plugin's own `version` in
 - **Optional key insertion:** `rewriteFrontmatterValues` gained an optional key insertion, used only by feature approvals.
 
 ### Fixed
+- **DEV-41 — recording a question decision made the feature's internal review stale** (found with DEV-16 B4b; this branch, before release). The questions file (`docs/<feature>-open-questions.md`) was classed as code in the pull request's scope, so adding, answering or accepting a question gave `REVIEW_CODE_CHANGED` — against the contract, which never binds the questions file to the review. It is now a work document, like the review records and QA handoffs: bound by its own gates, never part of the reviewed code.
 - **DEV-47 — a Bug Work Plan's non-goals could be lost from the code-edit scope** (enforcement; S2 High — re-rated from S1 by the owner on 2026-12-14 after the corrected released-version assessment).
   - **Released 0.9.5, any platform:** a Fix Design heading the validator accepts but the scope reader did not find (`## Fix Design ` with a trailing space, `## Fix Design ##`, `##  Fix Design`) dropped every non-goal, so a path a non-goal names and a task row lists was approvable and then allowed by the code-edit hook. Shown with the real 0.9.5 hook; the Platform Guardian 0.9.2 makes no decision on these edits.
   - **This branch, before release:** after DEV-46 read CRLF task rows, a CRLF plan (Windows checkout) lost its non-goals the same way, and its Root Cause's `[inference]` flag; in 0.9.5 a CRLF plan's cycle could not be approved at all (`SCOPE_EMPTY`).

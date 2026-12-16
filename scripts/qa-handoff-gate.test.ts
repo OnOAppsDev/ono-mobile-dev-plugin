@@ -374,8 +374,13 @@ try {
     const body = cmd.slice(cmd.indexOf("\n---\n") + 5);
     // 0.8.0 audit m7: the feature path gains §2a, its internal review gate (feature-review.ts verify) before anything is written — re-pinned on purpose; the bug section below is unchanged.
     // 2026-12-07, 0.9.5 DEV-29 — re-pinned on purpose: one added bullet carries accessibility.noMechanicalCheck (its reason and cited rules) into the feature handoff's Pending Verification; without that line the body is the previous pin byte for byte.
-    check("1 the feature command body is byte-identical, first", sha(body.slice(0, 12510)) === "1a1e8c2a53532d17073448823a280c67cedf9f32441a4ada32c038867650320c");
-    const bug = body.slice(12510);
+    // 2026-12-16, 0.9.6 DEV-16 B4b — re-pinned on purpose: §2a becomes the handoff readiness check (feature-qa-handoff.ts check),
+    // §5/§9 no longer tell a human to flip the status, §10 asks for the approval. Split at the bug heading; the bug section is
+    // pinned byte for byte to its pre-B4b content (372a4625…, = body.slice(12510) of the previous pin).
+    const split = body.indexOf("\n## Bug handoff");
+    check("1 the feature command body is byte-identical, first", sha(body.slice(0, split)) === "d0fb7d52c75152e5f378138c67d33380719fdb725f5cec13eabad73b99243409");
+    const bug = body.slice(split);
+    check("1 the bug section is byte-identical to its pre-B4b content", sha(bug) === "372a4625e13d10165607d3293091ac1f19e7c20e9234e9873925467678f3242e");
     check("1 the bug section applies only to bug:<bug_key>", /^\n## Bug handoff \(`bug:<bug_key>`\)\n/.test(bug) && /Without a `bug:` prefix, nothing in this section applies/.test(bug));
     check("argument-hint documents the bug form", /^argument-hint: .*bug:<bug_key>/m.test(cmd));
     for (const s of ['scripts/qa-handoff-gate.ts" check bug:<bug_key>', 'scripts/qa-handoff-gate.ts" generate bug:<bug_key>', 'scripts/qa-handoff-gate.ts" approve bug:<bug_key>']) check(`the bug section runs ${s.split('" ')[1].split(" ")[0]}`, bug.includes(s));
@@ -388,14 +393,17 @@ try {
     check("the bug handoff template has the eight sections in order", JSON.stringify([...tpl.matchAll(/^## (.+)$/gm)].map((m) => m[1])) === JSON.stringify(["Bug Summary", "Fix Claim", "Reproduction Scenario", "Build / Install / Testing Instructions", "Developer Verification", "Regression Scope", "Known Limitations", "Pending Verification (owed to QA)"]));
     check("the template has no feature fields", !/^(feature|dd_link|task_breakdown_link):/m.test(tpl) && /^work_type: bug/m.test(tpl));
     const PINNED: Record<string, string> = {
-      "templates/qa-handoff-template.md": "3203b0e0ffd0a3e0c67044cc18dcdaf752047a2c61f1e5cd7538cf1b16cfb564",
-      "standards/shared/qa-handoff.md": "c060c434744a5991a6dee7744b27195224e46904c7ccbfc5aa58b10336087720",
+      // 2026-12-16, 0.9.6 DEV-16 B4b — re-pinned on purpose: the status comment says ready-for-qa comes only from the handoff approval; sections unchanged.
+      "templates/qa-handoff-template.md": "69156fc68e29f95114e1122ff17678f4e4494f6c1cf72ba3e858e00a0f339de2",
+      // 2026-12-16, 0.9.6 DEV-16 B4b — re-pinned on purpose: QA-FILE-1 says ready-for-qa comes only from the approval.
+      "standards/shared/qa-handoff.md": "0fbbf517e0c2765138e6c155614f116a66184e85f1d01905b2bfeaf5fe5018bb",
       "skills/mobile-testing-and-qa-handoff/SKILL.md": "7d69cad27d8b143750966c717b8220b92a5acc0372c73b149414821362b38448",
       // scripts/task-state.ts: // Step 8 changed this file on purpose (fix cycles); its behaviour is pinned by its own suites and bug-fix-cycles.test.ts.
       // scripts/bug-work-plan.ts: // Step 8 changed this file on purpose (fix cycles); its behaviour is pinned by its own suites and bug-fix-cycles.test.ts.
       // commands/review-code.md: // Step 8 changed this file on purpose (fix cycles); its behaviour is pinned by its own suites and bug-fix-cycles.test.ts.
       // commands/implement-task.md: // Step 8 changed this file on purpose (fix cycles); its behaviour is pinned by its own suites and bug-fix-cycles.test.ts.
-      "commands/prepare-mobile-release.md": "7f7d431309a77e4af4f7485b236cf2205616f2afed3b06de94cf2a0acbf327e4",
+      // Re-pinned for 0.9.6 DEV-41 with DEV-16 B4b (2026-12-16), owner condition: /prepare-mobile-release step 5 now runs the release open-questions gate (feature-release-gate.ts); nothing else moved. feature-qa-handoff.test.ts (B4b-39) pins the step.
+      "commands/prepare-mobile-release.md": "d8ea0619f3a100992d8c55cc058ad235ccc5ddb0b7ba0b0c7f5c981592a2bddd",
       // stdout reliability: the result is written completely before process.exit() (scripts/write-output.ts) — output unchanged; re-pinned.
       "scripts/qa-release-gate.ts": "038fe8499864128dfe59c5cd931121c69df04689bd51d8b299499674ba9ae727",
     };

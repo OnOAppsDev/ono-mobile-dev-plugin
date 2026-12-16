@@ -64,7 +64,7 @@ export const STATUSES = ["open", "answered", "accepted", "withdrawn"] as const;
 type Status = (typeof STATUSES)[number];
 type ImpactKind = (typeof IMPACT_KINDS)[number];
 /** The approval boundaries this package gates, by the kind approved there. */
-export const KIND_STAGE: Record<string, string> = { "feature-analysis": "analysis", dd: "design", "feature-plan": "breakdown" };
+export const KIND_STAGE: Record<string, string> = { "feature-analysis": "analysis", dd: "design", "feature-plan": "breakdown", "feature-qa-handoff": "qa-handoff" };
 const IMPACT_STAGE: Record<ImpactKind, string> = { fa: "analysis", dd: "design", plan: "breakdown" };
 const IMPACT_OF_KIND: Record<string, ImpactKind> = { "feature-analysis": "fa", dd: "dd", "feature-plan": "plan" };
 
@@ -967,7 +967,7 @@ export function questionsCli(args: string[]): Out {
         // B3a: a task's gate also needs its planning documents — one read-only command gives the whole verdict.
         return refuse("STAGE_TASK", "a task's gate is feature-task-gate.ts check --feature <slug> --task <id> --breakdown <path> --root <dir> (planning approval and the task's questions, exactly as task-state.ts applies them)");
       }
-      if (!["analysis", "design", "breakdown"].includes(stage)) return refuse("STAGE_UNKNOWN", "gate --stage analysis|design|breakdown; a task's gate is feature-task-gate.ts check (the QA-handoff and readiness gates arrive with their packages)");
+      if (!["analysis", "design", "breakdown"].includes(stage)) return refuse("STAGE_UNKNOWN", "gate --stage analysis|design|breakdown; a task's gate is feature-task-gate.ts check; the QA handoff's is feature-qa-handoff.ts check; the release's is feature-release-gate.ts");
       return questionsGate(root, feature, stage, { approving: flag("approving") ?? null }) as unknown as Out;
     }
     case "summary": return questionsSummary(root, feature);

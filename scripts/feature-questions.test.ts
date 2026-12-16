@@ -382,8 +382,10 @@ try {
     }
     check("K11 /dev-design-start and /dev-feature-start stop before writing on questions-blocking", /If the stage is `questions-blocking`.*do not write the DD/.test(read("commands/dev-design-start.md")) && /If the stage is `questions-blocking`.*do not write the breakdown/.test(read("commands/dev-feature-start.md")));
     // 2026-12-14, 0.9.6 B3a (owner-authorised): /implement-task now carries its question guidance (§5's gate, §7c);
-    // /create-dev-qa-notes (B4b) and the Guardian (B6) are still deferred.
-    check("K12 deferred: /create-dev-qa-notes (B4b) and the Guardian (B6) carry no question guidance yet", !/open questions|feature-questions/i.test(read("commands/create-dev-qa-notes.md")));
+    // 2026-12-16, 0.9.6 B4b (owner-authorised): /create-dev-qa-notes now carries its question guidance (readiness through
+    // feature-qa-handoff.ts check; accepted risks listed for QA) and restates no helper rule. The Guardian (B6) is still deferred.
+    const qn = read("commands/create-dev-qa-notes.md");
+    check("K12 B4b: /create-dev-qa-notes checks the questions through the handoff readiness check and lists accepted risks; restates no helper rule", /the open questions needed by the QA handoff/.test(qn) && /accepted question risk/.test(qn) && !/QUESTION_NOT_ACCEPTABLE|QUESTION_ACCEPTANCE_STALE|answer_hash|history_head|clear-mandatory|withdraw --blocking/.test(qn));
     const it = read("commands/implement-task.md");
     check("K13 B3a: /implement-task checks the task gate (feature-task-gate.ts check) and records a blocker found mid-task through the helper (§7c), stopping only affected work", it.includes('scripts/feature-task-gate.ts" check') && /## 7c\. A new blocker found during implementation/.test(it) && /--needed-before task:<task-id>/.test(it) && /when it is unclear which tasks do/.test(it) && /Never accept a risk, clear `mandatory` or answer on their behalf/.test(it));
   }

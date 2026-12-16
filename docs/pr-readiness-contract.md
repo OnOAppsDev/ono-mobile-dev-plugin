@@ -91,6 +91,7 @@ Acceptance criteria live in the Task Breakdown (feature) and the Bug Fix Plan (b
 | `REQUIRED_DOCS_NOT_COMMITTED` | yes | a required document exists but HEAD does not carry its current content |
 | `SCOPE_NOT_REVIEWED` | yes | committed code differs from the code that was reviewed and Pre-PR'd |
 | `PLAN_NOT_APPROVED` · `FEATURE_DOCS_UNRESOLVED` | yes | a planning document is not approved, or the documents cannot be resolved |
+| `QUESTIONS_BLOCKING` | yes | feature work (0.9.6, DEV-41 with DEV-16 B4b): the questions gate at `qa-handoff` with sign-off strictness refuses — an open, stale or unincorporated question needed by the QA handoff, or an unmanaged or unfiled questions file. Its `reasons` name each code and question. Open questions needed only before `release` are the warning `QUESTIONS_BEFORE_RELEASE` here. `/prepare-mobile-release` enforces them with `feature-release-gate.ts` |
 | `AMBIGUOUS_WORK` | yes | more than one Ono work item is on the branch — query again with `--work`. A closed bug (0.9.5) is never a candidate |
 | `CLOSED_WORK_IN_PR` | yes | a closed bug's changes remain committed that no approved work accounts for (`KNOWN_REMAINING`), or whose ownership is ambiguous (`AMBIGUOUS`, `attestable: true`) — revert, transfer or attest; nothing is reverted for you |
 | `CLOSED_WORK_STAGED` | yes (`--boundary staged`) | the same, in the index — the commit would carry them |

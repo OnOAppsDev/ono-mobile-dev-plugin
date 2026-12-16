@@ -99,6 +99,7 @@ const PHASES: Phase[] = [
       "feature-consistency",
       "feature-edit-gate",
       "feature-review",
+      "feature-qa-handoff",
       "pre-pr",
       "pre-pr-dependencies",
       "pr-readiness",
