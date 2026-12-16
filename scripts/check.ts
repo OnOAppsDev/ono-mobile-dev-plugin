@@ -87,6 +87,7 @@ const PHASES: Phase[] = [
       "bug-fix-cycles",
       "bug-flow-ux",
       "edit-approval",
+      "edit-approval-compat",
       "scope-nongoals",
       "accessibility-declaration",
       "bug-verification",

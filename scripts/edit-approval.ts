@@ -352,12 +352,52 @@ export function readRecord(root: string, key: string): { record: Record_ } | { p
 
 /* --------------------------------------------------------------- evaluate */
 
-type Verdict = { outcome: string; reason: string; record?: Record_; scope?: ReturnType<typeof deriveScope>; work_id: string; scope_changes?: { removed: string[]; added: string[] } };
+type Verdict = { outcome: string; reason: string; record?: Record_; scope?: ReturnType<typeof deriveScope>; work_id: string; scope_changes?: { removed: string[]; added: string[] }; compat?: ScopeCompat };
+
+/** DEV-42: how a sealed legacy record was matched, when it was not byte-equal to the derived scope. Diagnostic only. */
+export type ScopeCompat = { rule: "legacy-windows-test-separators"; since: "0.9.4"; normalized: string[]; dropped: string[] };
+
+/**
+ * DEV-42 (0.9.6): 0.9.4 on Windows built derived test-file entries with the platform separator
+ * ("src\\a.test.ts"); 0.9.5 builds them with "/". A cycle approval 0.9.4 recorded there would never
+ * match its unchanged scope again. Applied only to a record whose seal already verified (readRecord), at
+ * comparison time only — the record is never rewritten and no approval is re-issued:
+ *   - only entries of kind `test` whose path holds "\\" are normalised ("\\" → "/"); file and directory
+ *     entries come from plan text and are compared exactly as stored;
+ *   - a normalised test entry whose path is also a stored non-test entry is dropped — 0.9.5 never derives
+ *     a test entry for a path already in scope, so the result is only ever narrower than the record;
+ *   - the result, re-sorted as deriveScope sorts, must then equal the derived scope exactly (path, kind and
+ *     source). Anything else — a real addition or removal, a changed kind or source — stays INVALID_APPROVAL.
+ * Null when the rule does not apply or does not make the scopes equal.
+ */
+export function legacyScopeCompat(derived: ScopeEntry[], stored: ScopeEntry[]): ScopeCompat | null {
+  if (!stored.some((e) => e.kind === "test" && typeof e.path === "string" && e.path.includes("\\"))) return null;
+  const nonTest = new Set(stored.filter((e) => e.kind !== "test").map((e) => e.path));
+  const normalized: string[] = [];
+  const dropped: string[] = [];
+  const out: ScopeEntry[] = [];
+  for (const e of stored) {
+    if (e.kind !== "test" || typeof e.path !== "string" || !e.path.includes("\\")) {
+      out.push(e);
+      continue;
+    }
+    const path = e.path.replace(/\\/g, "/");
+    if (nonTest.has(path)) dropped.push(e.path);
+    else {
+      normalized.push(e.path);
+      out.push({ ...e, path });
+    }
+  }
+  out.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  if (canonical(out) !== canonical(derived)) return null;
+  return { rule: "legacy-windows-test-separators", since: "0.9.4", normalized, dropped };
+}
 
 /** Is bug `key`'s cycle approval valid now — and, given `rel`, does it cover that file? Every input is re-read. */
 function evaluate(root: string, key: string, rel?: string): Verdict {
   const work_id = `bug:${key}`;
-  const v = (outcome: string, reason: string, extra: Partial<Verdict> = {}): Verdict => ({ outcome, reason, work_id, ...extra });
+  let compat: ScopeCompat | null = null;
+  const v = (outcome: string, reason: string, extra: Partial<Verdict> = {}): Verdict => ({ outcome, reason, work_id, ...(compat ? { compat } : {}), ...extra });
   const got = readRecord(root, key);
   if (got === null) return v("NO_ACTIVE_APPROVAL", `${work_id} has no cycle approval`);
   if ("problem" in got) return v("INVALID_APPROVAL", got.problem);
@@ -373,7 +413,8 @@ function evaluate(root: string, key: string, rel?: string): Verdict {
   const scope = deriveScope(plan.buf, plan.v);
   // DEV-47: required scope data that cannot be read never allows an edit.
   if (scope.unreadable !== null) return v("PLAN_UNREADABLE", `${scope.unreadable} — the approved scope of ${work_id} cannot be derived, so no edit is allowed under it; check the plan (/analyze-bug)`);
-  if (canonical(scope.scope) !== canonical(r.approved_scope)) {
+  // DEV-42: the seal verified above (readRecord); only then may a 0.9.4 Windows record's test-file separators be normalised.
+  if (canonical(scope.scope) !== canonical(r.approved_scope) && (compat = legacyScopeCompat(scope.scope, r.approved_scope as ScopeEntry[])) === null) {
     // 0.9.5 (DEV-26.1): name what moved, so the developer knows why the cycle needs approving again.
     const now = new Set(scope.scope.map((e) => e.path));
     const was = new Set((r.approved_scope as ScopeEntry[]).map((e) => e.path));
@@ -475,7 +516,7 @@ export function checkEdit(req: { file: string; cwd?: string }): Record<string, a
     return ask("MULTIPLE_ACTIVE_WORK", `more than one bug has a task in progress (${activeBugs.join(", ")}) — which one this edit belongs to is ambiguous`, { hook_note: "More than one bug has a task in progress, so no cycle approval applies." });
   }
   const ok = verdicts.find((x) => x.verdict.outcome === "APPROVED");
-  if (ok) return { decision: "allow", outcome: "APPROVED", reason: ok.verdict.reason, work_id: ok.verdict.work_id, hook_note: note(ok.verdict) };
+  if (ok) return { decision: "allow", outcome: "APPROVED", reason: ok.verdict.reason, work_id: ok.verdict.work_id, hook_note: note(ok.verdict), ...(ok.verdict.compat ? { compat: ok.verdict.compat } : {}) };
   const pick = verdicts.find((x) => x.verdict.outcome !== "WORK_NOT_IN_PROGRESS" && x.verdict.outcome !== "NO_ACTIVE_APPROVAL") ?? verdicts[0];
   return ask(pick.verdict.outcome, pick.verdict.reason, { work_id: pick.verdict.work_id, hook_note: note(pick.verdict) });
 }
@@ -524,6 +565,8 @@ export function cycleStatus(req: { root: string; work: string }): Record<string,
     approved_by: vd.record?.approved_by ?? null,
     expansions: vd.record?.expansions ?? [],
     ...(vd.scope_changes ? { scope_changes: vd.scope_changes } : {}),
+    // DEV-42: present only when a sealed 0.9.4 record matched through the legacy separator rule.
+    compat: vd.compat ?? null,
   };
 }
 

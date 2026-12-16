@@ -98,6 +98,12 @@ version below is the plugin's own `version` in
 - **Optional key insertion:** `rewriteFrontmatterValues` gained an optional key insertion, used only by feature approvals.
 
 ### Fixed
+- **DEV-42 — a fix-cycle approval recorded on Windows by 0.9.4 was rejected after the upgrade** (release blocker; field report 2026-12-09). 0.9.4 wrote the derived test-file entries with `\`, and 0.9.5 derives them with `/`, so an unchanged scope gave `INVALID_APPROVAL`. Such a record is now accepted through one comparison-time rule, applied only after its seal verifies:
+  - only derived `test` entries are normalised (`\` → `/`);
+  - a duplicate of a file the plan already names is dropped, so the result is only ever narrower;
+  - the result must equal the derived scope exactly.
+  
+  The record is never rewritten and no approval is re-issued. Real scope changes and broken seals are still `INVALID_APPROVAL`. `edit-approval.ts status` reports a record matched this way as `compat`. Upgrade gates U1–U6 (`scripts/edit-approval-compat.test.ts`) cover it, including the real 0.9.4 scripts on Windows CI.
 - **DEV-41 — recording a question decision made the feature's internal review stale** (found with DEV-16 B4b; this branch, before release). The questions file (`docs/<feature>-open-questions.md`) was classed as code in the pull request's scope, so adding, answering or accepting a question gave `REVIEW_CODE_CHANGED` — against the contract, which never binds the questions file to the review. It is now a work document, like the review records and QA handoffs: bound by its own gates, never part of the reviewed code.
 - **DEV-47 — a Bug Work Plan's non-goals could be lost from the code-edit scope** (enforcement; S2 High — re-rated from S1 by the owner on 2026-12-14 after the corrected released-version assessment).
   - **Released 0.9.5, any platform:** a Fix Design heading the validator accepts but the scope reader did not find (`## Fix Design ` with a trailing space, `## Fix Design ##`, `##  Fix Design`) dropped every non-goal, so a path a non-goal names and a task row lists was approvable and then allowed by the code-edit hook. Shown with the real 0.9.5 hook; the Platform Guardian 0.9.2 makes no decision on these edits.
