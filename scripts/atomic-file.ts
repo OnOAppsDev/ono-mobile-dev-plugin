@@ -78,7 +78,7 @@ export function writeAtomic(path: string, data: Buffer | string, opts: { expect?
         return { ok: false, code: "CONTENT_CHANGED", message: `${path} changed since it was read — nothing was written; the other change is kept` };
       }
     }
-    const retries = opts.retries ?? (process.platform === "win32" ? 8 : 0);
+    const retries = opts.retries ?? (process.platform === "win32" ? 0 : 0); // MUTANT RR-1 (evidence only, never merged): no rename retry on Windows
     for (let i = 0; ; i++) {
       try {
         renameSync(tmp, path);
