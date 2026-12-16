@@ -13,6 +13,7 @@
 import { readFileSync, writeFileSync, mkdirSync, rmSync } from "fs";
 import { spawnSync } from "child_process";
 import { join, dirname } from "path";
+import { pathToFileURL } from "url";
 import * as H from "./feature-qa-handoff.ts";
 import * as A from "./feature-approval.ts";
 import * as FR from "./feature-review.ts";
@@ -242,7 +243,7 @@ try {
     check("B4b-26 CLI verify (no QA Plugin): ready-for-qa", JSON.parse(v.stdout).status === "ready-for-qa", v.stdout.slice(0, 300));
     const direct = spawnSync(process.execPath, ["--no-warnings", join(HERE, "feature-approval.ts"), "verify", r.abs, "--kind", "feature-qa-handoff"], { encoding: "utf-8" });
     check("B4b-26 feature-approval.ts run directly loads the handoff's helper: approved", JSON.parse(direct.stdout).status === "approved", direct.stdout.slice(0, 300));
-    const bare = spawnSync(process.execPath, ["--no-warnings", "--input-type=module", "-e", `import { verifyFeatureApproval } from ${JSON.stringify(join(HERE, "feature-approval.ts"))}; console.log(JSON.stringify(verifyFeatureApproval(${JSON.stringify(r.root)}, "feature-qa-handoff", ${JSON.stringify(r.abs)})));`], { encoding: "utf-8" });
+    const bare = spawnSync(process.execPath, ["--no-warnings", "--input-type=module", "-e", `import { verifyFeatureApproval } from ${JSON.stringify(pathToFileURL(join(HERE, "feature-approval.ts")).href)}; console.log(JSON.stringify(verifyFeatureApproval(${JSON.stringify(r.root)}, "feature-qa-handoff", ${JSON.stringify(r.abs)})));`], { encoding: "utf-8" });
     const b = JSON.parse(bare.stdout || "{}");
     check("B4b-27 without its helper loaded the kind never verifies (KIND_HOOKS_UNAVAILABLE) — fail closed", b.status === "invalid" && b.reasons?.[0]?.code === "KIND_HOOKS_UNAVAILABLE", bare.stdout.slice(0, 300) + bare.stderr.slice(0, 300));
   }
