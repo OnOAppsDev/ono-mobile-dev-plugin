@@ -9,6 +9,7 @@
  *   node --no-warnings scripts/qa-handoff-gate.test.ts
  */
 
+import { RULE as DECISION_RULE } from "./bug-decision-calls.test.ts";
 import { execFileSync, spawnSync } from "child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "fs";
 import { createHash } from "crypto";
@@ -380,7 +381,9 @@ try {
     const split = body.indexOf("\n## Bug handoff");
     check("1 the feature command body is byte-identical, first", sha(body.slice(0, split)) === "d0fb7d52c75152e5f378138c67d33380719fdb725f5cec13eabad73b99243409");
     const bug = body.slice(split);
-    check("1 the bug section is byte-identical to its pre-B4b content", sha(bug) === "372a4625e13d10165607d3293091ac1f19e7c20e9234e9873925467678f3242e");
+    // 2026-12-16, 0.9.6 DEV-44 — the bug section gains exactly one paragraph, the decision-call rule (bug-decision-calls.test.ts RULE,
+    // pinned there verbatim); without it the section is still its pre-B4b content byte for byte.
+    check("1 the bug section is byte-identical to its pre-B4b content, apart from the DEV-44 decision-call rule", bug.includes(`\n${DECISION_RULE}\n`) && sha(bug.replace(`\n${DECISION_RULE}\n`, "")) === "372a4625e13d10165607d3293091ac1f19e7c20e9234e9873925467678f3242e");
     check("1 the bug section applies only to bug:<bug_key>", /^\n## Bug handoff \(`bug:<bug_key>`\)\n/.test(bug) && /Without a `bug:` prefix, nothing in this section applies/.test(bug));
     check("argument-hint documents the bug form", /^argument-hint: .*bug:<bug_key>/m.test(cmd));
     for (const s of ['scripts/qa-handoff-gate.ts" check bug:<bug_key>', 'scripts/qa-handoff-gate.ts" generate bug:<bug_key>', 'scripts/qa-handoff-gate.ts" approve bug:<bug_key>']) check(`the bug section runs ${s.split('" ')[1].split(" ")[0]}`, bug.includes(s));

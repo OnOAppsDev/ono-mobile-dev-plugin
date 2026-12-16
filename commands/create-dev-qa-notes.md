@@ -136,6 +136,8 @@ Then report the handoff path, its status, and `qa_next_action` — run by QA wit
 
 ## Bug handoff (`bug:<bug_key>`)
 
+**Decision calls** (`docs/command-handoff.md` § *Bug Flow decision calls*): run each decision call below exactly as written, as its own Bash command — the script named by `${CLAUDE_PLUGIN_ROOT}` (or the absolute path it stands for), never through a shell variable, wrapper, script, `eval` or substitution, and never joined to another decision.
+
 Without a `bug:` prefix, nothing in this section applies: the feature handoff above is the whole command, unchanged. With `bug:<bug_key>`, §2 still resolves `TARGET_ROOT`, and this section replaces §1 and §3–§9. The handoff is `docs/qa/bug-<bug_key>-qa-handoff.md` (`templates/qa-bug-handoff-template.md`, contract in `docs/bug-work-plan-contract.md` § *QA handoff*). It is generated and approved only through `scripts/qa-handoff-gate.ts`.
 
 1. **The evidence source.** The readiness check resolves the bug's canonical evidence snapshot, `docs/bugs/<bug_key>/bug-report.json`, by itself — and a QA bug's live state through the QA repository it records — so no source is passed. `--qa-repo=<path>` or `--report=<path>` is only an explicit override. Ask for one, once, only when R2 reports `BUG_EVIDENCE_SOURCE_REQUIRED`; never guess it.

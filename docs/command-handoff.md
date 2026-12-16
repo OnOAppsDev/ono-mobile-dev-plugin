@@ -84,6 +84,27 @@ Nothing else satisfies this stage: no status field, no earlier approval, no stat
 **What the answer does not cover.** The Guardian's confirmation, the answer and the recorded fingerprint all concern one decision on one content. A later change to that content, to a bound field or to the upstream document makes the approval stale, and the flow asks again; re-approving unchanged content changes nothing downstream.
 
 
+## Bug Flow decision calls
+
+0.9.6, DEV-44, with the Feature Flow's rule in § *Approving a feature planning document*.
+
+**The decision helpers.** These record a human decision in the Bug Flow:
+- `work-approval.ts approve` (the Bug Work Plan);
+- `edit-approval.ts approve` and `expand` (the fix cycle and a scope expansion);
+- `bug-transition.ts apply` (a lifecycle decision);
+- `bug-verification.ts record` (the consolidated verification);
+- `qa-handoff-gate.ts approve` (the bug QA handoff).
+
+**How each call is written.** Every command, skill and agent writes each such call as **one simple command**:
+- `node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/<helper>.ts" <verb> …`, with the arguments the command shows. Claude Code may substitute the absolute path for `${CLAUDE_PLUGIN_ROOT}`; that is the same call.
+- A `cd "<TARGET_ROOT>" &&` in front of it is fine.
+- Never put the script path or an argument in a shell variable (`P=…; node "$P/…"`), a wrapper, a script, `eval` or a substitution.
+- Never join the call to another decision.
+
+**Why.** The Platform Guardian reads this call to show the developer exactly which decision is being made, by whom and on what. A call it can't read exactly is shown without its values and asked about (Guardian 0.9.2, fail-safe). That stays the enforcement. This rule only removes the indirection that caused it, and Guardian isn't taught more shell.
+
+**Coverage and limits.** A deterministic contract test, `scripts/bug-decision-calls.test.ts`, holds every bug command to this rule. It pins the wording, not the model's behaviour.
+
 ## Feature open questions
 
 0.9.6 (DEV-41 B2q). A question that needs an answer before a planning stage is recorded in the feature's questions file through its helper, never by hand and never only in a document's prose. The rules — what blocks which stage, what binds an answer, who may decide what — are the helper's, in `docs/feature-questions-contract.md`; the helper enforces them and this section is only how a Feature Flow command uses it. Run it as `node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/feature-questions.ts" <command> --feature <feature> --root "<TARGET_ROOT>" …`, each call its own Bash command, and report every refusal verbatim.

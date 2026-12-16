@@ -151,6 +151,8 @@ Only a **verified reopen** (full QA context) after a fix this plan handed to QA 
 
 These change a bug's lifecycle, and each is a **human decision about an exact state**. They are made only through `scripts/bug-transition.ts` (`docs/bug-work-plan-contract.md` § *Lifecycle transitions*). Each is two calls:
 
+**Decision calls** (`docs/command-handoff.md` § *Bug Flow decision calls*): run each decision call below exactly as written, as its own Bash command — the script named by `${CLAUDE_PLUGIN_ROOT}` (or the absolute path it stands for), never through a shell variable, wrapper, script, `eval` or substitution, and never joined to another decision.
+
 ```
 node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/bug-transition.ts" preview <transition> bug:<bug_key> --root "<TARGET_ROOT>" [params]
 node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/bug-transition.ts" apply   <transition> bug:<bug_key> --root "<TARGET_ROOT>" [params] --expect "<token>" --by "<name>" --reason "<reason>"
