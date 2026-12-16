@@ -631,6 +631,46 @@ The CLI checks feature work itself, the same way it checks bug work, so a direct
 
 **Not claimed.** This gate doesn't stop a direct code edit: the code-edit hook is a separate boundary, and it never reads questions (D-q4). In-process calls to the library functions aren't gated, exactly as for bugs.
 
+## Feature work: the code-edit hook (0.9.6, DEV-16 B3b)
+
+`hooks/require-approval-before-code.sh` asks `scripts/edit-approval.ts check` about every `Write`, `Edit` or `MultiEdit` of a code file. Its feature branch, `scripts/feature-edit-gate.ts`, runs only when no bug task is in progress; with bug work in progress, bug behaviour is unchanged. It is read-only and never takes a lock. **It never allows a feature edit:** the per-edit human permission (`ask`) stays the normal path.
+
+**`execution.planning.breakdown` (in the run's execution block).**
+
+| | |
+|---|---|
+| Value | The run's Task Breakdown: its **real** path (every link followed), relative to the repository's real root, `/`-separated. For example `docs/login/login-task-breakdown.md`. |
+| Owner | `task-state.ts`, at every authorising **feature** write (start, restart, resume, complete), under the feature lock and after the B3a gate accepted that breakdown. Bug work never carries it. `checkpoint`, `failed`, `blocked` and `abandon` don't change it. |
+| Reading | Validated every time, never trusted for being recorded (`feature-execution.ts`). Identity is by real path and file identity, so another letter case or a short name of the **same** file is the same breakdown; any other file is not. |
+| Absent | A run started before B3b, or a record with no execution block: legacy. The hook doesn't identify it, and its next authorising write (for example `--mode resume`) records the field. No history is invented. |
+| Compatibility | No schema bump. The 0.9.5 `task-state.ts read` and `resume` give identical verdicts with and without the field (`feature-edit-gate.test.ts` F30). |
+
+**Identified run.** Exactly one feature has tasks in progress under the file's roots, and one of its runs began on the current branch (`execution.baseline.branch`) and records the field.
+
+| # | Situation | Hook |
+|---|---|---|
+| 1 | Planning approved and current | `ask`, with a note saying whether the file is in the task's files touched |
+| 2, 4 | Planning not approved and current: missing, stale, partial, invalid, legacy, a consistency assessment still required, or a regeneration pending. Decided by `feature-planning.ts`, the Feature Flow's own decision. | **`deny`** `FEATURE_PLAN_NOT_APPROVED` |
+| 9 | The recorded breakdown doesn't exist, was moved, isn't a task breakdown, names another feature, isn't the breakdown the feature resolves to (a copy), or can't be read | **`deny`** `FEATURE_PLAN_MISSING` |
+| 11 | The recorded value is malformed: not a string, empty, absolute (POSIX or Windows), `\`-separated, a `.` or `..` segment, `planning` without `breakdown`, or a link that resolves outside the repository | **`deny`** `FEATURE_EXECUTION_INVALID` (never treated as absent) |
+| 3, 5, 6, 7, 10, 12 | Not identified: an abandoned run left in progress while still approved; runs only from another branch, or a detached HEAD; several features in progress; legacy runs; an unreadable task-state file | `ask`, with a note |
+| 8 | Bug work in progress | Unchanged bug behaviour |
+| 13 | The helper can't run (no Node.js, an error before a run is identified) | `ask`. Once a run is identified, any failure to read required data is a **`deny`**, never a routine ask. |
+| 15 | A non-code file (planning documents included) or another tool | Not seen by this hook |
+
+**Recovery (every refusal names it).** `/implement-task <feature> <task>` shows the resume verdict and asks for the approval, consistency assessment or regeneration needed. Alternatively, abandon the run (`task-state.ts abandon`), which needs no approval. Planning documents stay editable throughout (row 15), so regeneration and assessments are always possible. Approval metadata is never edited by hand, and recovery never grants permission.
+
+**Boundaries.**
+
+| Concern | Enforced by |
+|---|---|
+| Direct code edit | This hook: approval only |
+| Task lifecycle | The B3a CLI gate: approval, questions and breakdown identity |
+| Question blockers | The B3a gate and `/implement-task` §7c, never this hook (D-q4: it doesn't read the questions file) |
+| Whether an edit belongs to the task | The person answering the `ask` (the note helps) |
+
+Not seen: Bash, `NotebookEdit`, external editors and in-process library calls. Those are caught later by the CLI gates, review, Pre-PR and readiness.
+
 ## Known limitations
 
 - **No run exclusivity.** `in-progress` is an advisory marker, not a lock: two runs against the same

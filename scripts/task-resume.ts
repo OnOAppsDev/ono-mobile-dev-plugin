@@ -1037,6 +1037,8 @@ export interface ExecutionBlock {
   restartedFrom: string | null;
   /** Null while the run is active; the terminal state (or `abandoned`) once it is not. */
   outcome: string | null;
+  /** B3b (feature work only): the Task Breakdown the run was authorised against — feature-execution.ts. Absent on older runs. */
+  planning?: { breakdown: string };
 }
 
 export function stepFingerprint(s: PlanStep): string {

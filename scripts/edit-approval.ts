@@ -62,6 +62,7 @@ import { canonical } from "./qa-release-gate.ts";
 import { PLUGIN_NAME } from "./next-command.ts";
 import { lifecycleStop } from "./bug-lifecycle.ts";
 import { withBugLocks } from "./lifecycle-lock.ts";
+import { featureEditVerdict } from "./feature-edit-gate.ts";
 
 export const RECORD_SCHEMA = 1;
 /** The code files the require-approval-before-code hook asks about — the same list as the hook. */
@@ -418,7 +419,7 @@ function evaluate(root: string, key: string, rel?: string): Verdict {
 
 /* ------------------------------------------------------------------ check */
 
-/** The hook's question for one file. `allow` only on `APPROVED`; `ask` for everything else. */
+/** The hook's question for one file. `allow` only on a Bug Fix Cycle's `APPROVED`; `deny` only from the feature branch (B3b); `ask` for everything else. */
 export function checkEdit(req: { file: string; cwd?: string }): Record<string, any> {
   const ask = (outcome: string, reason: string, extra: Record<string, unknown> = {}) => ({ decision: "ask", outcome, reason, hook_note: null as string | null, ...extra });
   if (!req.file) return ask("NO_FILE", "no file to check");
@@ -436,7 +437,9 @@ export function checkEdit(req: { file: string; cwd?: string }): Record<string, a
   const verdicts: Array<{ root: string; verdict: Verdict }> = [];
   const activeBugs: string[] = [];
   const featureTasks: string[] = [];
+  const scanned: string[] = [];
   for (let dir = dirname(join(gitRoot, relToTop)); ; dir = dirname(dir)) {
+    scanned.push(dir);
     featureTasks.push(...featureWorkInProgress(dir));
     const bugs = join(dir, "docs/tasks/bugs");
     if (existsSync(bugs) && statSync(bugs).isDirectory()) {
@@ -456,6 +459,12 @@ export function checkEdit(req: { file: string; cwd?: string }): Record<string, a
       }
     }
     if (dir === gitRoot || dirname(dir) === dir) break;
+  }
+  // B3b (B0 §5.3): the feature branch — only when no bug task is in progress (row 8: bug behaviour unchanged).
+  // Its verdict is deny or ask, never allow; null when no feature task is in progress.
+  if (activeBugs.length === 0) {
+    const fv = featureEditVerdict(join(gitRoot, relToTop), scanned);
+    if (fv !== null) return fv;
   }
   if (verdicts.length === 0) {
     const bugs = activeBugs.map((f) => `bug:${f.slice(0, -".task-state.json".length)}`);

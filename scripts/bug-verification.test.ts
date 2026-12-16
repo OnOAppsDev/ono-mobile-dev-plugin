@@ -426,7 +426,8 @@ try {
       // 2026-11-22, 0.8.0 integration remediation — re-pinned on purpose. hooks: A1 — the payload is read and the decision written through hooks/lib/hook-json.sh (jq, else Node.js, else ask). Decisions unchanged.
       // 2026-11-26, 0.9.3 — re-pinned on purpose (DEV-09): code files and the approval record are classified by every spelling of the name (any case, trailing dots/spaces, ::$DATA) — more asks only; the helper's verdict handling is unchanged (edit-approval.test.ts parity).
       // 2026-11-29, 0.9.4 — re-pinned on purpose (DEV-17): each spelling of a name is also taken with the letters case-insensitive APFS folds to ASCII (ſ, Kelvin sign, ß, ẞ), and the comparison folds ASCII only (LC_ALL=C), so the decision does not depend on the locale — more asks only; the helper's verdict handling is unchanged (edit-approval.test.ts parity).
-      "hooks/require-approval-before-code.sh": "369a26e6eba9707b759d0e45640b10a16101c9751447a30af484e91528b12bf2",
+      // 2026-12-15, 0.9.6 — re-pinned on purpose (DEV-16 B3b, owner-authorised): the hook passes the helper's `deny` through as a refusal (feature work only — the helper denies a feature edit when the identified run's planning is not approved and current). Bug decisions, the no-jq/unreadable-payload asks and the code-file classification are unchanged (edit-approval.test.ts, feature-edit-gate.test.ts F1–F30).
+      "hooks/require-approval-before-code.sh": "25bc4d4edb95b07420cc644ccca3ea2ab6f007a4f1a139178c3cdb7da17abf16",
       // 0.7.6: writeRecord creates docs/tasks/bugs/ for a repository's first cycle — on purpose; re-pinned.
       // 0.8.0: Tier A CODE_EXTENSIONS and workflowGuidance() for the no-approval ask — on purpose; re-pinned.
       // 2026-11-26, 0.9.3 — re-pinned on purpose (DEV-09): isCode uses the hook's name forms and glob (nameForms); approvals, scope and records are unchanged (edit-approval.test.ts parity).
@@ -437,7 +438,8 @@ try {
       // 2026-12-08, 0.9.5 — re-pinned on purpose (PR #70 Windows CI, issue A): testsFor builds the conventional test paths with path.posix, so on Windows they are "/" paths that match their scope entries, as on every other platform; the derivation rules, non-goal exclusions, expansions and verdicts are unchanged (edit-approval.test.ts CT-1–CT-8).
       // 2026-12-14, 0.9.6 — re-pinned on purpose (DEV-47, owner-authorised): deriveScope reads the plan in its LF form (CRLF as LF, nothing else) and reports `unreadable` when a section or label the validator requires cannot be read; evaluate (PLAN_UNREADABLE → ask), approveCycle and cycleScope refuse on it. scope-nongoals.test.ts E-1…E-29 pin the behaviour.
       // 2026-12-14, 0.9.6 — re-pinned on purpose (DEV-47.2, owner-authorised): section() and cycleBlock() find sections through the validator's own heading grammar (plan-sections.ts) — a heading the validator accepts is read, a fenced heading is not one, a missing or duplicated section reads as "" (unreadable). Verdicts on plain headings are unchanged; scope-nongoals.test.ts E-17…E-29 and G-1…G-6 pin the behaviour.
-      "scripts/edit-approval.ts": "b15dade91a83a5b41f7fe79530737961b41e769561baf32cdc2aabfff99b2aef",
+      // 2026-12-15, 0.9.6 — re-pinned on purpose (DEV-16 B3b, owner-authorised): when no bug task is in progress, checkEdit asks feature-edit-gate.ts for the feature verdict (ask, or deny for an identified run whose planning is not approved and current — never allow). Bug scope, approvals, records and verdicts are unchanged (edit-approval.test.ts, scope-nongoals.test.ts, feature-edit-gate.test.ts F24).
+      "scripts/edit-approval.ts": "81edbc04bae7b2933d973ba34db6f8351618372fc9822ccb79e5d2f880ca7fa5",
       "agents/feature-implementer.md": "052fec8ac10f83b1b78a94eca52a0260be977fcd4c92c629db91fd66d7b49991",
     };
     for (const [f, h] of Object.entries(PINS)) check(`41 ${f} is unchanged (P0.3 and the shared implementer)`, sha(readFileSync(join(REPO_ROOT, f))) === h);

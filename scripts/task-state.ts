@@ -73,6 +73,7 @@ import {
 import { join, dirname } from "path";
 import { createHash } from "crypto";
 import { fingerprintBody } from "./migrate-planning-doc.ts";
+import { canonicalBreakdown } from "./feature-execution.ts";
 import {
   UPSTREAM_KEYS,
   BUG_UPSTREAM_KEYS,
@@ -1302,6 +1303,13 @@ export function writeTaskState(
   const prior = file.tasks[taskId];
   const priorExec = readExecution(prior?.execution);
   const mode = options.mode ?? "start";
+  // B3b (B0 §5.4): every authorising feature write records the run's Task Breakdown — its real path,
+  // repository-relative and /-separated — for the code-edit hook. Bug work never carries it.
+  const planningOf = (ex: ExecutionBlock): ExecutionBlock => {
+    if (isBugWork(feature)) return ex;
+    const breakdown = canonicalBreakdown(targetRoot, breakdownPath);
+    return breakdown === null ? ex : { ...ex, planning: { breakdown } };
+  };
   const fingerprint = rowFingerprintFor(breakdownPath, taskId) ?? prior?.rowFingerprint ?? null;
 
   // ENG-003. Resume continues the SAME run: same attempt, same runId, same execution
@@ -1319,7 +1327,7 @@ export function writeTaskState(
     if (verdict.status !== "resume") {
       return { ...refuse(path, taskId, "resume-inconsistent", `Refused: ${verdict.summary}`), detail: JSON.stringify(verdict.mismatches) };
     }
-    file.tasks[taskId] = { ...prior, execution: { ...priorExec, resumes: priorExec.resumes + 1 } };
+    file.tasks[taskId] = { ...prior, execution: planningOf({ ...priorExec, resumes: priorExec.resumes + 1 }) };
     const failed = saveFile(path, file);
     if (failed !== null) return failed(taskId);
     return { status: "written", path, taskId, state: "in-progress", attempt: prior.attempt, runId: prior.runId,
@@ -1339,10 +1347,10 @@ export function writeTaskState(
 
   let execution: ExecutionBlock | undefined;
   if (nextState === "in-progress") {
-    execution = newExecution(targetRoot, taskId, runId, payload, breakdownPath, fingerprint,
-      mode === "restart" ? (prior?.runId ?? null) : null, options.external);
+    execution = planningOf(newExecution(targetRoot, taskId, runId, payload, breakdownPath, fingerprint,
+      mode === "restart" ? (prior?.runId ?? null) : null, options.external));
   } else if (priorExec !== null && priorExec.runId === runId) {
-    execution = { ...priorExec, outcome: nextState };
+    execution = nextState === "complete" ? planningOf({ ...priorExec, outcome: nextState }) : { ...priorExec, outcome: nextState };
   }
 
   // Part D. A terminal `complete` may not cite a validation the run recorded if that

@@ -26,9 +26,7 @@
  */
 
 import { realpathSync } from "fs";
-import { fingerprintBody } from "./migrate-planning-doc.ts";
-import { matchesSomeLineEndingForm } from "./line-endings.ts";
-import { chainStatus } from "./task-resume.ts";
+import { planningStep } from "./feature-planning.ts";
 import { readTaskState } from "./task-state.ts";
 import { nextCommand, type NextCommand } from "./next-command.ts";
 import { resolveFeatureDocs, type FeatureDoc, type ResolvedFeatureDocs } from "./feature-docs.ts";
@@ -88,44 +86,33 @@ export function featureStatus(req: { root: string; feature: string; doc?: string
     ...extra,
   });
 
-  // 1. Feature Analysis.
-  if (r.fa === null) {
-    return out("analysis-missing", { message: `No Feature Analysis names feature "${f}". Start with /analyze-feature and the feature request.`, route: "/analyze-feature <feature request>" });
+  // 1–3. The planning chain, decided once (feature-planning.ts — also the code-edit hook's decision);
+  // presented here with the planning question gates and the approval request.
+  const step = planningStep(r);
+  switch (step.state) {
+    case "analysis-missing":
+      return out("analysis-missing", { message: `No Feature Analysis names feature "${f}". Start with /analyze-feature and the feature request.`, route: "/analyze-feature <feature request>" });
+    case "design-missing": {
+      const qg = questionsGate(r.root, f, "design", { approving: null });
+      if (!qg.ok) return questionsBlocking(f, "design", "writing the Detailed Design", qg, out);
+      return out("design-missing", { next_command: nextCommand("dev-design-start", f), message: `Feature Analysis approved. Next: write the Detailed Design.` });
+    }
+    case "breakdown-missing": {
+      const qg = questionsGate(r.root, f, "breakdown", { approving: null });
+      if (!qg.ok) return questionsBlocking(f, "breakdown", "breaking the Design into tasks", qg, out);
+      return out("breakdown-missing", { next_command: nextCommand("dev-feature-start", f), message: `Detailed Design approved. Next: break it into tasks.` });
+    }
+    case "upstream-stale":
+      if (step.summary === null) return out("upstream-stale", { stale: "dd", next_command: nextCommand("dev-design-start", f), message: `The Feature Analysis changed after the DD was generated. Next: regenerate the DD (/dev-design-start ${f}); its approval stays a human step.` });
+      return out("upstream-stale", { stale: step.stale, chain: step.summary, next_command: nextCommand(step.command.replace(/^\//, ""), f), message: step.summary });
+    case "waiting": {
+      const after = step.kind === "feature-analysis" ? nextCommand("dev-design-start", f) : step.kind === "dd" ? nextCommand("dev-feature-start", f) : firstTaskCommand(r);
+      return waiting(r.root, step.kind, step.primary, step.docs, after, out);
+    }
+    case "complete":
+      break;
   }
-  if (!r.fa.approved) return waiting(r.root, "feature-analysis", r.fa, [r.fa], nextCommand("dev-design-start", f), out);
-
-  // 2. Detailed Design — regenerated when the approved analysis moved since it was built.
-  if (r.dd === null) {
-    const qg = questionsGate(r.root, f, "design", { approving: null });
-    if (!qg.ok) return questionsBlocking(f, "design", "writing the Detailed Design", qg, out);
-  }
-  if (r.dd === null) return out("design-missing", { next_command: nextCommand("dev-design-start", f), message: `Feature Analysis approved. Next: write the Detailed Design.` });
-  const ddSrc = r.dd.fm.source_fingerprint ?? null;
-  // DEV-46: the same analysis text in another line-ending form is not a change (only LF/CRLF forms are tried).
-  if (ddSrc !== null && ddSrc !== fingerprintBody(r.fa.buf) && !matchesSomeLineEndingForm(ddSrc, r.fa.buf, fingerprintBody)) {
-    return out("upstream-stale", { stale: "dd", next_command: nextCommand("dev-design-start", f), message: `The Feature Analysis changed after the DD was generated. Next: regenerate the DD (/dev-design-start ${f}); its approval stays a human step.` });
-  }
-  if (!r.dd.approved) return waiting(r.root, "dd", r.dd, [r.dd], nextCommand("dev-feature-start", f), out);
-
-  // 3. Task Breakdown and Dev Plan — both approved before any task is implemented.
-  if (r.tb === null) {
-    const qg = questionsGate(r.root, f, "breakdown", { approving: null });
-    if (!qg.ok) return questionsBlocking(f, "breakdown", "breaking the Design into tasks", qg, out);
-  }
-  if (r.tb === null) return out("breakdown-missing", { next_command: nextCommand("dev-feature-start", f), message: `Detailed Design approved. Next: break it into tasks.` });
-  // The upstream chain first: a breakdown generated from a Design that has since changed is
-  // regenerated before its approval is asked for again — a new approval is not a reconciliation
-  // with the changed Design (0.9.6 B2: keeps the 0.9.5 regenerate-first order now that a changed
-  // Design also makes the plan set's approval stale).
-  const chain = chainStatus(r.root, r.tb.abs);
-  if (chain.earliestStale !== null) {
-    const cmd = chain.earliestStale.command.replace(/^\//, "");
-    return out("upstream-stale", { stale: chain.earliestStale.stage, chain: chain.summary, next_command: nextCommand(cmd, f), message: chain.summary });
-  }
-  // The Dev Plan and Task Breakdown are approved together, as one set (verified through the breakdown).
-  if (!r.tb.approved || (r.devPlan !== null && !r.devPlan.approved)) {
-    return waiting(r.root, "feature-plan", r.tb, [r.tb, r.devPlan].filter((d): d is FeatureDoc => d !== null), firstTaskCommand(r), out);
-  }
+  if (r.tb === null) throw new Error("unreachable: planning complete without a Task Breakdown");
 
   // 4. Tasks, in breakdown order: the first unfinished task whose dependencies are complete.
   const state = readTaskState(r.root, f, r.tb.abs);

@@ -20,6 +20,14 @@ version below is the plugin's own `version` in
   - **Every feature write** runs under the feature lock. Checkpoints, `failed`, `blocked` and `abandon` are never refused for approval or question reasons.
   - **Read-only verdict:** `feature-task-gate.ts check`, and `implementation_gate` in `task-state.ts resume`.
   - **`/implement-task`** asks the flow and the gate instead of reading `status`, and gains §7c: recording a blocker found mid-task, stopping only the affected work, keeping its progress.
+- **Feature code-edit enforcement** (DEV-16 B3b; [`docs/task-state-contract.md`](docs/task-state-contract.md) § *Feature work: the code-edit hook*).
+  - **Denies:** the code-edit hook now **denies** `Write`, `Edit` and `MultiEdit` of a code file during an identified feature run:
+    - when planning isn't approved and current (`FEATURE_PLAN_NOT_APPROVED`), decided by the Feature Flow's own planning decision, now shared (`feature-planning.ts`);
+    - when the run's recorded breakdown can't be confirmed (`FEATURE_PLAN_MISSING`);
+    - when the recorded breakdown is malformed (`FEATURE_EXECUTION_INVALID`).
+  - **Never allows:** otherwise every feature code edit is still asked.
+  - **New field:** authorising feature writes record `execution.planning.breakdown`, the real repository-relative path. Older runs are left unidentified until their next authorising write.
+  - **Unchanged:** bug work, and the hook never reads feature questions.
 - **Document consistency** (DEV-16 B3a; [`docs/feature-approval-contract.md`](docs/feature-approval-contract.md) § *Document consistency*). After a material upstream change, a Detailed Design or plan set is approved again only once it carries an assessment for exactly the current upstream version: an `<!-- ono:consistency … -->` marker (from `work-approval.ts consistency`) and a `revised` or `unchanged` rationale, bound by the approval like any other content.
   - **`approved_upstream`:** a downstream approval now also records the upstream version it was made against.
   - **Integrity corrections (B3a corrective amendment, 2026-12-15):**

@@ -456,6 +456,17 @@ When the work uncovers a question that must be answered before the task can be f
    That task still goes through every gate (§5, §6). When in doubt, record `implementation` and stop.
 5. **When the question is resolved**, resume the task (`--mode resume`). The gate re-checks its questions, and the approval of any document the answer changed, at that moment.
 
+## 7d. When the code-edit hook refuses an edit (feature work)
+
+During a feature task the code-edit hook can **deny** an edit (`docs/task-state-contract.md` § Feature work: the code-edit hook):
+- `FEATURE_PLAN_NOT_APPROVED`: planning isn't approved and current;
+- `FEATURE_PLAN_MISSING`: the run's recorded breakdown can't be confirmed;
+- `FEATURE_EXECUTION_INVALID`: the recorded value is malformed.
+
+A deny is a hard stop, not a prompt to work around. Stop editing code. Report the refusal verbatim, then follow its recovery: run `/implement-task <feature> <task-id>` again, which re-checks §5 and offers the approval, assessment or regeneration needed, or abandon the run. Never edit task state or approval metadata to get past it. Planning documents remain editable.
+
+Otherwise each code edit is still asked of the developer. The hook never allows a feature edit on its own.
+
 ## 8. Pass explicit resolved context to the selected agent + skill
 
 Invoke the `feature-implementer` agent with the shared `platform-implementation` methodology and the resolved platform lane, passing these resolved, verified values as authoritative inputs (the skill must not search ambiently or guess filenames):
