@@ -21,7 +21,7 @@
  * the single definition of where frontmatter ends.
  */
 
-import { readFileSync, readdirSync } from "fs";
+import { readFileSync, readdirSync, realpathSync } from "fs";
 import { join, isAbsolute, relative, resolve, sep } from "path";
 import { createHash } from "crypto";
 import { execFileSync } from "child_process";
@@ -29,7 +29,8 @@ import { splitDocument, fingerprintBody } from "./migrate-planning-doc.ts";
 import { lineEndingForm, matchesSomeLineEndingForm } from "./line-endings.ts";
 import { evidenceCredit } from "./validation-evidence.ts";
 import { planSection } from "./plan-sections.ts";
-import { withoutAssessmentBlocks } from "./consistency-blocks.ts";
+import { withoutAssessmentBlock, type ExpectedUpstream } from "./consistency-blocks.ts";
+import { contentFingerprint as featureContentFingerprint } from "./feature-approval.ts";
 
 /* --------------------------------------------------------------- hashing */
 
@@ -700,13 +701,26 @@ function sameTextFp(recorded: unknown, buf: Buffer | null | undefined, fp: (b: B
 
 /**
  * B3a (document consistency): as sameTextFp, and also when the only change to the upstream body since the
- * value was recorded is one or more added consistency-assessment blocks (consistency-blocks.ts) — an
- * assessment, "unchanged" or "revised", is not itself a reason to regenerate what was built from it.
+ * value was recorded is ONE added assessment of the Design's current upstream, in the exact grammar of
+ * consistency-blocks.ts (B3a corrective amendment, 2026-12-15). Anything else — a malformed, stale,
+ * mismatched, duplicate or ambiguous marker, a multi-line rationale, content next to the block — is a
+ * change, and regenerate-first applies. `expected` is computed only when that comparison is reached.
  */
-function sameTextOrAssessedFp(recorded: unknown, buf: Buffer | null | undefined, fp: (b: Buffer) => string | null, current: string | null): string | null {
+function sameTextOrAssessedFp(recorded: unknown, buf: Buffer | null | undefined, fp: (b: Buffer) => string | null, current: string | null, expected: () => ExpectedUpstream | null): string | null {
   const same = sameTextFp(recorded, buf, fp, current);
   if (same === recorded || !buf || typeof recorded !== "string") return same;
-  return withoutAssessmentBlocks(buf).some((c) => fp(c) === recorded || matchesSomeLineEndingForm(recorded, c, fp)) ? recorded : current;
+  const c = withoutAssessmentBlock(buf, expected());
+  return c !== null && (fp(c) === recorded || matchesSomeLineEndingForm(recorded, c, fp)) ? recorded : current;
+}
+
+/** The Design's upstream for the assessment exception: its Feature Analysis's current content fingerprint (feature-approval.ts), or null. */
+function designUpstream(root: string, dd: Doc | null): ExpectedUpstream | null {
+  const link = dd?.fm?.feature_analysis_link;
+  if (!link) return null;
+  let real = root;
+  try { real = realpathSync(root); } catch { return null; }
+  const c = featureContentFingerprint(real, "feature-analysis", isAbsolute(link) ? link : resolve(real, link));
+  return c.ok ? { kind: "feature-analysis", fingerprint: c.fingerprint } : null;
 }
 
 /** DEV-47: the recorded design-reference fingerprint when it names the same local design text with other line endings; else the current one. */
@@ -792,7 +806,7 @@ export function chainFromDocs(docs: ChainDocs): ChainResult {
   // DEV-46: a document's recorded source_fingerprint (SHARED-013, generation unchanged) still names the
   // same text when the upstream now has other line endings — only its LF/CRLF forms are tried.
   const ddChecks = [compare("source", dd?.fm?.source_fingerprint, sameTextFp(dd?.fm?.source_fingerprint, fa?.buf, fingerprintBody, bodyFp(fa)), "feature analysis body"), compareDesignFields(dd, fa)];
-  const tbChecks = [compare("source", tb.fm?.source_fingerprint, sameTextOrAssessedFp(tb.fm?.source_fingerprint, dd?.buf, fingerprintBody, bodyFp(dd)), "DD body"), compareDesignFields(tb, dd)];
+  const tbChecks = [compare("source", tb.fm?.source_fingerprint, sameTextOrAssessedFp(tb.fm?.source_fingerprint, dd?.buf, fingerprintBody, bodyFp(dd), () => designUpstream(docs.root, dd)), "DD body"), compareDesignFields(tb, dd)];
 
   const raw: Array<Omit<StageVerdict, "status">> = [
     { stage: "feature-analysis", command: "/analyze-feature", document: fa?.rel ?? null, ownStatus: fa?.fm ? ownStatus(faChecks) : "unknown", checks: faChecks },
