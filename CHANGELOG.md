@@ -98,6 +98,12 @@ version below is the plugin's own `version` in
 - **Optional key insertion:** `rewriteFrontmatterValues` gained an optional key insertion, used only by feature approvals.
 
 ### Fixed
+- **DEV-27.1 — a plain-prose `;` in acceptance criteria** (follow-up to DEV-27; field finding B, 2026-12-09). A top-level `;` still separates criteria (DEV-27), so no existing plan is reinterpreted. Three changes make the split visible instead:
+  - Bug Work Plans are generated with `<br>` between criteria and never a top-level `;` inside one.
+  - `analyze-bug.ts check` warns about a criteria cell with a top-level `;` and no `<br>` (`CRITERIA_SEMICOLON_AMBIGUOUS`), naming how it is read. It is only a warning, so an approved plan stays valid.
+  - The completion refusal lists every criterion of the row, numbered, exactly as split, so recovery never depends on re-reading the plan.
+  
+  The original field plan was not available. It is still to be added as a regression fixture, and the earlier deferral to cycle verification still needs judging against it.
 - **DEV-44 — Bug Flow decision calls written so the Platform Guardian can read them** (field finding A, 2026-12-09). A plan approval built through a shell variable (`P=…; node "$P/work-approval.ts" approve …`) was shown by Guardian without its values. Every Bug Flow decision helper call (`work-approval approve`, `edit-approval approve|expand`, `bug-transition apply`, `bug-verification record`, `qa-handoff-gate approve`) is now one simple command, `node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/<helper>.ts" <verb> …`. It is never built through a variable, wrapper, `eval` or substitution, and never chained to another decision ([`docs/command-handoff.md`](docs/command-handoff.md) § *Bug Flow decision calls*). Each bug command that makes such a call carries the rule. A contract test (`scripts/bug-decision-calls.test.ts`) holds commands, skills and agents to it. Guardian is unchanged and is not taught more shell.
 - **DEV-42 — a fix-cycle approval recorded on Windows by 0.9.4 was rejected after the upgrade** (release blocker; field report 2026-12-09). 0.9.4 wrote the derived test-file entries with `\`, and 0.9.5 derives them with `/`, so an unchanged scope gave `INVALID_APPROVAL`. Such a record is now accepted through one comparison-time rule, applied only after its seal verifies:
   - only derived `test` entries are normalised (`\` → `/`);

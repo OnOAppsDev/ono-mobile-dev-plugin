@@ -1202,6 +1202,22 @@ function sectionText(body: string, name: string): string {
 }
 const stripComments = (s: string) => s.replace(/<!--[\s\S]*?-->/g, "").trim();
 
+/**
+ * DEV-27.1 (0.9.6): the rows whose acceptance criteria cell has a top-level `;` and no `<br>` — ambiguous,
+ * because `;` is "next criterion" to the helper and may be "same sentence" to its author. A warning only:
+ * the split (splitAcceptanceCriteria, DEV-27) is unchanged and an approved plan stays valid.
+ */
+export function ambiguousCriteria(text: string, ids: Iterable<string>): Array<{ code: string; message: string; task: string; criteria: string[] }> {
+  const out: Array<{ code: string; message: string; task: string; criteria: string[] }> = [];
+  for (const id of ids) {
+    const cell = rowCells(text, id)?.["acceptance criteria"] ?? "";
+    const split = splitAcceptanceCriteria(cell);
+    if (/<br\s*\/?>/i.test(cell) || split.length < 2) continue;
+    out.push({ code: "CRITERIA_SEMICOLON_AMBIGUOUS", task: id, criteria: split, message: `${id}'s acceptance criteria use a top-level ";" and no <br>, so they are read as ${split.length} criteria: ${split.map((c, i) => `${i + 1}. "${c}"`).join(" ")} — if that is not what was meant, separate criteria with <br> and keep ";" inside one criterion only in parentheses, brackets or backticks` });
+  }
+  return out;
+}
+
 export function checkPlan(req: BugRequest): Record<string, any> {
   const a = assess(req);
   const problems: Array<{ code: string; message: string }> = [];
@@ -1256,7 +1272,8 @@ export function checkPlan(req: BugRequest): Record<string, any> {
       if (/non-goal/.test(ig.why)) warnings.push({ code: "NON_GOAL_SCOPE_CONFLICT", path: ig.path, source: ig.source, message: `${ig.path} is listed for editing (${ig.source}) but a non-goal names it — it stays out of the approved scope; remove one of the two` });
     }
   }
-  return { ok: problems.length === 0, outcome: a.outcome, plan_path: a.plan_path, problems, warnings };
+  const ambiguous = ambiguousCriteria(text, ids);
+  return { ok: problems.length === 0, outcome: a.outcome, plan_path: a.plan_path, problems, warnings: [...warnings, ...ambiguous] };
 }
 
 /* --------------------------------------------------------------------- CLI */

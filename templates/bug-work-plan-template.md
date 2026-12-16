@@ -70,7 +70,7 @@ date: # YYYY-MM-DD
 
 ## Tasks
 
-<!-- Cycle 1. The Task Breakdown's row schema, unchanged (templates/task-breakdown-template.md). Ids are T1, T2, … Every row carries the plan's platform. -->
+<!-- Cycle 1. The Task Breakdown's row schema, unchanged (templates/task-breakdown-template.md). Ids are T1, T2, … Every row carries the plan's platform. Separate acceptance criteria with <br> only; a top-level ";" also starts a new criterion (DEV-27.1). -->
 
 | id | description | platform | files touched | depends-on | size | acceptance criteria |
 |---|---|---|---|---|---|---|

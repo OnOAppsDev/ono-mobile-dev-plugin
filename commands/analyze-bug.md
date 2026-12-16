@@ -336,6 +336,7 @@ Fill the scaffold in place. Label every repository claim with the planning lanes
   - Or it begins `Not feasible:` with the reason, recorded as verification debt.
 - **Tasks.** Cycle-1 rows `T1`, `T2`, … in the Task Breakdown's row schema, unchanged. Every row carries the confirmed platform. Every task is implementation-ready.
   - **The fix task's first acceptance criterion begins `The reported reproduction path no longer fails`** and names that path.
+  - **Separate acceptance criteria with `<br>` only (DEV-27.1).** Never write a top-level `;` inside one criterion: a `;` outside parentheses, brackets or backticks starts the next criterion. `analyze-bug.ts check` warns about such a cell (`CRITERIA_SEMICOLON_AMBIGUOUS`) and shows how it is read; fix the plan if that isn't what was meant.
   - Include a regression-test task, unless an existing test is extended inside the fix task or the plan records why a regression test cannot be written.
 - **Fix Cycles.** Leave as scaffolded: no additional cycles yet. This command never appends a cycle.
 - **Repo Knowledge Reference.** Use the consumer skill's Step 6 block, plus `refreshRecommendation` when present.

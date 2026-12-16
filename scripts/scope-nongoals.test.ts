@@ -196,7 +196,8 @@ try {
     check("P-1 /analyze-bug's check warns when a non-goal path is also listed for editing", w.some((x: any) => x.path === VM && /stays out of the approved scope/.test(x.message)), JSON.stringify(c.warnings));
     check("P-2 …without blocking the plan (warnings are not problems)", !(c.problems ?? []).some((p: any) => p.code === "NON_GOAL_SCOPE_CONFLICT"));
     const clean = checkPlan({ root: repo(PROSE).root, ref: "BUG-43", qaRepo: QA } as any) as any;
-    check("P-3 no warning when no non-goal path is listed for editing", (clean.warnings ?? []).length === 0, JSON.stringify(clean.warnings));
+    // 2026-12-16, 0.9.6 DEV-27.1: check may now also warn CRITERIA_SEMICOLON_AMBIGUOUS (this fixture's criteria use a top-level ";"); P-3 is about the non-goal warning.
+    check("P-3 no non-goal warning when no non-goal path is listed for editing", !(clean.warnings ?? []).some((w: any) => w.code === "NON_GOAL_SCOPE_CONFLICT"), JSON.stringify(clean.warnings));
     check("P-4 /analyze-bug documents the warning", /NON_GOAL_SCOPE_CONFLICT/.test(readFileSync(join(REPO_ROOT, "commands/analyze-bug.md"), "utf-8")));
   }
 

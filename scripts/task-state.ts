@@ -1181,7 +1181,8 @@ export function bugCompletionProblem(payload: WritePayload, row: Record<string, 
   const recorded = new Map((payload.acceptanceCriteria ?? []).map((c) => [String(c.criterion ?? "").trim(), c]));
   const missing = criteria.filter((c) => { const r = recorded.get(c); return r === undefined || !criterionSettled(r, true); });
   if (missing.length > 0) {
-    return `Refused: bug work records the Bug Work Plan row's acceptance criteria verbatim, each met — missing, unmet or rewritten: ${missing.map((c) => `"${c}"`).join(", ")}.`;
+    // DEV-27.1: name the whole expected list, as split, so recovery never depends on re-reading the plan.
+    return `Refused: bug work records the Bug Work Plan row's acceptance criteria verbatim, each met — missing, unmet or rewritten: ${missing.map((c) => `"${c}"`).join(", ")}. The row's criteria, as the plugin splits them (record each one verbatim): ${criteria.map((c, i) => `${i + 1}. "${c}"`).join("; ")}.`;
   }
   if (!(criteria[0] ?? "").toLowerCase().startsWith(BUG_REPRO_CRITERION.toLowerCase())) return null;
   const dt = payload.developerTesting as unknown;
