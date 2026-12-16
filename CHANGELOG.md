@@ -123,6 +123,11 @@ version below is the plugin's own `version` in
 ### Limits
 - **Detection only:** feature approval detects changed content but can't restore earlier approved content (snapshots: DEV-32).
 - **External editors:** the lock and compare-before-write don't protect against an editor writing between the final compare and the rename.
+- **Non-path tokens recorded as files (DEV-43, deferred to 0.9.7).** Every backticked token in a plan's "files touched" cell is still read as a path, as in 0.9.5. So does a token in the Fix Design's affected files that contains `/` or `.`. A cell like `` `AboutSystem.module.scss` (the `.item` rule) `` therefore puts `.item` in scope, claims and listings.
+  - **No security regression against 0.9.5.** The extraction and scope code is unchanged from 0.9.5. The code-edit hook decides only for code files, so a token like `.item` never widens an allowed code edit. The new feature code-edit gate only asks or denies, never allows. DEV-42's compatibility rule touches only derived test entries.
+  - **Workaround:** backtick only repository paths in "files touched".
+  - **Moved to 0.9.7 with the fix:** the release gates U7–U9 and the later-created phantom-file test.
+- **DEV-27.1, without the original field plan.** The regression test is representative of the reported behaviour, not an exact reproduction of the field case.
 
 ## [0.9.5] - 2026-12-08
 

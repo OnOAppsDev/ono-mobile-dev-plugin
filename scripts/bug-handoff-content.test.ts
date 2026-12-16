@@ -138,6 +138,41 @@ try {
     check("D-6 anything else is unresolved — never met", /^unresolved/.test(L({ met: "yes" }, cyc("passed"))) && /^unresolved/.test(L({ met: true, status: "deferred_to_cycle_verification" }, cyc("passed"))) && /^unresolved/.test(L({}, cyc("passed"))));
   }
 
+  /* ── DEV-27.1 representative regression (owner decision 2026-12-16) ─────────────────────────
+   * The original field plan was never obtained. This reproduces the REPORTED behaviour with a
+   * representative criterion — a person-verified UI condition written as one prose sentence joined by
+   * a plain ";" — not the field case itself; no exact reproduction is claimed. */
+  {
+    const SENTENCE = "The About screen lists the system details; the list items keep their spacing and alignment";
+    const PARTS = ["The About screen lists the system details", "the list items keep their spacing and alignment"];
+    const root = join(TMP, "repo-dev-27-1");
+    const p = join(root, "docs/bugs/BUG-43/bug-work-plan.md");
+    mkdirSync(dirname(p), { recursive: true });
+    mkdirSync(join(root, dirname(TEST)), { recursive: true });
+    mkdirSync(join(root, dirname(MAIN)), { recursive: true });
+    writeFileSync(join(root, MAIN), "fun total() = 0\n");
+    writeFileSync(join(root, TEST), "// tests\n");
+    const plan = PLAN.replace("| S | The test fails on the current code for the documented reproduction |", `| S | ${SENTENCE} |`);
+    writeFileSync(p, plan);
+    approveThroughHistory(p);
+    git(root, "init", "-q", "-b", "fix/bug");
+    git(root, "config", "user.email", "t@t");
+    git(root, "config", "user.name", "t");
+    git(root, "add", "-A");
+    git(root, "commit", "-qm", "plan");
+    const warn = ambiguousCriteria(readFileSync(p, "utf-8"), ["T1", "T2"]);
+    check("R27-1 representative: /analyze-bug's check warns that T1's prose sentence is read as two criteria, before anything is implemented", warn.some((w) => w.task === "T1" && JSON.stringify(w.criteria) === JSON.stringify(PARTS)), JSON.stringify(warn));
+    writeFileSync(join(root, TEST), "// tests\n@Test fun aboutScreen() {}\n");
+    const dt = { framework: "junit", required: true, testsChanged: [TEST], justification: null, runs: [{ command: CMD, result: "pass" }], notRunReason: null };
+    writeTaskState(root, W, "T1", "in-progress", { platform: "android" } as any, p, { mode: "start" });
+    const base = { platform: "android", filesChanged: [TEST], standardIds: [], validation: [{ command: CMD, result: "pass" }], developerTesting: dt, deviations: [], blockers: [] };
+    const whole = writeTaskState(root, W, "T1", "complete", { ...base, acceptanceCriteria: [{ criterion: SENTENCE, met: true }] } as any, p);
+    check("R27-2 representative: the sentence recorded whole is refused (no silent reinterpretation, no completion without evidence)", whole.status !== "written", JSON.stringify(whole).slice(0, 300));
+    check("R27-2 …and the refusal names both criteria exactly as split, so recovery needs no re-read of the plan", PARTS.every((c, i) => String(whole.summary ?? whole.reason ?? JSON.stringify(whole)).includes(`${i + 1}. "${c}"`)), String(whole.summary ?? "").slice(0, 400));
+    const deferred = writeTaskState(root, W, "T1", "complete", { ...base, acceptanceCriteria: PARTS.map((criterion) => ({ criterion, met: false, status: "deferred_to_cycle_verification" })) } as any, p);
+    check("R27-3 representative: deferring both parts to cycle verification is accepted only as explicit deferral (never met) — whether that is legitimate stays a person's judgement at /verify-fix-cycle", deferred.status === "written", JSON.stringify(deferred).slice(0, 300));
+  }
+
   /* ── end to end: a deferred reproduction criterion, nested non-goals, the QA-side owner ── */
   {
     const root = join(TMP, "repo");
