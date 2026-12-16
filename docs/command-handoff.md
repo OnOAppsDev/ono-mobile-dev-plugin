@@ -71,8 +71,11 @@ Chaining is a convenience, never an approval. The invoked command re-runs every 
    - first, the exact `consistency.marker` from the flow (or `work-approval.ts consistency <path> --kind dd|feature-plan`), on its own line;
    - then `**Consistency assessment (revised):** <what changed and why>` or `**Consistency assessment (unchanged):** <why the document still fits>`, in at least one full sentence.
 
-   Never compose or edit a marker: when the upstream changes again, the helper returns a new one.
-3. **Ask for approval as usual.** Run `feature-flow.ts status` again; its approval question quotes the rationale and says that the plugin checked only that the assessment exists and names the current upstream. Whether it is right is the approver's judgement.
+   Get the marker **after** the document's content is final: it also records the content assessed. Never compose or edit a marker by hand.
+   - **If the content changes afterwards** (`CONSISTENCY_ASSESSMENT_OUTDATED`): review the assessment, then replace only the marker line with the helper's new marker.
+   - **If the upstream changes again** (`CONSISTENCY_ASSESSMENT_STALE`): assess against it and add the new marker; the old one may stay as history.
+   - Keep exactly one assessment for the current upstream version.
+3. **Ask for approval as usual.** Run `feature-flow.ts status` again; its approval question quotes the rationale and says that the plugin checked only that the assessment exists, names the current upstream and was recorded against this exact content. Whether it is right is the approver's judgement.
 
 Nothing else satisfies this stage: no status field, no earlier approval, no statement in the chat.
 

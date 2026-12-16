@@ -22,6 +22,10 @@ version below is the plugin's own `version` in
   - **`/implement-task`** asks the flow and the gate instead of reading `status`, and gains §7c: recording a blocker found mid-task, stopping only the affected work, keeping its progress.
 - **Document consistency** (DEV-16 B3a; [`docs/feature-approval-contract.md`](docs/feature-approval-contract.md) § *Document consistency*). After a material upstream change, a Detailed Design or plan set is approved again only once it carries an assessment for exactly the current upstream version: an `<!-- ono:consistency … -->` marker (from `work-approval.ts consistency`) and a `revised` or `unchanged` rationale, bound by the approval like any other content.
   - **`approved_upstream`:** a downstream approval now also records the upstream version it was made against.
+  - **Integrity corrections (B3a corrective amendment, 2026-12-15):**
+    - **Regeneration:** the regenerate-first exception sets aside exactly one well-formed assessment of the current analysis; nothing else.
+    - **Assessed content:** the marker also records the assessed content (`sha256:<U> sha256:<D>`), so a later downstream edit makes the assessment outdated (`CONSISTENCY_ASSESSMENT_OUTDATED`), and duplicates are refused (`CONSISTENCY_ASSESSMENT_AMBIGUOUS`).
+    - **`approved_upstream`:** it waives an assessment only when proven against the committed approved content, so a committed forgery no longer skips it.
   - **Refusals:** missing, stale, mismatched, malformed or rationale-less assessments refuse (`CONSISTENCY_*`), and the flow shows `consistency-assessment-required`.
   - **Unchanged:** regenerate-first; it now sets aside only added assessment blocks.
   - **Not required:** initial approvals, legacy reconfirmations, downstream-only revisions and line-ending-only conversions.

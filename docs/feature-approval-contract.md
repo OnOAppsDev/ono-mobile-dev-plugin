@@ -212,18 +212,36 @@ A new upstream approval isn't proof that a downstream document still fits its up
 **The assessment (in the downstream body):**
 
 ```
-<!-- ono:consistency feature-analysis|dd sha256:<the current upstream fingerprint> -->
+<!-- ono:consistency feature-analysis|dd sha256:<U> sha256:<D> -->
 **Consistency assessment (revised|unchanged):** <rationale, at least three words>
 ```
 
-- **Getting the marker:** `work-approval.ts consistency <path> --kind dd|feature-plan` (read-only) returns the exact marker.
-- **Placement:** for the plan set, in either member. Markers for earlier upstream versions may stay as history.
-- **Binding:** the marker names the upstream version. Its bytes, and the rationale's, are part of the downstream body, which the downstream approval fingerprint covers. So the person's approval binds the whole document, its assessment and the upstream version. There is no circularity, and nothing is left out of the fingerprint.
+The marker is a line by itself, in canonical spacing. At most one blank line may separate it from the label.
+- **`U`:** the upstream's current content fingerprint.
+- **`D`:** the **assessed-content fingerprint**, added by B3a integrity correction B (2026-12-15).
+  - `D = fingerprintPayload({algorithm: "work-approval/consistency-assessed/v1", kind, members})`, over **every** member of the downstream kind: the Detailed Design, or both the Dev Plan and the Task Breakdown.
+  - Each member contributes its approval payload: the LF-canonical body hash, the LF-canonical leading-text hash, and its bound fields.
+  - In the member that carries the block, the body leaves out exactly that block's lines: the preceding blank line (if any), the marker, at most one blank line, and the **single** label line.
+  - Rationale continuation lines and every other byte stay in. `D` never includes itself, so there is no circularity.
+- **Getting the marker:** `work-approval.ts consistency <path> --kind dd|feature-plan` (read-only) returns it for the content as it is now.
+  - **Replacement:** when one block already names the current `U`, `D` is computed with that block left out, so replacing only the marker line converges.
+- **Placement:** for the plan set, in either member. Markers for earlier upstream versions may stay as history. Exactly one block may name the current `U`.
+- **Binding:** `U` binds the upstream version, and `D` binds the exact downstream content the assessment was recorded against.
+  - The person's approval still covers every byte, the block included.
+  - A later substantive downstream change, in either plan-set member, makes the assessment outdated. A later upstream change makes it stale. An LF/CRLF conversion changes neither.
 
 **When it is required (deterministic).** At approval of `dd` or `feature-plan`, an assessment is required when the most recent content-bound approval of the document meets all three conditions:
 - it exists (taken from the working-tree record, or else from the committed (HEAD) version, so a regenerated document still counts);
 - it is not current;
-- its `approved_upstream` isn't the current upstream fingerprint. That includes when the value is absent (a record from before this amendment), or untrusted because the committed record shows the same approval with another value.
+- its `approved_upstream` isn't the current upstream fingerprint, **or equals it without proof**. That includes:
+  - a value that is absent (a record from before this amendment);
+  - a value that is untrusted because the committed record shows the same approval with another value;
+  - a value that isn't **proven at HEAD** (B3a integrity correction A, 2026-12-15).
+
+  **Proven at HEAD** means: the committed (HEAD) bytes of every member, bound to the recorded `approved_upstream`, reproduce the record's `approved_fingerprint`.
+  - The trust comes from that hash equality, not from Git.
+  - A forged value would need a hash collision.
+  - A missing blob, a moved document or any error counts as not proven, so the assessment is required. Nothing is ever waived.
 
 When required, `approve` refuses, writing nothing, for any of these:
 
@@ -232,18 +250,28 @@ When required, `approve` refuses, writing nothing, for any of these:
 | `CONSISTENCY_ASSESSMENT_REQUIRED` | No marker |
 | `CONSISTENCY_ASSESSMENT_STALE` | Markers only for other upstream versions |
 | `CONSISTENCY_ASSESSMENT_MISMATCH` | A marker naming another upstream kind |
-| `CONSISTENCY_MARKER_MALFORMED` | A marker that isn't exactly the format above |
+| `CONSISTENCY_ASSESSMENT_AMBIGUOUS` | More than one marker names the current upstream version |
+| `CONSISTENCY_ASSESSMENT_OUTDATED` | The marker's `D` isn't the current assessed content: the content changed after the assessment. Review it, then replace the marker line with the helper's |
+| `CONSISTENCY_MARKER_MALFORMED` | A `<!-- ono:consistency … -->` line that isn't exactly the format above, including the earlier single-fingerprint form |
 | `CONSISTENCY_RATIONALE_MISSING` | No label line, or a rationale under three words |
 
-`feature-flow.ts status` then shows stage `consistency-assessment-required`, which carries the marker and has no approval question, and the task gate refuses. Once the assessment is recorded, the approval question states the outcome, quotes the rationale, and says that the plugin checked only that it exists and names the current upstream; whether it is right is the approver's judgement.
+`feature-flow.ts status` then shows stage `consistency-assessment-required`, which carries the marker and has no approval question, and the task gate refuses. Once the assessment is recorded, the approval question states the outcome, quotes the rationale, and says that the plugin checked only that it exists, names the current upstream and was recorded against this exact content. Whether it is right is the approver's judgement.
 
 **Not required:**
 - an initial approval;
 - a legacy (status-only) reconfirmation, where no content-bound relationship existed to assess;
-- a downstream-only revision;
+- a downstream-only revision of an approval that is proven at HEAD (an unproven one, for example an approval not committed before the revision, needs an assessment);
 - a line-ending-only conversion.
 
-**Regenerate-first comes first and is unchanged.** The one adjustment: the SHARED-013 comparison of a breakdown's `source_fingerprint` with its Design's body sets aside added assessment blocks only (`consistency-blocks.ts`). Recording an assessment in the Design doesn't by itself make the breakdown regenerate; any other byte does.
+**Regenerate-first comes first and is unchanged.** The one adjustment: the SHARED-013 comparison of a breakdown's `source_fingerprint` with its Design's body sets aside **exactly one** added assessment block (`consistency-blocks.ts`; narrowed by the B3a corrective amendment, 2026-12-15). The block qualifies only when it is exactly:
+- `<!-- ono:consistency feature-analysis <the Feature Analysis's current content fingerprint> sha256:<D> -->` in canonical spacing, alone on its line (`D` is checked at approval, not here);
+- at most one blank line;
+- **one** `**Consistency assessment (revised|unchanged):** <rationale of at least three words>` line;
+- then a blank line or the end of the file.
+
+Anything else is a change, and the breakdown is regenerated first: a malformed, stale, wrong-kind, duplicate or second-mentioned marker; a multi-line rationale (still valid for approval); or any content inside or next to the block.
+
+The exception decides regeneration only. The approval fingerprint still covers every byte, the assessment included. Structural validity is not semantic correctness: the single rationale line is free text, covered by the Design's approval and quoted in full in its approval question when the assessment was required.
 
 **Legacy and upgrade:**
 - **Released 0.9.5 documents** are `legacy_unbound` and reconfirmed per document.
@@ -251,7 +279,10 @@ When required, `approve` refuses, writing nothing, for any of these:
 
 **Not claimed:**
 - that a marker proves the assessment is correct;
-- that a forgery of `approved_upstream` committed together with an unrelated downstream edit is detectable without snapshots (DEV-32). It can only skip the assessment requirement; the approval itself still needs the person's decision.
+- that manipulating the *whole* approval record is detected. Replacing `approved_fingerprint`, or deleting a committed record so that the next approval reads as initial, is outside what content binding can detect, as with any hand-written approval.
+  - A forged `approved_upstream` alongside a genuine `approved_fingerprint` is detected, committed or not (correction A).
+  - The approval itself always needs the person's decision.
+- that a structurally valid assessment is semantically right. `D` shows which content it was recorded against, not that its judgement holds.
 
 ## Limits (stated, not solved)
 
