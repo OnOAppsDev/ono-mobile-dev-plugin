@@ -175,7 +175,8 @@ try {
     if (!existsSync(dir)) {
       mkdirSync(dir, { recursive: true });
       const tar = execFileSync("git", ["-C", REPO_ROOT, "archive", "--format=tar", commit, "scripts", ".claude-plugin"], { maxBuffer: 1 << 28 });
-      execFileSync("tar", ["-x", "-C", dir], { input: tar });
+      // Extract from inside the directory: GNU tar on Windows reads "C:\\…" given to -C as a remote host.
+      execFileSync("tar", ["-x"], { input: tar, cwd: dir });
     }
     return join(dir, "scripts");
   };
