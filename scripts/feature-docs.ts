@@ -27,9 +27,8 @@
 import { existsSync, readFileSync, readdirSync, realpathSync, statSync, lstatSync } from "fs";
 import { isAbsolute, join, relative, resolve, sep } from "path";
 import { readFrontmatter, type Frontmatter } from "./task-resume.ts";
-import { fingerprintBody, splitDocument } from "./migrate-planning-doc.ts";
-import { matchesSomeLineEndingForm } from "./line-endings.ts";
-import { verifyFeatureApproval, type FeatureApprovalKind, type FeatureApprovalStatus } from "./feature-approval.ts";
+import { splitDocument } from "./migrate-planning-doc.ts";
+import { verifyFeatureApproval, documentContentFingerprint, type FeatureApprovalKind, type FeatureApprovalStatus } from "./feature-approval.ts";
 
 export type FeatureDocKind = "feature-analysis" | "dd" | "task-breakdown" | "dev-plan";
 /** What the frontmatter alone says: a kind, or `fa-or-plan` when the keys cannot tell an analysis from a plan. */
@@ -175,7 +174,9 @@ export function scanFeatureDocs(root: string, feature: string): { docs: FeatureD
 
 /**
  * The Task Breakdown the feature's internal review record was taken against — only when the
- * record names it, it still exists, and its body is still the one reviewed. Otherwise the reason.
+ * record names it, it still exists, and its content is still the one reviewed (B4a: the record binds
+ * each document's content fingerprint, which reads CRLF as LF). Otherwise the reason. A record from
+ * before that binding (review_schema 1) confirms nothing.
  */
 export function reviewedBreakdown(root: string, feature: string): { rel: string } | { reason: string } | null {
   const abs = join(root, reviewRecordPath(feature));
@@ -183,11 +184,12 @@ export function reviewedBreakdown(root: string, feature: string): { rel: string 
   const split = splitDocument(readFileSync(abs));
   if ("error" in split) return { reason: "the review record cannot be read" };
   const fp = split.inner.map((l) => /^tb_fingerprint: (.*)$/.exec(l)?.[1]).find((v) => v !== undefined);
+  if (split.inner.some((l) => /^review_schema: 1$/.test(l))) return { reason: "the review record predates the content binding (0.9.6) — review again" };
   const rel = /^- Task Breakdown: `([^`]+)`$/m.exec(split.body.toString("utf-8"))?.[1];
   if (!rel || !fp) return { reason: "the review record names no Task Breakdown" };
   const tb = loadFeatureDoc(root, rel, "task-breakdown");
   if (tb === null) return { reason: `the reviewed Task Breakdown ${rel} no longer exists` };
-  if (fingerprintBody(tb.buf) !== fp && !matchesSomeLineEndingForm(fp, tb.buf, fingerprintBody)) return { reason: `the reviewed Task Breakdown ${rel} changed since the review` };
+  if (documentContentFingerprint(root, "task-breakdown", tb.abs) !== fp) return { reason: `the reviewed Task Breakdown ${rel} changed since the review` };
   return { rel: tb.rel };
 }
 

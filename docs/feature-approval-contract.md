@@ -10,7 +10,9 @@ The bug kind (`bug-work-plan`) is defined in [`bug-work-plan-contract.md`](bug-w
 > - **Open questions (B2q):** approval also refuses on the feature's open questions for that stage (`QUESTIONS_BLOCKING`, `QUESTION_NOT_INCORPORATED`, `QUESTION_BINDING_STALE`, `QUESTION_ACCEPTANCE_STALE`, `QUESTIONS_UNMANAGED`, `QUESTIONS_UNFILED`, `QUESTIONS_INVALID`, `QUESTIONS_MISSING`), and the approval request carries `questions[]` and `questions_gate` (`docs/feature-questions-contract.md`). The fingerprint is unchanged.
 > - **The implementation gate (B3a):** task start, restart, resume and completion refuse unless the planning chain is approved and current through this verification (`docs/task-state-contract.md` § *Feature work: direct invocation*); `/implement-task` asks the flow, never `status`.
 > - **Document consistency (B3a):** after a material upstream change, a downstream approval needs an assessment for the current upstream version (§ Document consistency).
-> - **Still to come:** consolidated reconfirmation (planned for review with B3b; per-document reconfirmation exists); B3b the code-edit hook; B4b `feature-qa-handoff`.
+> - **The code-edit hook (B3b):** during an identified feature run it denies code edits while planning isn't approved and current (`docs/task-state-contract.md` § *Feature work: the code-edit hook*).
+> - **Review binding (B4a):** the feature review record binds each planning document's content fingerprint (§ Review binding).
+> - **Still to come:** B4b `feature-qa-handoff`. Consolidated reconfirmation is optional and deferred; per-document reconfirmation exists.
 
 ## Kinds
 
@@ -283,6 +285,35 @@ The exception decides regeneration only. The approval fingerprint still covers e
   - A forged `approved_upstream` alongside a genuine `approved_fingerprint` is detected, committed or not (correction A).
   - The approval itself always needs the person's decision.
 - that a structurally valid assessment is semantically right. `D` shows which content it was recorded against, not that its judgement holds.
+
+## Review binding (B4a)
+
+The feature review record (`docs/reviews/<feature>/review.md`, written by `feature-review.ts record`; `/review-code --feature`) is not an approval. It binds what was reviewed: the pull request's code, the design reference, the scoped tasks' state, and each planning document.
+
+**What binds each document** (`review_schema: 2`): `fa_fingerprint`, `dd_fingerprint`, `tb_fingerprint` and `dev_plan_fingerprint` are each that document's own **content fingerprint**, `documentContentFingerprint`:
+
+```
+fingerprintPayload({algorithm: "feature-review/document-content/v1", role, body, leading, fields})
+```
+
+Here `body`, `leading` and `fields` are the approval's member payload: the LF body, the LF leading text, and the role's `BOUND_FIELDS`.
+- **Never included:** approval keys, `status` and the approver.
+- **Not included:** the upstream. Each document is bound by its own value.
+
+**How the review responds:**
+
+| Change | Review |
+|---|---|
+| Body, leading text or a bound field of any planning document | stale, `REVIEW_SPEC_CHANGED`, naming the document |
+| A document no longer approved | stale, `REVIEW_SPEC_NOT_APPROVED` |
+| Re-approval of the same content, by anyone | fresh |
+| An unbound frontmatter field; an LF/CRLF-only conversion | fresh |
+| A record with `review_schema: 1` (written before 0.9.6) | stale, **`REVIEW_REBIND_REQUIRED`**: review again. It is never accepted, and nothing in it is reused |
+| A record for another feature | invalid, `REVIEW_RECORD_INVALID` |
+
+**Lock:** `record` runs under the feature lock at the CLI (§ Feature lock).
+
+**Recovery:** run `/review-code --feature <feature>` again. The Feature Flow, `/pre-pr` and PR readiness route a stale review there.
 
 ## Limits (stated, not solved)
 

@@ -20,6 +20,11 @@ version below is the plugin's own `version` in
   - **Every feature write** runs under the feature lock. Checkpoints, `failed`, `blocked` and `abandon` are never refused for approval or question reasons.
   - **Read-only verdict:** `feature-task-gate.ts check`, and `implementation_gate` in `task-state.ts resume`.
   - **`/implement-task`** asks the flow and the gate instead of reading `status`, and gains §7c: recording a blocker found mid-task, stopping only the affected work, keeping its progress.
+- **Review binding** (DEV-16 B4a; [`docs/feature-approval-contract.md`](docs/feature-approval-contract.md) § *Review binding*).
+  - **Binding:** the feature review record (`review_schema: 2`) binds each planning document's content fingerprint: its body, leading text and the fields its approval binds.
+  - **Effect:** a material planning change makes the review stale. A re-approval of the same content doesn't.
+  - **Old records:** a record written before 0.9.6 is stale with `REVIEW_REBIND_REQUIRED`, so review again. It is never accepted.
+  - **Lock:** `feature-review.ts record` takes the feature lock.
 - **Feature code-edit enforcement** (DEV-16 B3b; [`docs/task-state-contract.md`](docs/task-state-contract.md) § *Feature work: the code-edit hook*).
   - **Denies:** the code-edit hook now **denies** `Write`, `Edit` and `MultiEdit` of a code file during an identified feature run:
     - when planning isn't approved and current (`FEATURE_PLAN_NOT_APPROVED`), decided by the Feature Flow's own planning decision, now shared (`feature-planning.ts`);

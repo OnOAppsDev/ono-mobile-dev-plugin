@@ -11,14 +11,18 @@
  *   node --no-warnings scripts/feature-review.test.ts
  */
 
-import { readFileSync, rmSync, writeFileSync, mkdirSync, unlinkSync } from "fs";
+import { readFileSync, rmSync, writeFileSync, mkdirSync, unlinkSync, existsSync } from "fs";
+import { spawnSync } from "child_process";
 import { join, dirname } from "path";
 import * as FR from "./feature-review.ts";
 import { featureStatus } from "./feature-flow.ts";
 import { writeTaskState } from "./task-state.ts";
 import { renderFinding, parseFinding } from "./bug-review.ts";
 import { PLUGIN_NAME } from "./next-command.ts";
-import { FA, DD, TB, CODE1, CODE2, FIGMA, FEATURE, featureRepo, implement, git, put, reviewInput, ddText, faText, tbText, tmpRoot, figmaEvidence, approveWritten, ALL_APPROVED } from "./feature-fixture.ts";
+import { documentContentFingerprint } from "./feature-approval.ts";
+import { withFeatureLock } from "./lifecycle-lock.ts";
+import { reviewedBreakdown } from "./feature-docs.ts";
+import { PLAN, FA, DD, TB, CODE1, CODE2, FIGMA, FEATURE, featureRepo, implement, git, put, reviewInput, ddText, faText, tbText, tmpRoot, figmaEvidence, approveWritten, ALL_APPROVED } from "./feature-fixture.ts";
 
 const HERE = import.meta.dirname ?? __dirname;
 const REPO_ROOT = dirname(HERE);
@@ -339,15 +343,77 @@ try {
     check("EOL restored: fresh again", verdicts().review[0] === "fresh");
 
     // CRLF → LF: a review recorded on the CRLF checkout (it binds the CRLF bodies), read on LF.
+    const lfRecord = readFileSync(recPath);
     rmSync(recPath);
     const w = record(r.root, reviewInput(ctx(r.root).binding));
     check("EOL CRLF→LF setup: the review re-recorded on the CRLF checkout", w.ok === true && verify(r.root).status === "fresh", show(w));
+    // B4a: the documents are bound by content fingerprints that read CRLF as LF, so re-recording on the CRLF checkout writes the same record.
+    check("EOL B4a: the record written on the CRLF checkout is the LF-written record (the checkout gives that file CRLF; nothing else differs)", readFileSync(recPath, "utf-8") === lfRecord.toString("utf-8").replace(/\r\n/g, "\n"));
     git(r.root, "add", "-A");
-    git(r.root, "commit", "-qm", "re-reviewed on Windows");
+    git(r.root, "commit", "-q", "--allow-empty", "-m", "re-reviewed on Windows");
     reCheckout("false");
     check("EOL CRLF→LF setup: the checkout is LF again", tracked().filter((f) => f.endsWith(".md")).every((f) => !readFileSync(join(r.root, f), "latin1").includes("\r")));
     const back = verdicts();
     check("EOL CRLF→LF: the review recorded on CRLF is fresh on LF; nothing else moved", back.review[0] === "fresh" && back.flow === want.flow && JSON.stringify(back.chain) === JSON.stringify(want.chain), JSON.stringify(back));
+  }
+
+  // 9. B4a (0.9.6, DEV-16 16.11): the review binds each planning document's content fingerprint.
+  {
+    const { r, w } = reviewed("b4a");
+    const recPath = join(r.root, w.record_path);
+    const fmOf = () => Object.fromEntries(readFileSync(recPath, "utf-8").split("---")[1].trim().split("\n").map((l) => [l.slice(0, l.indexOf(":")), l.slice(l.indexOf(":") + 1).trim()]));
+    const fm = fmOf();
+    const docFp = (role: any, rel: string) => documentContentFingerprint(r.root, role, join(r.root, rel));
+    check("B4a-1 the record (review_schema 2) binds each document's content fingerprint — analysis, Design, breakdown, Dev Plan",
+      fm.review_schema === "2" && fm.fa_fingerprint === docFp("feature-analysis", FA) && fm.dd_fingerprint === docFp("dd", DD) && fm.tb_fingerprint === docFp("task-breakdown", TB) && fm.dev_plan_fingerprint === docFp("dev-plan", PLAN), JSON.stringify(fm));
+    git(r.root, "add", "-A");
+    git(r.root, "commit", "-qm", "reviewed");
+
+    // Re-approval of the same content (another approver) changes no content fingerprint: the review stays fresh.
+    const ddBefore = readFileSync(join(r.root, DD), "utf-8");
+    writeFileSync(join(r.root, DD), ddBefore.replace(/^approved_by: .*$/m, "approved_by: lee"));
+    check("B4a-2 the Design re-approved by another approver (same content): still approved, and the review stays fresh", featureStatus({ root: r.root, feature: FEATURE }).stage !== "awaiting-approval" && verify(r.root).status === "fresh", show(verify(r.root)));
+    writeFileSync(join(r.root, DD), ddBefore);
+
+    // A material change to a bound field only (the body untouched) makes the review stale through the binding itself.
+    writeFileSync(join(r.root, DD), ddBefore.replace("device_type: mobile", "device_type: tv"));
+    const bf = verify(r.root);
+    check("B4a-3 a bound-field change with the body unchanged (the Design's device_type): stale, REVIEW_SPEC_CHANGED names the Design", bf.status === "stale" && bf.reasons.some((x: any) => x.code === "REVIEW_SPEC_CHANGED" && /\bdd\b/.test(x.message)), show(bf));
+    writeFileSync(join(r.root, DD), ddBefore);
+
+    // An excluded field (not bound by the approval or the review) does not stale it.
+    writeFileSync(join(r.root, DD), ddBefore.replace(/^feature: login$/m, "feature: login\nreviewer_note: read on the train"));
+    check("B4a-4 a frontmatter field that is not bound (excluded from the content fingerprint): the review stays fresh", verify(r.root).status === "fresh", show(verify(r.root)));
+    writeFileSync(join(r.root, DD), ddBefore);
+    check("B4a restored: fresh", verify(r.root).status === "fresh");
+
+    // A record from before the content binding (review_schema 1) is never accepted: re-review.
+    const rec = readFileSync(recPath, "utf-8");
+    writeFileSync(recPath, rec.replace("review_schema: 2", "review_schema: 1"));
+    const old = verify(r.root);
+    check("B4a-5 an old record (review_schema 1): stale with REVIEW_REBIND_REQUIRED only, naming the re-review", old.ok === false && old.status === "stale" && codes(old) === "REVIEW_REBIND_REQUIRED" && /\/review-code --feature login/.test(old.reasons[0].message), show(old));
+    check("B4a-5 …and it confirms no reviewed breakdown for document resolution", "reason" in (reviewedBreakdown(r.root, FEATURE) as any) && /predates the content binding/.test((reviewedBreakdown(r.root, FEATURE) as any).reason), JSON.stringify(reviewedBreakdown(r.root, FEATURE)));
+    const st = featureStatus({ root: r.root, feature: FEATURE });
+    check("B4a-5 …the Feature Flow routes it to the review again (never fresh)", st.stage === "review-required" && st.next_command?.args === `--feature ${FEATURE}` && /REVIEW_REBIND_REQUIRED/.test(st.message), show(st));
+    writeFileSync(recPath, rec.replace("review_schema: 2", "review_schema: 1").replace("feature: login", "feature: checkout"));
+    check("B4a-6 an old record of another feature: invalid, not a rebind", verify(r.root).status === "invalid" && codes(verify(r.root)) === "REVIEW_RECORD_INVALID", show(verify(r.root)));
+    writeFileSync(recPath, rec.replace("feature: login", "feature: checkout"));
+    check("B4a-6 a current record of another feature: refused (invalid)", verify(r.root).status === "invalid" && codes(verify(r.root)) === "REVIEW_RECORD_INVALID", show(verify(r.root)));
+    writeFileSync(recPath, rec);
+    check("B4a-6 restored: fresh", verify(r.root).status === "fresh");
+
+    // record takes the feature's lifecycle lock (CLI entry point): while another helper holds it, nothing is written.
+    const input = join(TMP, "b4a-lock.json");
+    writeFileSync(input, JSON.stringify(reviewInput(ctx(r.root).binding)));
+    const cli = () => JSON.parse(spawnSync(process.execPath, ["--no-warnings", join(HERE, "feature-review.ts"), "record", "--root", r.root, "--feature", FEATURE, "--review", input, "--design-evidence", figmaEvidence(TMP)], { encoding: "utf-8" }).stdout);
+    unlinkSync(recPath);
+    const busy = withFeatureLock(r.root, FEATURE, "test holder", () => cli());
+    check("B4a-7 record while the feature lock is held: LOCK_BUSY, and no record is written", (busy as any).outcome === "LOCK_BUSY" && !existsSync(recPath), JSON.stringify(busy).slice(0, 300));
+    const free = cli();
+    check("B4a-7 …and once it is free, record writes under the lock: fresh", free.outcome === "FEATURE_REVIEW_RECORDED" && verify(r.root).status === "fresh", JSON.stringify(free).slice(0, 300));
+
+    const rc = read("commands/review-code.md");
+    check("B4a-8 /review-code documents the content binding and REVIEW_REBIND_REQUIRED", /content fingerprint/.test(rc) && /REVIEW_REBIND_REQUIRED/.test(rc));
   }
 } finally {
   rmSync(TMP, { recursive: true, force: true });

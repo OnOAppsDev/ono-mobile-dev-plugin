@@ -185,6 +185,20 @@ const memberPayload = (m: Member) => {
   return { body: sha(canonicalLineEndings(body)), leading: sha(canonicalLineEndings(m.leading)), fields };
 };
 
+/**
+ * DEV-16 B4a: one planning document's own content fingerprint, for a binding that is not an approval —
+ * the feature review record (feature-review.ts). Exactly the approval's member payload: the LF body,
+ * the LF leading text and the role's BOUND_FIELDS. Never the approval keys or `status` (so a
+ * re-approval of the same content does not change it), never the approver, never the upstream (each
+ * document is bound by its own value). `unreadable:<code>` when the file is not that role's document.
+ */
+export const DOCUMENT_CONTENT_ALGORITHM = "feature-review/document-content/v1";
+export function documentContentFingerprint(root: string, role: Role, path: string): string {
+  const l = loadMember(root, path, role);
+  if (!l.ok) return `unreadable:${l.reason.code}`;
+  return fingerprintPayload({ algorithm: DOCUMENT_CONTENT_ALGORITHM, role, ...memberPayload(l.m) });
+}
+
 /* ------------------------------------------------------- content fingerprint */
 
 export interface Content {
