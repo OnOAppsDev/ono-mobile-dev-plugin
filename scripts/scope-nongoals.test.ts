@@ -459,6 +459,34 @@ try {
       .replace(/\r?\n/g, "\r\n").replace(/(\*\*Non-goals:\*\*[^\r]*)\r\n/, "$1\r\r\n");
     const dB = EA.deriveScope(Buffer.from(inputB), validateBugWorkPlan(Buffer.from(inputB)) as any);
     check("E-31 a Non-goals line ending in a lone CR on a CRLF plan: the non-goal is read, its file excluded from scope", dB.unreadable === null && JSON.stringify(dB.non_goal_paths) === JSON.stringify([BANNER]) && !paths(dB).includes(BANNER) && paths(dB).includes(MAIN), JSON.stringify([dB.unreadable, dB.non_goal_paths, paths(dB)]));
+    // 0.9.6 B-S2-1 (independent review): HTML comments may not hide or forge scope data. The validator reads the
+    // plan with its comments in place, the scope without them; where the two name different paths the scope is
+    // unreadable (fail closed), so the cycle cannot be approved and no edit is allowed.
+    const PAY = "app/src/main/java/com/acme/payments/PaymentGateway.kt";
+    const decoyRow = FIX.replace("| id | description |", `<!-- -->| T1 | x | android | \`${PAY}\` | — | S | y |\n\n| id | description |`);
+    const vRow = validateBugWorkPlan(Buffer.from(decoyRow)) as any;
+    const dRow = EA.deriveScope(Buffer.from(decoyRow), vRow);
+    check("E-32 a comment-prefixed decoy task row: valid to the validator, unreadable to the scope (never in scope as T1's files)", vRow.ok === true && /HTML comments/.test(dRow.unreadable ?? "") && /T1's files touched/.test(dRow.unreadable ?? ""), JSON.stringify([vRow.errors, dRow.unreadable]));
+    const rRow = repo(decoyRow);
+    const aRow = EA.approveCycle({ root: rRow.root, work: W, by: "dana" }) as any;
+    check("E-32 …the cycle cannot be approved on it (PLAN_UNREADABLE) and the hook-facing check never allows the decoy file", aRow.ok === false && aRow.code === "PLAN_UNREADABLE" && CHECK(rRow, PAY).decision !== "allow", JSON.stringify([aRow.code, CHECK(rRow, PAY).decision]));
+    // A decoy Fix Design before a commented-out real one — each scope input checked on its own.
+    const realNg = FIX.replace("- **Non-goals:** coupon validation, cart badge, tax rounding.", `- **Non-goals:** leave \`${BANNER}\` alone.`);
+    const decoyFd = (ng: string, aff: string) => realNg.replace("## Fix Design\n", `<!---->## Fix Design\n\n- **Root-cause fix:** x\n- **Minimal change surface:** x\n- **Affected files / areas:** ${aff}\n- **Non-goals:** ${ng}\n- **No unrelated refactoring:** x\n- **Risks:** x\n\n<!--\n## Fix Design\n`).replace("\n## Verification Strategy", "\n-->\n## Verification Strategy");
+    const fdNg = decoyFd("none.", `\`${MAIN}\``);
+    const dNg = EA.deriveScope(Buffer.from(fdNg), validateBugWorkPlan(Buffer.from(fdNg)) as any);
+    check("E-33 a decoy Fix Design whose only difference is an empty non-goal list: unreadable (the non-goal is never dropped)", validateBugWorkPlan(Buffer.from(fdNg)).ok && /Non-goals/.test(dNg.unreadable ?? ""), JSON.stringify(dNg.unreadable));
+    const fdAff = decoyFd(`leave \`${BANNER}\` alone.`, `\`${MAIN}\`, \`${PAY}\``);
+    const dAff = EA.deriveScope(Buffer.from(fdAff), validateBugWorkPlan(Buffer.from(fdAff)) as any);
+    check("E-33b a decoy Fix Design whose only difference is an extra affected file: unreadable (the file never enters scope)", validateBugWorkPlan(Buffer.from(fdAff)).ok && /affected files/.test(dAff.unreadable ?? ""), JSON.stringify(dAff.unreadable));
+    // The template's own comments (prose, and the example cycle inside a fenced block) change nothing.
+    const TPL = readFileSync(join(REPO_ROOT, "templates/bug-work-plan-template.md"), "utf-8");
+    const tasksComment = /\n(<!-- Cycle 1\.[^\n]*-->)\n/.exec(TPL)![1];
+    const cyclesComment = /\n(<!--\nAppend-only\.[\s\S]*?\n-->)\n/.exec(TPL)![1];
+    const withTpl = FIX.replace("## Tasks\n", `## Tasks\n\n${tasksComment}\n`).replace(/## Fix Cycles\n([\s\S]*?)\n## /, (m0, body) => `## Fix Cycles\n${body}\n${cyclesComment}\n\n## `);
+    const dTpl = EA.deriveScope(Buffer.from(withTpl), validateBugWorkPlan(Buffer.from(withTpl)) as any);
+    const dBase = EA.deriveScope(Buffer.from(FIX), validateBugWorkPlan(Buffer.from(FIX)) as any);
+    check("E-34 a plan carrying the template's comments: readable, and exactly the scope of the same plan without them", withTpl.includes("Append-only.") && withTpl.includes("<!-- Cycle 1.") && validateBugWorkPlan(Buffer.from(withTpl)).ok && dTpl.unreadable === null && JSON.stringify(dTpl.scope) === JSON.stringify(dBase.scope), JSON.stringify([dTpl.unreadable, paths(dTpl), paths(dBase)]));
   }
 
   check("R-1 the suite is registered", /"scope-nongoals"/.test(readFileSync(join(HERE, "check.ts"), "utf-8")));

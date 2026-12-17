@@ -160,6 +160,33 @@ function loadPlan(root: string, key: string) {
 }
 
 /**
+ * 0.9.6 (B-S2-1, independent review): the validator reads the plan with its HTML comments in place; the scope
+ * reads it with them removed. Where the two readings name different paths — a task row's files, the Fix
+ * Design's non-goals or affected files, or the cycle's changed ones — a comment is hiding or forging scope
+ * data, so the scope is unreadable (fail closed) instead of following either reading. A plan whose comments
+ * hold only prose (the template's) reads the same both ways.
+ */
+function commentDisagreement(raw: string, text: string, fixDesign: string, block: string, cycle: number, tasks: string[], v: Record<string, any>): string | null {
+  const paths = (t: string | null) => [...new Set(backticked(t ?? "").map((p) => scopePath(p) ?? `?${p}`))].sort().join("\n");
+  const files = (fs: string[] | undefined) => [...new Set((fs ?? []).map((p) => scopePath(p) ?? `?${p}`))].sort().join("\n");
+  const differs: string[] = [];
+  const rawFix = section(raw, "Fix Design");
+  if (paths(labelledBlock(rawFix, "Non-goals")) !== paths(labelledBlock(fixDesign, "Non-goals"))) differs.push("the Fix Design's Non-goals");
+  if (paths(labelled(rawFix, "Affected files / areas")) !== paths(labelled(fixDesign, "Affected files / areas"))) differs.push("the Fix Design's affected files");
+  if (cycle > 1) {
+    const rawBlock = cycleBlock(raw, cycle);
+    if (paths(labelledBlock(rawBlock, "Changed non-goals")) !== paths(labelledBlock(block, "Changed non-goals"))) differs.push(`Cycle ${cycle}'s Changed non-goals`);
+    if (paths(labelled(rawBlock, "Changed affected files / areas")) !== paths(labelled(block, "Changed affected files / areas"))) differs.push(`Cycle ${cycle}'s changed affected files`);
+  }
+  const validated = v.tasks as Array<{ id: string; cycle: number; files?: string[] }>;
+  for (const id of tasks) {
+    const want = validated.find((t) => t.id === id && t.cycle === cycle)?.files;
+    if (files(want) !== files(filesFromCell(rowCells(text, id, "bug")?.["files touched"]))) differs.push(`${id}'s files touched`);
+  }
+  return differs.length ? `the plan reads differently with and without its HTML comments (${differs.join("; ")}) — remove the comment that hides or adds scope data` : null;
+}
+
+/**
  * The approvable scope of the plan's current fix cycle — deterministic, from the plan alone.
  *
  * DEV-47: the plan is read in its LF form (canonicalLineEndings — CRLF as LF, nothing else), so an
@@ -169,7 +196,8 @@ function loadPlan(root: string, key: string) {
  * of an empty non-goal list silently letting a path a non-goal names into scope.
  */
 export function deriveScope(buf: Buffer, v: Record<string, any>) {
-  const text = canonicalLineEndings(buf).toString("utf-8").replace(/<!--[\s\S]*?-->/g, "");
+  const raw = canonicalLineEndings(buf).toString("utf-8");
+  const text = raw.replace(/<!--[\s\S]*?-->/g, "");
   const cycle = v.frontmatter.fix_cycle as number;
   const tasks = (v.tasks as Array<{ id: string; cycle: number }>).filter((t) => t.cycle === cycle).map((t) => t.id);
   const fixDesign = section(text, "Fix Design");
@@ -179,7 +207,7 @@ export function deriveScope(buf: Buffer, v: Record<string, any>) {
     : labelledBlock(fixDesign, "Non-goals") === null ? "the Fix Design's Non-goals cannot be read"
     : cycle > 1 && block === "" ? `the plan's Cycle ${cycle} section cannot be read`
     : cycle > 1 && labelledBlock(block, "Changed non-goals") === null ? `Cycle ${cycle}'s Changed non-goals cannot be read`
-    : null;
+    : commentDisagreement(raw, text, fixDesign, block, cycle, tasks, v);
   // 0.9.5 (DEV-26.1): a non-goal is its whole item — the lead-in and every nested bullet. Before,
   // only the lead-in line was read, so a path named in a nested bullet could stay in scope. Only
   // backticked repository paths exclude anything (`backticked` below); prose never does.

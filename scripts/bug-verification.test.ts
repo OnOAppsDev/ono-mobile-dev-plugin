@@ -441,7 +441,8 @@ try {
       // 2026-12-15, 0.9.6 — re-pinned on purpose (DEV-16 B3b, owner-authorised): when no bug task is in progress, checkEdit asks feature-edit-gate.ts for the feature verdict (ask, or deny for an identified run whose planning is not approved and current — never allow). Bug scope, approvals, records and verdicts are unchanged (edit-approval.test.ts, scope-nongoals.test.ts, feature-edit-gate.test.ts F24).
       // Re-pinned for 0.9.6 DEV-42 (2026-12-16): the comparison-time compatibility for 0.9.4 Windows cycle approvals (legacyScopeCompat, compat in status/check); edit-approval-compat.test.ts (U1–U6) pins it.
       // 2026-12-17, 0.9.6 — re-pinned on purpose (scope integrity, owner-authorised release blocker): deriveScope reads the validated plan's task rows as a bug plan's (rowCells(…, "bug")), never re-typing it from a second frontmatter parse. scope-nongoals.test.ts E-30/E-31 pin it.
-      "scripts/edit-approval.ts": "0882acf04a68ff39029b7231c87f1f7723cc1e4af8d9110710ed6eeab36ac9a4",
+      // 2026-12-17, 0.9.6 — re-pinned on purpose (B-S2-1, owner-authorised release fix): deriveScope compares the plan read with and without its HTML comments (commentDisagreement) and is PLAN_UNREADABLE when they name different paths. scope-nongoals.test.ts E-32…E-34 pin it.
+      "scripts/edit-approval.ts": "db4c2109c9190ac0462191cba66ef5ce9511f1be6bc285f7d0ebc0cb78916e23",
       "agents/feature-implementer.md": "052fec8ac10f83b1b78a94eca52a0260be977fcd4c92c629db91fd66d7b49991",
     };
     for (const [f, h] of Object.entries(PINS)) check(`41 ${f} is unchanged (P0.3 and the shared implementer)`, sha(readFileSync(join(REPO_ROOT, f))) === h);

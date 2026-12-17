@@ -6,6 +6,8 @@
  * context (bug-implementation.ts), `/analyze-bug`'s plan check and cycle append (analyze-bug.ts) and the
  * task rows (task-resume.ts) — find sections through these functions, so a heading the validator
  * accepts is the heading every reader finds, and a heading it rejects is found by none.
+ * (Headings only: HTML comments are compared separately by the code-edit scope — edit-approval.ts
+ * commentDisagreement — and a disagreement there is PLAN_UNREADABLE.)
  *
  *   heading line    `#{1,6}`, then whitespace, then the text; trailing whitespace and a closing run of
  *                   `#` are not part of the text (`## Fix Design `, `## Fix Design ##` and
