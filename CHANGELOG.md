@@ -9,7 +9,12 @@ version below is the plugin's own `version` in
 
 ## [Unreleased]
 
-0.9.6 in progress, not released. DEV-16 (Feature Flow approval), packages B1 (the foundation), B2 (the planning approval chain) and B3a (the implementation gate).
+## [0.9.6] - 2026-12-17
+
+Stability and reliability: content-bound Feature Flow approvals (DEV-16: the planning approval chain, the implementation and code-edit gates, the feature review and the QA handoff approval), open questions enforced at the approvals, the QA handoff and the release (DEV-41), cross-platform Bug Flow plan parsing and enforcement integrity (DEV-46, DEV-47), 0.9.4 Windows approval compatibility (DEV-42), canonical Bug Flow decision calls (DEV-44) and the pre-release fixes from the independent review. Known limitations and the items moved to 0.9.7 are listed under Limits.
+
+### Compatibility
+- **Guardian:** no Guardian change is required. With the released Guardian (0.9.2 or 0.9.3) every existing workflow works and every new decision call is fail-safe: it is asked, or (Guardian 0.9.2 in auto mode) refused with a route, and never auto-approved. Protecting the feature approval fields and prompting for question decisions are part of a future Guardian integration contract.
 
 ### Added
 - **Feature implementation gate** (DEV-16 B3a with DEV-41's task-level question gate; `scripts/feature-task-gate.ts`, [`docs/task-state-contract.md`](docs/task-state-contract.md) § *Feature work: direct invocation*). `task-state.ts` now checks feature work itself, as it has checked bug work since 0.9.5:
