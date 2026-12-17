@@ -444,7 +444,13 @@ function trackedAtHead(root: string, rel: string): boolean {
     execFileSync("git", ["-C", root, "cat-file", "-e", `HEAD:${rel}`], { stdio: "ignore" });
     return true;
   } catch {
-    return false;
+    // 0.9.6 (F4): a questions file committed earlier on this history and then deleted — even by a committed
+    // deletion — is missing, never "no questions". Deleting it never clears its questions.
+    try {
+      return execFileSync("git", ["-C", root, "log", "-1", "--format=%H", "HEAD", "--", rel], { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] }).trim() !== "";
+    } catch {
+      return false;
+    }
   }
 }
 
@@ -468,7 +474,7 @@ export function questionsGate(root: string, slug: string, stage: string, opts: {
   // B3a: a task start, resume or completion authorises work — sign-off strictness without an approving kind.
   const signOff = opts.signOff ?? approving !== null;
   if (p.state === "none") {
-    if (trackedAtHead(root, p.path)) return { ...base, ok: false, file: "missing", reasons: [{ code: "QUESTIONS_MISSING", message: `${p.path} is tracked at HEAD but missing from the working tree — restore it (git checkout -- ${p.path}); deleting it never clears its questions` }] };
+    if (trackedAtHead(root, p.path)) return { ...base, ok: false, file: "missing", reasons: [{ code: "QUESTIONS_MISSING", message: `${p.path} was committed on this branch's history but is missing from the working tree — restore it (git checkout -- ${p.path}, or from the last commit that has it); deleting it, even in a commit, never clears its questions` }] };
     return { ...base, ok: true, file: "none" };
   }
   if (p.state === "unmanaged") {
@@ -509,7 +515,12 @@ export function questionsGate(root: string, slug: string, stage: string, opts: {
       if (q.status === "open") reasons.push({ code: "QUESTIONS_BLOCKING", id: q.id, message: `${q.id} is open and needed before ${q.needed_before.join(", ")}: ${q.question}` });
       if (q.status === "accepted") {
         if (q.accepted_hash !== qh) reasons.push({ code: "QUESTION_ACCEPTANCE_STALE", id: q.id, message: `${q.id} changed after its risk was accepted — the acceptance no longer covers it; it counts as open` });
-        else if (!(q.scope.length ? q.scope : q.needed_before).some((s) => blocks(s, stage) || s === stage)) reasons.push({ code: "QUESTIONS_BLOCKING", id: q.id, message: `${q.id}'s accepted risk is scoped to ${q.scope.join(", ")}, which does not cover ${stage}` });
+        else {
+          // 0.9.6 (F1): an acceptance covers only the stages it names. Every stage this question is needed
+          // before that gates the current one must be in its scope — accepting for design never clears release.
+          const uncovered = q.scope.length ? q.needed_before.filter((s) => blocks(s, stage) && !q.scope.includes(s)) : [];
+          if (uncovered.length) reasons.push({ code: "QUESTIONS_BLOCKING", id: q.id, message: `${q.id}'s accepted risk is scoped to ${q.scope.join(", ")}, which does not cover ${uncovered.join(", ")} (needed before ${stage})` });
+        }
       }
     }
     // Incorporation (sign-off only): an answer that changes a document must be in it.
@@ -644,6 +655,9 @@ function mutate(req: WriteRequest, op: string, fn: (p: Extract<Parsed, { state: 
     if (p.state === "unmanaged") return refuse("QUESTIONS_UNMANAGED", `${p.path} is not a managed questions file (${p.reason}) — import it first (import --propose); nothing was written`);
     if (p.state === "invalid") return refuse("QUESTIONS_INVALID", `${p.path} is not valid (${p.reasons.map((x) => x.message).join("; ")}) — nothing was written`, { reasons: p.reasons });
     if (p.state === "none" && !opts.create) return refuse("QUESTIONS_NONE", `${p.path} does not exist — add a question first`);
+    // 0.9.6 (F2): a write re-renders the file from its records, so it would drop unfiled items — and with them
+    // the QUESTIONS_UNFILED block and their text. Refuse until they are classified (import keeps them verbatim).
+    if (p.state === "managed" && p.unfiled.length) return refuse("QUESTIONS_UNFILED", `${p.unfiled.length} unfiled item(s) in ${p.path} (lines ${p.unfiled.map((u) => u.line).join(", ")}) — classify them first: feature-questions.ts import --propose --feature ${req.feature}; nothing was written`, { lines: p.unfiled.map((u) => u.line), route: `feature-questions.ts import --propose --feature ${req.feature}` });
     const got = fn(p.state === "managed" ? p : null, today(req.date), req.by as string);
     if (!("write" in got)) return got;
     const eol = p.state === "managed" ? p.eol : "\n";

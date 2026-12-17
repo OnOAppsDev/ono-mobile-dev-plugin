@@ -18,7 +18,8 @@
  */
 
 import { realpathSync } from "fs";
-import { resolveFeatureDocs } from "./feature-docs.ts";
+import { resolveFeatureDocs, type FeatureDoc } from "./feature-docs.ts";
+import { verifyFeatureApproval } from "./feature-approval.ts";
 import { questionsGate, questionsPath } from "./feature-questions.ts";
 import { writeStdout } from "./write-output.ts";
 
@@ -36,7 +37,11 @@ export function releaseQuestionsGate(root: string, features: string[]): Record<s
       checked.push({ feature: f, ok: false, questions_file: questionsPath(f), file: null });
       continue;
     }
-    const g = questionsGate(docs.root, f, "release", { signOff: true, docs: { fa: docs.fa?.buf ?? null, dd: docs.dd?.buf ?? null, plan: [docs.devPlan?.buf ?? null, docs.tb?.buf ?? null] } });
+    // 0.9.6 (F5): an answer counts as incorporated only in a document whose approval verifies for its current
+    // content (feature-questions contract) — a token added to a document after its approval does not count.
+    const approved = (kind: "feature-analysis" | "dd" | "feature-plan", d: FeatureDoc | null) => d !== null && verifyFeatureApproval(docs.root, kind, d.abs).status === "approved";
+    const planOk = approved("feature-plan", docs.tb);
+    const g = questionsGate(docs.root, f, "release", { signOff: true, docs: { fa: approved("feature-analysis", docs.fa) ? docs.fa!.buf : null, dd: approved("dd", docs.dd) ? docs.dd!.buf : null, plan: planOk ? [docs.devPlan?.buf ?? null, docs.tb?.buf ?? null] : [null, null] } });
     for (const r of g.reasons) blockers.push({ code: r.code, feature: f, message: `${questionsPath(f)}: ${r.message}`, ...(r.id ? { id: r.id } : {}) });
     checked.push({ feature: f, ok: g.ok, questions_file: questionsPath(f), file: (g as { file?: string }).file ?? null });
   }

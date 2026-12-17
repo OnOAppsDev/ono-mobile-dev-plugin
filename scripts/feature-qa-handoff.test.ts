@@ -21,6 +21,7 @@ import * as Q from "./feature-questions.ts";
 import * as RG from "./feature-release-gate.ts";
 import { readinessCheck } from "./pr-readiness.ts";
 import { withFeatureLock } from "./lifecycle-lock.ts";
+import { approveWritten } from "./feature-fixture.ts";
 import { FEATURE, FIGMA, CODE1, CODE2, PLAN, TB, DD, featureRepo, implement, git, put, reviewInput, tmpRoot, figmaEvidence, readText, type FeatureRepo } from "./feature-fixture.ts";
 
 const HERE = import.meta.dirname ?? __dirname;
@@ -304,6 +305,48 @@ try {
     check("B4b-38 PR readiness still only warns (the PR is not the release) and names the release gate", (rd.warnings ?? []).some((w: any) => w.code === "QUESTIONS_BEFORE_RELEASE" && /feature-release-gate/.test(w.message)), show(rd));
     const relCmd = readFileSync(join(REPO_ROOT, "commands/prepare-mobile-release.md"), "utf-8");
     check("B4b-39 /prepare-mobile-release runs the release questions gate for every feature, and no_go is a blocking no-go", relCmd.includes("scripts/feature-release-gate.ts\" --root") && /`no_go` → a blocking no-go/.test(relCmd));
+    // 0.9.6 F1 (independent review): an acceptance covers only the stages it names — accepting a question
+    // needed before design and release, scoped to design, never clears the release.
+    const sc = ready("rel-scope");
+    qAdd(sc.root, "design,release");
+    const accD = Q.acceptQuestion({ root: sc.root, feature: FEATURE, by: "Dana", id: "Q1", reason: "design can proceed", assumption: "five minutes", scope: "design", expect: qHash(sc.root, "Q1") } as any);
+    check("R96-F1 accepted with --scope design: the design boundary passes", accD.ok === true && Q.questionsGate(sc.root, FEATURE, "design", { signOff: true }).ok === true, show(accD));
+    const gs = gate(sc.root);
+    check("R96-F1 …but the release gate is no_go (release is not in the acceptance's scope)", gs.status === "no_go" && gs.blockers.some((b: any) => b.code === "QUESTIONS_BLOCKING" && b.id === "Q1" && /does not cover release/.test(b.message)), show(gs));
+    const scAll = ready("rel-scope-all");
+    qAdd(scAll.root, "design,release");
+    Q.acceptQuestion({ root: scAll.root, feature: FEATURE, by: "Dana", id: "Q1", reason: "accepted for both", assumption: "five minutes", scope: "design,release", expect: qHash(scAll.root, "Q1") } as any);
+    check("R96-F1 accepted with --scope design,release: the release gate passes", gate(scAll.root).status === "pass", show(gate(scAll.root)));
+
+    // 0.9.6 F2: a routine write never discards unfiled items (their block and their text); import still works.
+    const uf = ready("rel-unfiled");
+    qAdd(uf.root, "release");
+    const qp = Q.questionsPath(FEATURE);
+    const NOTE = "TODO ask legal whether store screenshots need sign-off before release";
+    put(uf.root, qp, readText(uf.root, qp).replace(/\n*$/, "\n") + "\n" + NOTE + "\n");
+    const w2 = Q.addQuestion({ root: uf.root, feature: FEATURE, by: "Boris", question: "Another question?", group: "product", needed_before: "release", source: "spec" } as any);
+    check("R96-F2 a write while an unfiled item exists is refused (QUESTIONS_UNFILED) and the text is kept", w2.ok === false && w2.code === "QUESTIONS_UNFILED" && readText(uf.root, qp).includes(NOTE), show(w2));
+    check("R96-F2 …and the release gate still blocks on it", gate(uf.root).blockers.some((b: any) => b.code === "QUESTIONS_UNFILED"), show(gate(uf.root)));
+    const prop = Q.importProposal(uf.root, FEATURE) as any;
+    check("R96-F2 the remedy route (import --propose) still lists the item", prop.ok === true && prop.items.some((it: any) => it.text === NOTE), show(prop));
+
+    // 0.9.6 F5: an answer counts as incorporated only in a document whose approval verifies.
+    const tk = featureRepo(TMP, "rel-token");
+    Q.addQuestion({ root: tk.root, feature: FEATURE, by: "Boris", question: "Code validity window?", group: "product", needed_before: "design", source: "spec" } as any);
+    const ans = Q.answerQuestion({ root: tk.root, feature: FEATURE, by: "Dana", id: "Q1", answer: "Ten minutes.", via: "stakeholder", impact: "dd", expect: qHash(tk.root, "Q1") } as any) as any;
+    put(tk.root, DD, readText(tk.root, DD).replace(/\n*$/, "\n") + `\n- Code valid 10 min. ${ans.token}\n`);
+    const gt = gate(tk.root);
+    check("R96-F5 a token added to the DD after its approval does not count: no_go (QUESTION_NOT_INCORPORATED)", ans.ok === true && gt.status === "no_go" && gt.blockers.some((b: any) => b.code === "QUESTION_NOT_INCORPORATED"), show(gt));
+    approveWritten(tk.root, { dd: "approved", tb: "approved", plan: "approved" }, "dana", { assess: "the answer is recorded; nothing else changes" });
+    const gt2 = gate(tk.root);
+    check("R96-F5 the DD (and the plan) re-approved with the token: the release gate passes", gt2.status === "pass", show(gt2));
+    // 0.9.6 F4: committing the deletion of the questions file never clears its questions.
+    const del = ready("rel-deleted");
+    qAdd(del.root, "release");
+    git(del.root, "add", "-A"); git(del.root, "commit", "-qm", "questions");
+    git(del.root, "rm", "-q", Q.questionsPath(FEATURE)); git(del.root, "commit", "-qm", "drop questions");
+    const gd = gate(del.root);
+    check("R96-F4 a committed deletion of the questions file: the release gate is no_go (QUESTIONS_MISSING), never \"no questions\"", gd.status === "no_go" && gd.blockers.some((b: any) => b.code === "QUESTIONS_MISSING"), show(gd));
   }
 } finally {
   rmSync(TMP, { recursive: true, force: true });

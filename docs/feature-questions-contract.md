@@ -105,7 +105,7 @@ Free text placed by a person.
 - **Every decision** (`answer`, `accept`, `withdraw`, `reopen`, `clear-mandatory`) carries `--expect <question_hash>` of the question as shown. A different hash is `QUESTION_CHANGED`; nothing is written.
 - **`answer`** needs `--by` (the person who answered, a plain identity), `--via` and `--impact`; `--via verified` needs `--evidence`. Claude never records a stakeholder or decision answer without a named person in the chat.
 - **`accept`** needs `--reason`, `--assumption`, optionally `--scope` (a subset of the question's stages). A **mandatory** question is never accepted (`QUESTION_NOT_ACCEPTABLE`). It is resolved by an answer or a person's withdrawal.
-  - **An accepted risk satisfies only this question's gate, for its scope.** It never satisfies an approval, security, implementation, readiness or any other requirement: no other gate reads question state.
+  - **An accepted risk satisfies only this question's gate, for its scope.** The scope covers exactly the stages it names (0.9.6, F1): a question needed before `design` and `release`, accepted with `--scope design`, still blocks the release until it is answered, withdrawn or accepted for `release` too. It never satisfies an approval, security, implementation, readiness or any other requirement: no other gate reads question state.
 - **`clear-mandatory`** is a separate person's decision, bound to the question including `mandatory: true`, with its reason in the history.
 - **A changed question never inherits an acceptance.** The question text, `needed_before` or `mandatory` changed after acceptance: `accepted_hash` no longer matches, `QUESTION_ACCEPTANCE_STALE`, blocking again.
 - **Operational, no decision:** `add`, `asked`, `note`, `import` (after the developer confirms the list in the chat).
@@ -116,10 +116,14 @@ The gate is a library call (`questionsGate`), so it takes no lock and runs under
 
 | Situation | At an approval (sign-off) | Before generating the Design or breakdown |
 |---|---|---|
-| No file, path not tracked at HEAD | pass | pass |
-| File tracked at HEAD, missing from the working tree | `QUESTIONS_MISSING` | `QUESTIONS_MISSING` |
+| No file, and the path was never committed on this branch's history | pass | pass |
+| File committed on this branch's history (at HEAD or earlier), missing from the working tree — including a committed deletion (0.9.6, F4) | `QUESTIONS_MISSING` | `QUESTIONS_MISSING` |
 | Unmanaged file | `QUESTIONS_UNMANAGED`: import first | warning |
 | Unfiled items | `QUESTIONS_UNFILED` (lines): classify first | warning |
+
+**Writes and unfiled items (0.9.6, F2).** Every write helper (`add`, `answer`, `accept`, `withdraw`, `reopen`, `note`, …) refuses with `QUESTIONS_UNFILED` while the file has unfiled items, and writes nothing: a write re-renders the file from its records and would otherwise drop them. `import --propose` / `import` classify them and keep their text verbatim under `## Notes`.
+
+**Incorporation at the release (0.9.6, F5).** `feature-release-gate.ts` reads an answer's token only from a planning document whose approval verifies for its current content; a token added after the approval does not count until the document is approved again.
 | Invalid file or record | `QUESTIONS_INVALID` (ID, line) | `QUESTIONS_INVALID` |
 | Open question at or before this stage | `QUESTIONS_BLOCKING` | `QUESTIONS_BLOCKING` |
 | Accepted, but the question changed / scope does not cover the stage | `QUESTION_ACCEPTANCE_STALE` / `QUESTIONS_BLOCKING` | same |
@@ -152,6 +156,6 @@ The gate is a library call (`questionsGate`), so it takes no lock and runs under
 
 - **Dev 0.9.5:** no question model; the file is a plain team document.
 - **Guardian 0.9.2:**
-  - text its closer appends becomes unfiled items, so the approvals refuse with the import route, while tasks continue;
+  - text its closer appends becomes unfiled items, so the approvals, the task gate and the question helpers refuse with the import route until it is classified;
   - `resume-state.sh` ignores the file;
   - the human-only prompt for `accept`, blocking `withdraw` and `clear-mandatory` arrives with G10 (B6). Until then a person's decision is enforced by the helper's required arguments and `--expect`, not by a Guardian prompt.

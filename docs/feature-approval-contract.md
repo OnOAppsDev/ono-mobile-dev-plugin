@@ -324,6 +324,7 @@ The handoff is written by `/create-dev-qa-notes <feature>` as a draft. It reache
 - `fields`: `feature`, `platform`, `device_type`, `dd_link`, `task_breakdown_link`. Excluded: `generated_by`, `date`, `status` and the approval keys.
 - `upstream`: the plan set's content fingerprint.
 - `evidence`: the review record's `findings_fingerprint` and `scope_fingerprint` (the reviewed code), the task state (sha256 of the canonical store), the Major finding ids (`M-<12 hex>` of each finding's content), and the accepted question risks needed by the handoff (`Q<n>@sha256(reason)`).
+- **The reviewed code, not the current code (known limitation, 0.9.7).** The handoff binds the review record's `scope_fingerprint`. A code change after the approval leaves the handoff `ready-for-qa` until the review is recorded again; the review itself becomes stale, so PR readiness blocks with `REVIEW_STALE` until the code is reviewed again.
 - `acknowledged_majors` is bound through the evidence: on a current approval it must be exactly the Major ids, or the approval is `invalid` (`HANDOFF_ACK_MISMATCH`).
 
 **Preconditions** (each refuses on its own, nothing written):
