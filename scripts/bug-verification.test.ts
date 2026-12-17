@@ -440,7 +440,8 @@ try {
       // 2026-12-14, 0.9.6 — re-pinned on purpose (DEV-47.2, owner-authorised): section() and cycleBlock() find sections through the validator's own heading grammar (plan-sections.ts) — a heading the validator accepts is read, a fenced heading is not one, a missing or duplicated section reads as "" (unreadable). Verdicts on plain headings are unchanged; scope-nongoals.test.ts E-17…E-29 and G-1…G-6 pin the behaviour.
       // 2026-12-15, 0.9.6 — re-pinned on purpose (DEV-16 B3b, owner-authorised): when no bug task is in progress, checkEdit asks feature-edit-gate.ts for the feature verdict (ask, or deny for an identified run whose planning is not approved and current — never allow). Bug scope, approvals, records and verdicts are unchanged (edit-approval.test.ts, scope-nongoals.test.ts, feature-edit-gate.test.ts F24).
       // Re-pinned for 0.9.6 DEV-42 (2026-12-16): the comparison-time compatibility for 0.9.4 Windows cycle approvals (legacyScopeCompat, compat in status/check); edit-approval-compat.test.ts (U1–U6) pins it.
-      "scripts/edit-approval.ts": "7a28e8484d3781301328b57f03e54e2ee75b9ca1b1fe5feb0626b1b9a57d07e2",
+      // 2026-12-17, 0.9.6 — re-pinned on purpose (scope integrity, owner-authorised release blocker): deriveScope reads the validated plan's task rows as a bug plan's (rowCells(…, "bug")), never re-typing it from a second frontmatter parse. scope-nongoals.test.ts E-30/E-31 pin it.
+      "scripts/edit-approval.ts": "0882acf04a68ff39029b7231c87f1f7723cc1e4af8d9110710ed6eeab36ac9a4",
       "agents/feature-implementer.md": "052fec8ac10f83b1b78a94eca52a0260be977fcd4c92c629db91fd66d7b49991",
     };
     for (const [f, h] of Object.entries(PINS)) check(`41 ${f} is unchanged (P0.3 and the shared implementer)`, sha(readFileSync(join(REPO_ROOT, f))) === h);

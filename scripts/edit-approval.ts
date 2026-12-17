@@ -199,7 +199,8 @@ export function deriveScope(buf: Buffer, v: Record<string, any>) {
     if (!e.sources.includes(source)) e.sources.push(source);
     sources.set(p, e);
   };
-  for (const id of tasks) for (const f of filesFromCell(rowCells(text, id)?.["files touched"])) add(f, "file", `${id} files touched`);
+  // The plan was validated as a Bug Work Plan (v): its rows are read as one, never re-typed from this text.
+  for (const id of tasks) for (const f of filesFromCell(rowCells(text, id, "bug")?.["files touched"])) add(f, "file", `${id} files touched`);
   for (const f of backticked(labelled(fixDesign, "Affected files / areas"))) add(f, "file", "Fix Design affected files");
   if (block) for (const f of backticked(labelled(block, "Changed affected files / areas"))) add(f, "file", `Cycle ${cycle} changed affected files`);
   for (const [p, e] of [...sources]) {

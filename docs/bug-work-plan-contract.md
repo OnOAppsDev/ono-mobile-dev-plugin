@@ -454,6 +454,8 @@ There is no timestamp. **Scope:** the current cycle's `files touched`, the Fix D
 
 A heading the validator accepts is therefore read by every reader, and one it rejects is read by none. A 0.9.5 cycle approval recorded on a heading variant (whose scope 0.9.5 derived without the non-goals) no longer matches the scope derived now: it is `INVALID_APPROVAL` and the cycle is approved again; it never keeps the 0.9.5 scope.
 
+**The plan type is the validator's (0.9.6, scope integrity).** Every reader that holds a validated Bug Work Plan — the code-edit scope, the implementation and review context and the QA handoff check — reads the task rows of `## Tasks` and `## Fix Cycles` only, and never re-decides the plan type from another parse of its frontmatter. A table elsewhere in the plan is never a task source, whatever bytes the frontmatter carries.
+
 **Appending a fix cycle to a CRLF plan (0.9.6, DEV-47.1).** `append-cycle` reads an all-CRLF body (a `core.autocrlf` checkout) in its LF form and writes the result back all-CRLF, so the appended plan reads exactly as the same plan appended on LF and every earlier line keeps its bytes (history immutability is still checked on the file's own bytes). A body mixing LF and CRLF is not converted.
 
 **Cycle approval compatibility (0.9.6, DEV-42).** On Windows, 0.9.4 wrote the derived test-file entries of a cycle approval with `\` (`app\src\test\…\NameTest.kt`), and 0.9.5 derives them with `/`. Such a record would never match its unchanged scope again. The candidate keeps it valid through one comparison-time rule:

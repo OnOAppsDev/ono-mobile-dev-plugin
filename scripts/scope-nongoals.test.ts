@@ -26,6 +26,7 @@ import { writeTaskState, resumeTask } from "./task-state.ts";
 import { validateBugWorkPlan, labelledBlock } from "./bug-work-plan.ts";
 import { canonical } from "./qa-release-gate.ts";
 import { checkPlan } from "./analyze-bug.ts";
+import { rowCells, taskRowsText } from "./task-resume.ts";
 
 const HERE = import.meta.dirname ?? __dirname;
 const REPO_ROOT = dirname(HERE);
@@ -424,6 +425,40 @@ try {
       check("E-27 verification never rewrites a 0.9.5 record (bytes identical after every check)", bytes() === before && git(u.root, "status", "--porcelain") === "");
     }
     check("E-24 /analyze-bug's plan check gives the same problems and warnings on CRLF as on LF", canonical(lfc.problems ?? []) === canonical(crc.problems ?? []) && canonical((lfc.warnings ?? []).map((x: any) => x.path)) === canonical((crc.warnings ?? []).map((x: any) => x.path)) && (crc.warnings ?? []).some((x: any) => x.path === VM), JSON.stringify([lfc.problems, crc.problems]));
+  }
+
+  {
+    // 0.9.6 scope integrity (independent review, input C): the plan type is the validator's. A duplicate
+    // `work_type: feature` frontmatter line ending in a lone CR (\r\r\n) is unparseable to the validator,
+    // which accepts the plan as a bug plan; the scope's row reader must not re-type it as a feature from
+    // the canonicalised text and scan the whole document, taking a decoy table's T2 row into scope.
+    const FIX = readFileSync(join(HERE, "fixtures/bug-work-plans/bwp-cycle1.md"), "utf-8");
+    const DECOY = "app/src/main/java/com/acme/decoy/Decoy.kt";
+    const caseC = FIX.replace("work_type: bug\n", "work_type: bug\nwork_type: feature\r\n")
+      .replace("- [inference] Only the checkout total; the cart badge reads a separate subtotal.\n",
+        `- [inference] Only the checkout total; the cart badge reads a separate subtotal.\n\n| id | description | platform | files touched |\n|---|---|---|---|\n| T2 | decoy | android | \`${DECOY}\` |\n`)
+      .replace(/\r?\n/g, (m) => (m === "\r\n" ? "\r\r\n" : "\r\n"));
+    const vC = validateBugWorkPlan(Buffer.from(caseC)) as any;
+    const dC = EA.deriveScope(Buffer.from(caseC), vC);
+    check("E-30 setup: the validator accepts the crafted plan as a bug plan (the duplicate key is unparseable to it)", vC.ok === true, JSON.stringify(vC.errors));
+    check("E-30 the scope never takes a row outside the plan's Tasks section: the decoy T2 file is not in scope", !paths(dC).some((x: string) => /decoy/i.test(x)) && paths(dC).includes(MAIN), JSON.stringify(paths(dC)));
+    const realT2 = rowCells(caseC.replace(/\r\r\n/g, "\r\n").replace(/\r\n/g, "\n"), "T2", "bug");
+    check("E-30 a validated bug plan's rows are its Tasks rows whatever its frontmatter says (the caller's type wins)", realT2 !== null && !/decoy/i.test(realT2["files touched"] ?? "") && !/decoy/i.test(taskRowsText("---\nwork_type: feature\n---\n\n## Tasks\n\n| id |\n|---|\n| T1 |\n\n## Other\n\n| id | files touched |\n|---|---|\n| T2 | `Decoy.kt` |\n", "bug")), JSON.stringify(realT2));
+    const rc = repo(caseC);
+    const ac = EA.approveCycle({ root: rc.root, work: W, by: "dana" }) as any;
+    start(rc, "T1");
+    check("E-30 under the approval of that plan the hook-facing check never allows the decoy file", ac.ok === true && CHECK(rc, DECOY).decision === "ask" && !paths(JSON.parse(readFileSync(recPath(rc), "utf-8"))).some((x: string) => /decoy/i.test(x)), JSON.stringify([ac.code, CHECK(rc, DECOY).outcome]));
+
+    // Independent review, input B (kills D47-1): a CRLF plan whose Non-goals line ends in a lone CR, with a
+    // later nested `**Non-goals:** see above`. The scope reads the plan's LF form, so the non-goal is the
+    // Fix Design's own label and its file stays out of scope; reading the raw bytes would drop it.
+    const inputB = FIX
+      .replace(`- **Affected files / areas:** \`${MAIN}\``, `- **Affected files / areas:** \`${MAIN}\`, \`${BANNER}\``)
+      .replace("- **Non-goals:** coupon validation, cart badge, tax rounding.", `- **Non-goals:** leave \`${BANNER}\` alone.`)
+      .replace("- **Risks:** stacked coupons [inference]; covered by the regression test.", "- **Risks:** stacked coupons [inference]; covered by the regression test.\n  **Non-goals:** see above")
+      .replace(/\r?\n/g, "\r\n").replace(/(\*\*Non-goals:\*\*[^\r]*)\r\n/, "$1\r\r\n");
+    const dB = EA.deriveScope(Buffer.from(inputB), validateBugWorkPlan(Buffer.from(inputB)) as any);
+    check("E-31 a Non-goals line ending in a lone CR on a CRLF plan: the non-goal is read, its file excluded from scope", dB.unreadable === null && JSON.stringify(dB.non_goal_paths) === JSON.stringify([BANNER]) && !paths(dB).includes(BANNER) && paths(dB).includes(MAIN), JSON.stringify([dB.unreadable, dB.non_goal_paths, paths(dB)]));
   }
 
   check("R-1 the suite is registered", /"scope-nongoals"/.test(readFileSync(join(HERE, "check.ts"), "utf-8")));

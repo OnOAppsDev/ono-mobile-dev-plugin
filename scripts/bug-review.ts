@@ -236,7 +236,7 @@ export function reviewContext(req: { root: string; work: string }): Record<strin
     const t = state.tasks[id] ?? {};
     return {
       id,
-      cells: rowCells(text, id),
+      cells: rowCells(text, id, "bug"),
       state: t.state ?? "unrecorded",
       filesChanged: t.filesChanged ?? [],
       acceptanceCriteria: t.acceptanceCriteria ?? [],

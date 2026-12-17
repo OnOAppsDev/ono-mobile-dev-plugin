@@ -229,7 +229,7 @@ export function bugGate(req: GateRequest): Record<string, any> {
 
   // The task: a row of the current fix cycle only, read by task-state's own parser.
   const text = buf.toString("utf-8");
-  const rows = parseBreakdown(taskRowsText(text));
+  const rows = parseBreakdown(taskRowsText(text, "bug"));
   const current = fm.fix_cycle as number;
   let task: Record<string, unknown> | null = null;
   if (req.task !== undefined) {
@@ -243,7 +243,7 @@ export function bugGate(req: GateRequest): Record<string, any> {
     if (planTask.cycle < current) {
       return stop("BUG_TASK_NOT_CURRENT", `task ${req.task} belongs to fix cycle ${planTask.cycle}, which is history — the current cycle is ${current} (${currentIds.join(", ")})`, { ...withIntake, tasks: currentIds });
     }
-    const cells = rowCells(text, req.task) ?? {};
+    const cells = rowCells(text, req.task, "bug") ?? {};
     task = {
       id: row.id,
       fingerprint: row.fingerprint,

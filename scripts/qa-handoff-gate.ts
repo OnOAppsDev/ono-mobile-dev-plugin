@@ -265,7 +265,7 @@ export function handoffCheck(req: Request): Record<string, any> {
     if (!v || v.developerTestingStatus === "notRecorded" || v.developerTesting === null) dtProblems.push(`${id}: no developer-testing decision recorded`);
     else if ((v.developerTesting.runs ?? []).some((r) => r.result === "fail")) dtProblems.push(`${id}: a developer test failed`);
   }
-  const fixIds = ids.filter((id) => (splitAcceptanceCriteria(rowCells(text, id)?.["acceptance criteria"] ?? "")[0] ?? "").toLowerCase().startsWith(BUG_REPRO_CRITERION.toLowerCase()));
+  const fixIds = ids.filter((id) => (splitAcceptanceCriteria(rowCells(text, id, "bug")?.["acceptance criteria"] ?? "")[0] ?? "").toLowerCase().startsWith(BUG_REPRO_CRITERION.toLowerCase()));
   if (fixIds.length === 0) dtProblems.push("the plan has no fix task (a first acceptance criterion on the reported reproduction path)");
   // The cycle's verification, read once: R10 reports it, and R4 accepts a reproduction criterion
   // deferred to it only when it is this bug's, this cycle's, fresh and passed.
