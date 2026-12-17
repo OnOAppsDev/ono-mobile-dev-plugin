@@ -221,6 +221,8 @@ export function activeScopes(root: string, except: string): ActiveScope[] {
     if (!v.ok || verifyApproval(buf).status !== "approved") continue;
     if (lifecycleStop(root, k, { planBuf: buf, fixCycle: v.frontmatter.fix_cycle }) !== null) continue;
     const s = deriveScope(buf, v);
+    // DEV-47: a scope that cannot be derived covers nothing — its files stay KNOWN_REMAINING (blocking), never AMBIGUOUS.
+    if (s.unreadable !== null) continue;
     const rec = readRecord(root, k);
     const expansions = rec !== null && "record" in rec && rec.record.fix_cycle === v.frontmatter.fix_cycle ? (rec.record.expansions as Array<{ path: string; task: string; reason: string; approved_by: string }>) : [];
     out.push({

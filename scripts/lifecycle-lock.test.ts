@@ -16,7 +16,8 @@ import { createHash } from "crypto";
 import { hostname, tmpdir } from "os";
 import { join, dirname } from "path";
 import { pathToFileURL } from "url";
-import { acquire, release, lockDir, lockPath, lockStatus, recoverLock, withBugLocks, readOwner, pidAlive, pidNamespace, foldKey, LOCK_SCHEMA } from "./lifecycle-lock.ts";
+import { acquire, release, lockDir, lockPath, lockStatus, recoverLock, withBugLocks, withFeatureLock, featureLockKey, FEATURE_SLUG, readOwner, pidAlive, pidNamespace, foldKey, LOCK_SCHEMA } from "./lifecycle-lock.ts";
+import { FEATURE_SLUG as FEATURE_SLUG_DOCS } from "./feature-docs.ts";
 import { writeAtomic, tempName, writeOnce } from "./atomic-file.ts";
 import { aliasesOf } from "./bug-fixture.ts";
 
@@ -244,6 +245,66 @@ try {
     const out = JSON.parse(spawnSync(process.execPath, ["--no-warnings", join(HERE, "lifecycle-lock.ts"), "status", "bug:BUG-1", "--root", root], { encoding: "utf-8" }).stdout);
     check("37 CLI status prints one JSON object", out.outcome === "UNLOCKED");
     check("38 the suite is registered", readFileSync(join(REPO_ROOT, "scripts/check.ts"), "utf-8").includes('"lifecycle-lock"'));
+  }
+
+  /* ── 0.9.6 (DEV-16 B1): the feature namespace ── */
+  {
+    const root = repo();
+    const dir = lockDir(root) as string;
+    const k = featureLockKey("checkout-v2") as string;
+    check("F1 a feature lock key is f + 32 hex digits of sha256 over the folded slug", k === `f${createHash("sha256").update("checkout-v2").digest("hex").slice(0, 32)}`);
+    check("F2 the key is a valid lock key, the file is feature-<key>.lock", lockPath(dir, "feature", k) === join(dir, `feature-${k}.lock`));
+    const long = `a${"b".repeat(127)}`;
+    check("F3 a 128-character slug names one 33-character key", featureLockKey(long)?.length === 33 && lockPath(dir, "feature", featureLockKey(long) as string) !== null);
+    check("F4 a slug longer than 128 characters, or not a slug, names no key", featureLockKey(`${long}c`) === null && featureLockKey("../x") === null && featureLockKey("") === null && featureLockKey("a b") === null);
+    check("F5 the same feature in another case shares one key", featureLockKey("Checkout-V2") === k);
+    check("F6 the lock's slug rule is exactly feature-docs.ts FEATURE_SLUG", FEATURE_SLUG.source === FEATURE_SLUG_DOCS.source && FEATURE_SLUG.flags === FEATURE_SLUG_DOCS.flags);
+    check("F7 the bug lock file name is unchanged (bug-<folded key>.lock)", lockPath(dir, "bug", "BUG-44") === join(dir, "bug-bug-44.lock"));
+    check("F8 a bug key can never produce a feature- file, and only a hashed key names a feature lock (a raw name, such as a bug key, names none)", !(lockPath(dir, "bug", k) as string).includes("feature-") && lockPath(dir, "feature", "BUG-44") === null && lockPath(dir, "feature", "checkout-v2") === null && lockPath(dir, "feature", k.toUpperCase()) === null);
+
+    // withFeatureLock: runs the operation under the lock and releases it.
+    let inside: any = null;
+    const r = withFeatureLock(root, "checkout-v2", "test op", () => { inside = lockStatus(root, "feature", k); return 7; });
+    check("F9 withFeatureLock runs the operation holding the feature's lock, the owner op naming feature:<slug>", r === 7 && inside?.outcome === "LOCKED" && inside.owner?.op === "test op feature:checkout-v2");
+    check("F10 the lock is released afterwards", lockStatus(root, "feature", k).outcome === "UNLOCKED");
+    const t0 = Date.now();
+    let nested: any = null;
+    withFeatureLock(root, "checkout-v2", "outer", () => { nested = withFeatureLock(root, "Checkout-V2", "inner", () => "ran"); });
+    check("F11 a nested acquisition of the same feature (any case) is LOCK_NESTED at once — the inner operation never runs, no wait on itself", nested?.outcome === "LOCK_NESTED" && Date.now() - t0 < 1000);
+    check("F12 after LOCK_NESTED the outer lock is still released", lockStatus(root, "feature", k).outcome === "UNLOCKED");
+    let threw = false;
+    try { withFeatureLock(root, "checkout-v2", "throws", () => { throw new Error("boom"); }); } catch { threw = true; }
+    check("F13 an operation that throws still releases the lock", threw && lockStatus(root, "feature", k).outcome === "UNLOCKED" && withFeatureLock(root, "checkout-v2", "again", () => "ok") === "ok");
+    check("F14 an invalid slug is LOCK_KEY_INVALID — the operation never runs", (withFeatureLock(root, "../x", "op", () => "ran") as any).outcome === "LOCK_KEY_INVALID");
+    const nogit = join(TMP, "nogit-feature");
+    mkdirSync(nogit, { recursive: true });
+    const un = withFeatureLock(nogit, "checkout-v2", "op", () => "ran") as any;
+    check("F15 outside a git repository: LOCK_UNAVAILABLE, saying Feature Flow needs a Git repository — never an unlocked run", un.outcome === "LOCK_UNAVAILABLE" && /Feature Flow approval and implementation need a Git repository/.test(un.reason));
+    check("F16 the bug LOCK_UNAVAILABLE message is unchanged", /the Bug Flow's lifecycle state is changed only under its lock there; nothing was written$/.test((acquire(nogit, "bug", "BUG-1", "op") as any).reason));
+    const bugAndFeature = withFeatureLock(root, "BUG-44", "feature op", () => { const h = acquire(root, "bug", "BUG-44", "bug op"); const ok = "token" in h; if (ok) release(h as any); return ok; });
+    check("F17 a feature lock never excludes a bug lock of the same name (separate namespaces)", bugAndFeature === true);
+
+    // Contention across processes: a live holder → LOCK_BUSY naming the feature; never taken over.
+    const code = `import(${JSON.stringify(MODULE_URL)}).then((m) => { const h = m.acquire(${JSON.stringify(root)}, "feature", m.featureLockKey("checkout-v2"), "test holder feature:checkout-v2"); process.stdout.write(("token" in h) ? "held\\n" : "busy\\n"); setInterval(() => {}, 1000); });`;
+    const c = spawn(process.execPath, ["--no-warnings", "--input-type=module", "-e", code], { stdio: ["ignore", "pipe", "pipe"] });
+    await new Promise<void>((res) => c.stdout.once("data", () => res()));
+    const busy = withFeatureLock(root, "CHECKOUT-v2", "approve", () => "ran") as any;
+    check("F18 another process holds the feature: LOCK_BUSY after a bounded wait, naming the feature, its owner and the recovery route — the operation never runs", busy.outcome === "LOCK_BUSY" && busy.feature === "CHECKOUT-v2" && busy.owner?.pid === c.pid && /recover feature:CHECKOUT-v2/.test(busy.route?.recover ?? ""));
+    const cli = (...a: string[]) => JSON.parse(spawnSync(process.execPath, ["--no-warnings", join(HERE, "lifecycle-lock.ts"), ...a], { encoding: "utf-8" }).stdout);
+    const st = cli("status", "feature:checkout-v2", "--root", root);
+    check("F19 CLI status feature:<slug> shows the work, the lock path and the owner (its op names the slug)", st.work === "feature:checkout-v2" && st.outcome === "LOCKED" && st.lock_path.endsWith(`feature-${k}.lock`) && /feature:checkout-v2/.test(st.owner?.op ?? ""));
+    check("F20 recover refuses while the owner is alive — positive evidence is never overridden", cli("recover", "feature:checkout-v2", "--root", root, "--expect", st.lock_bytes_sha256).outcome === "LOCK_OWNER_NOT_PROVEN_GONE");
+    await new Promise<void>((done) => { c.once("exit", () => done()); c.kill("SIGKILL"); });
+    check("F21 recover with bytes other than the ones inspected is STATE_CHANGED", cli("recover", "feature:checkout-v2", "--root", root, "--expect", `sha256:${"0".repeat(64)}`).outcome === "STATE_CHANGED");
+    const st2 = cli("status", "feature:checkout-v2", "--root", root);
+    check("F22 the holder is gone: the lock is still there (no automatic recovery) and status says it is recoverable", st2.outcome === "LOCKED" && st2.assessment?.recoverable_by_helper === true);
+    check("F23 explicit recovery with the inspected bytes removes it", cli("recover", "feature:checkout-v2", "--root", root, "--expect", st2.lock_bytes_sha256).outcome === "LOCK_RECOVERED" && lockStatus(root, "feature", k).outcome === "UNLOCKED");
+    check("F24 CLI refuses a feature name that is not a slug", cli("status", "feature:../x", "--root", root).outcome === "LOCK_KEY_INVALID");
+    const bugStatus = cli("status", "bug:BUG-1", "--root", root);
+    check("F25 CLI status bug:<key> output is unchanged (no work field; the 0.9.5 keys)", JSON.stringify(Object.keys(bugStatus).sort()) === JSON.stringify(["lock_path", "ok", "outcome", "recovery_guard"]) && bugStatus.lock_path.endsWith("bug-bug-1.lock"));
+    // Only withFeatureLock and the CLI compute the feature key: no production module acquires "feature" directly.
+    const direct = readdirSync(HERE).filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts") && f !== "lifecycle-lock.ts").filter((f) => /acquire\([^)]*["']feature["']/.test(readFileSync(join(HERE, f), "utf-8")));
+    check("F26 no module calls acquire(…, \"feature\", …) directly", direct.length === 0, direct.join(", "));
   }
 } finally {
   rmSync(TMP, { recursive: true, force: true });

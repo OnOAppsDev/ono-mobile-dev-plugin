@@ -103,7 +103,7 @@ a random component. A `resume` is the same run and never increments it.
 {
   "taskStateSchemaVersion": 1,
   "feature": "biometric-login",
-  "producedBy": { "plugin": "ono-mobile-dev-plugin", "version": "0.9.5" },
+  "producedBy": { "plugin": "ono-mobile-dev-plugin", "version": "0.9.6" },
   "tasks": {
     "T1": {
       "state": "complete",
@@ -602,10 +602,80 @@ The CLI re-checks bug work itself, so a direct invocation cannot bypass `/implem
 
 Every bug write runs under the bug's lifecycle lock (`docs/bug-work-plan-contract.md` § *Consistency lock*); a refusal is `status: refused` with the gate's outcome as `reason`.
 
+## Feature work: direct invocation (0.9.6, DEV-16 B3a)
+
+The CLI checks feature work itself, the same way it checks bug work, so a direct invocation can't start, resume or complete a task whose planning isn't approved and current. This is done by `scripts/feature-task-gate.ts`, loaded at run time. The library functions are unchanged, and bug work still goes through `bug-task-gate.ts`.
+
+| Write | Precondition |
+|---|---|
+| `write --state in-progress` (start, restart, resume) and `write --state complete` | 1. `--breakdown` is the feature's own Task Breakdown: the same file the feature resolves to, kind `task-breakdown`, `feature` exactly the run's slug. Otherwise the refusal is `FEATURE_PLAN_MISMATCH`.<br>2. Planning is approved and current, as `feature-flow.ts status` decides it: the flow is at `implementation`, `dependencies-blocked`, `review-required`, `review-blocking`, `pre-pr-required` or `ready-for-pr`. Otherwise the refusal is `PLANNING_NOT_APPROVED`, and it carries the flow's stage, message and next command.<br>3. The task's question gate passes: `feature-questions.ts` at `task:<id>`, with sign-off strictness. Otherwise the refusal is `QUESTIONS_BLOCKING_TASK`, and it carries the gate's reasons. |
+| `checkpoint` | No precondition beyond the helper's own checks. Evidence of work already done is never refused because a plan went stale or a question was raised mid-run; completion decides whether it counts. |
+| `write --state failed` or `blocked`, and `abandon` | None. Stopping or recovering work never needs a current approval, and is never refused for a question. |
+
+**How step 2 is decided.** It uses the content-bound approvals (`docs/feature-approval-contract.md`) of the Feature Analysis, the Detailed Design and the Dev Plan / Task Breakdown set, with their transitive upstream. B2's regenerate-first order comes before any re-approval: a breakdown generated from a Design that changed since is regenerated first. The stage's own open questions are included.
+- **No `status` field is ever read as approval.**
+- **Legacy approvals** (`legacy_unbound`) and partial or invalid ones refuse. The route is the flow's: reconfirm, approve or regenerate.
+- **A line-ending-only conversion is not a planning change.** The fingerprints are LF-canonical.
+
+**How step 3 is decided.** An open `implementation` question blocks every task; a `task:<id>` question blocks only that task; an earlier stage's open question blocks too.
+- **Accepted risks:** one satisfies the gate only while the question is unchanged and its scope covers the task.
+- **Answers:** an answer with impact on a planning document must be in it with its current token (`QUESTION_NOT_INCORPORATED`, `QUESTION_BINDING_STALE`).
+- **The questions file:** an unmanaged, unfiled, invalid or missing-but-tracked file refuses.
+- **The same check, read-only:** `feature-task-gate.ts check --root <dir> --feature <slug> --task <id> --breakdown <path>` gives the whole verdict (planning and questions) that the next start would get. `feature-questions.ts gate --stage task:<id>` refuses with `STAGE_TASK` and points to it, never giving a partial verdict.
+
+**Locking.** Every feature write (start, restart, resume, complete, checkpoint, failed, blocked, abandon) runs under the feature's lifecycle lock (`docs/feature-approval-contract.md` § *Feature lock*). The precondition is evaluated inside it, immediately before the write.
+- A concurrent session gets `LOCK_BUSY` and nothing is written.
+- A question recorded at the same moment can't interleave, because the questions helper takes the same lock.
+
+**The resume verdict.** `task-state.ts resume` (read-only) carries `implementation_gate`: `{ allowed, reason, summary }`, the verdict the next authorising write would get. It is informational and never authorises.
+
+**Not claimed.** This gate doesn't stop a direct code edit: the code-edit hook is a separate boundary, and it never reads questions (D-q4). In-process calls to the library functions aren't gated, exactly as for bugs.
+
+## Feature work: the code-edit hook (0.9.6, DEV-16 B3b)
+
+`hooks/require-approval-before-code.sh` asks `scripts/edit-approval.ts check` about every `Write`, `Edit` or `MultiEdit` of a code file. Its feature branch, `scripts/feature-edit-gate.ts`, runs only when no bug task is in progress; with bug work in progress, bug behaviour is unchanged. It is read-only and never takes a lock. **It never allows a feature edit:** the per-edit human permission (`ask`) stays the normal path.
+
+**`execution.planning.breakdown` (in the run's execution block).**
+
+| | |
+|---|---|
+| Value | The run's Task Breakdown: its **real** path (every link followed), relative to the repository's real root, `/`-separated. For example `docs/login/login-task-breakdown.md`. |
+| Owner | `task-state.ts`, at every authorising **feature** write (start, restart, resume, complete), under the feature lock and after the B3a gate accepted that breakdown. Bug work never carries it. `checkpoint`, `failed`, `blocked` and `abandon` don't change it. |
+| Reading | Validated every time, never trusted for being recorded (`feature-execution.ts`). Identity is by real path and file identity, so another letter case or a short name of the **same** file is the same breakdown; any other file is not. |
+| Absent | A run started before B3b, or a record with no execution block: legacy. The hook doesn't identify it, and its next authorising write (for example `--mode resume`) records the field. No history is invented. |
+| Compatibility | No schema bump. The 0.9.5 `task-state.ts read` and `resume` give identical verdicts with and without the field (`feature-edit-gate.test.ts` F30). |
+
+**Identified run.** Exactly one feature has tasks in progress under the file's roots, and one of its runs began on the current branch (`execution.baseline.branch`) and records the field.
+
+| # | Situation | Hook |
+|---|---|---|
+| 1 | Planning approved and current | `ask`, with a note saying whether the file is in the task's files touched |
+| 2, 4 | Planning not approved and current: missing, stale, partial, invalid, legacy, a consistency assessment still required, or a regeneration pending. Decided by `feature-planning.ts`, the Feature Flow's own decision. | **`deny`** `FEATURE_PLAN_NOT_APPROVED` |
+| 9 | The recorded breakdown doesn't exist, was moved, isn't a task breakdown, names another feature, isn't the breakdown the feature resolves to (a copy), or can't be read | **`deny`** `FEATURE_PLAN_MISSING` |
+| 11 | The recorded value is malformed: not a string, empty, absolute (POSIX or Windows), `\`-separated, a `.` or `..` segment, `planning` without `breakdown`, or a link that resolves outside the repository | **`deny`** `FEATURE_EXECUTION_INVALID` (never treated as absent) |
+| 3, 5, 6, 7, 10, 12 | Not identified: an abandoned run left in progress while still approved; runs only from another branch, or a detached HEAD; several features in progress; legacy runs; an unreadable task-state file | `ask`, with a note |
+| 8 | Bug work in progress | Unchanged bug behaviour |
+| 13 | The helper can't run (no Node.js, an error before a run is identified) | `ask`. Once a run is identified, any failure to read required data is a **`deny`**, never a routine ask. |
+| 15 | A non-code file (planning documents included) or another tool | Not seen by this hook |
+
+**Recovery (every refusal names it).** `/implement-task <feature> <task>` shows the resume verdict and asks for the approval, consistency assessment or regeneration needed. Alternatively, abandon the run (`task-state.ts abandon`), which needs no approval. Planning documents stay editable throughout (row 15), so regeneration and assessments are always possible. Approval metadata is never edited by hand, and recovery never grants permission.
+
+**Boundaries.**
+
+| Concern | Enforced by |
+|---|---|
+| Direct code edit | This hook: approval only |
+| Task lifecycle | The B3a CLI gate: approval, questions and breakdown identity |
+| Question blockers | The B3a gate and `/implement-task` §7c, never this hook (D-q4: it doesn't read the questions file) |
+| Whether an edit belongs to the task | The person answering the `ask` (the note helps) |
+
+Not seen: Bash, `NotebookEdit`, external editors and in-process library calls. Those are caught later by the CLI gates, review, Pre-PR and readiness.
+
 ## Known limitations
 
-- **No locking.** `in-progress` is an advisory marker, not a lock. Two concurrent runs against the
-  same task are not prevented, only made visible afterwards.
+- **No run exclusivity.** `in-progress` is an advisory marker, not a lock: two runs against the same
+  task are not prevented, only made visible afterwards. (Each write itself is serialised — bug work under
+  the bug's lock since 0.9.5, feature work under the feature's lock since 0.9.6 B3a.)
 - **Merge conflicts.** One file per feature limits the blast radius, but two branches implementing
   different tasks of the same feature will conflict on it. Resolve by keeping both task records.
 - **`human-attested` is trusted as written.** The reader cannot tell an honest manual entry from a

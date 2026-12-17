@@ -9,6 +9,7 @@
  *   node --no-warnings scripts/qa-handoff-gate.test.ts
  */
 
+import { RULE as DECISION_RULE } from "./bug-decision-calls.test.ts";
 import { execFileSync, spawnSync } from "child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "fs";
 import { createHash } from "crypto";
@@ -374,8 +375,15 @@ try {
     const body = cmd.slice(cmd.indexOf("\n---\n") + 5);
     // 0.8.0 audit m7: the feature path gains §2a, its internal review gate (feature-review.ts verify) before anything is written — re-pinned on purpose; the bug section below is unchanged.
     // 2026-12-07, 0.9.5 DEV-29 — re-pinned on purpose: one added bullet carries accessibility.noMechanicalCheck (its reason and cited rules) into the feature handoff's Pending Verification; without that line the body is the previous pin byte for byte.
-    check("1 the feature command body is byte-identical, first", sha(body.slice(0, 12510)) === "1a1e8c2a53532d17073448823a280c67cedf9f32441a4ada32c038867650320c");
-    const bug = body.slice(12510);
+    // 2026-12-16, 0.9.6 DEV-16 B4b — re-pinned on purpose: §2a becomes the handoff readiness check (feature-qa-handoff.ts check),
+    // §5/§9 no longer tell a human to flip the status, §10 asks for the approval. Split at the bug heading; the bug section is
+    // pinned byte for byte to its pre-B4b content (372a4625…, = body.slice(12510) of the previous pin).
+    const split = body.indexOf("\n## Bug handoff");
+    check("1 the feature command body is byte-identical, first", sha(body.slice(0, split)) === "d0fb7d52c75152e5f378138c67d33380719fdb725f5cec13eabad73b99243409");
+    const bug = body.slice(split);
+    // 2026-12-16, 0.9.6 DEV-44 — the bug section gains exactly one paragraph, the decision-call rule (bug-decision-calls.test.ts RULE,
+    // pinned there verbatim); without it the section is still its pre-B4b content byte for byte.
+    check("1 the bug section is byte-identical to its pre-B4b content, apart from the DEV-44 decision-call rule", bug.includes(`\n${DECISION_RULE}\n`) && sha(bug.replace(`\n${DECISION_RULE}\n`, "")) === "372a4625e13d10165607d3293091ac1f19e7c20e9234e9873925467678f3242e");
     check("1 the bug section applies only to bug:<bug_key>", /^\n## Bug handoff \(`bug:<bug_key>`\)\n/.test(bug) && /Without a `bug:` prefix, nothing in this section applies/.test(bug));
     check("argument-hint documents the bug form", /^argument-hint: .*bug:<bug_key>/m.test(cmd));
     for (const s of ['scripts/qa-handoff-gate.ts" check bug:<bug_key>', 'scripts/qa-handoff-gate.ts" generate bug:<bug_key>', 'scripts/qa-handoff-gate.ts" approve bug:<bug_key>']) check(`the bug section runs ${s.split('" ')[1].split(" ")[0]}`, bug.includes(s));
@@ -388,14 +396,17 @@ try {
     check("the bug handoff template has the eight sections in order", JSON.stringify([...tpl.matchAll(/^## (.+)$/gm)].map((m) => m[1])) === JSON.stringify(["Bug Summary", "Fix Claim", "Reproduction Scenario", "Build / Install / Testing Instructions", "Developer Verification", "Regression Scope", "Known Limitations", "Pending Verification (owed to QA)"]));
     check("the template has no feature fields", !/^(feature|dd_link|task_breakdown_link):/m.test(tpl) && /^work_type: bug/m.test(tpl));
     const PINNED: Record<string, string> = {
-      "templates/qa-handoff-template.md": "3203b0e0ffd0a3e0c67044cc18dcdaf752047a2c61f1e5cd7538cf1b16cfb564",
-      "standards/shared/qa-handoff.md": "c060c434744a5991a6dee7744b27195224e46904c7ccbfc5aa58b10336087720",
+      // 2026-12-16, 0.9.6 DEV-16 B4b — re-pinned on purpose: the status comment says ready-for-qa comes only from the handoff approval; sections unchanged.
+      "templates/qa-handoff-template.md": "69156fc68e29f95114e1122ff17678f4e4494f6c1cf72ba3e858e00a0f339de2",
+      // 2026-12-16, 0.9.6 DEV-16 B4b — re-pinned on purpose: QA-FILE-1 says ready-for-qa comes only from the approval.
+      "standards/shared/qa-handoff.md": "0fbbf517e0c2765138e6c155614f116a66184e85f1d01905b2bfeaf5fe5018bb",
       "skills/mobile-testing-and-qa-handoff/SKILL.md": "7d69cad27d8b143750966c717b8220b92a5acc0372c73b149414821362b38448",
       // scripts/task-state.ts: // Step 8 changed this file on purpose (fix cycles); its behaviour is pinned by its own suites and bug-fix-cycles.test.ts.
       // scripts/bug-work-plan.ts: // Step 8 changed this file on purpose (fix cycles); its behaviour is pinned by its own suites and bug-fix-cycles.test.ts.
       // commands/review-code.md: // Step 8 changed this file on purpose (fix cycles); its behaviour is pinned by its own suites and bug-fix-cycles.test.ts.
       // commands/implement-task.md: // Step 8 changed this file on purpose (fix cycles); its behaviour is pinned by its own suites and bug-fix-cycles.test.ts.
-      "commands/prepare-mobile-release.md": "7f7d431309a77e4af4f7485b236cf2205616f2afed3b06de94cf2a0acbf327e4",
+      // Re-pinned for 0.9.6 DEV-41 with DEV-16 B4b (2026-12-16), owner condition: /prepare-mobile-release step 5 now runs the release open-questions gate (feature-release-gate.ts); nothing else moved. feature-qa-handoff.test.ts (B4b-39) pins the step.
+      "commands/prepare-mobile-release.md": "d8ea0619f3a100992d8c55cc058ad235ccc5ddb0b7ba0b0c7f5c981592a2bddd",
       // stdout reliability: the result is written completely before process.exit() (scripts/write-output.ts) — output unchanged; re-pinned.
       "scripts/qa-release-gate.ts": "038fe8499864128dfe59c5cd931121c69df04689bd51d8b299499674ba9ae727",
     };
@@ -431,6 +442,73 @@ try {
     check("CLI approve with one --ack-major per Major finding", ap.json?.ok === true, JSON.stringify(ap.json));
     check("CLI verify", run(["verify", r.work, "--root", r.root]).json?.status === "ready-for-qa");
     check("CLI an unknown command is refused, exit 0", run(["frobnicate"]).code === 0 && run(["frobnicate"]).json?.ok === false);
+  }
+
+  /* ── DEV-46: the whole Bug lifecycle across a real Git line-ending round trip ── */
+  {
+    const WA = await import("./work-approval.ts");
+    const BR = await import("./bug-review.ts");
+    const BV = await import("./bug-verification.ts");
+    const BI = await import("./bug-implementation.ts");
+    const e = repo();
+    GEN(e);
+    check("EOL setup: a QA handoff approved for QA (the end of a cycle)", APP(e, "dana", [K(e).majors[0].id])?.ok === true);
+    git(e.root, "add", "-A");
+    git(e.root, "commit", "-qm", "the whole cycle");
+    const verdicts = (root: string) => {
+      const r = { root, work: e.work };
+      const v = (x: any) => [x?.ok, x?.status ?? x?.outcome, (x?.reasons ?? x?.blockers ?? x?.stale_reasons ?? []).map((q: any) => q.code ?? q.id ?? q)];
+      return {
+        plan: v(WA.verifyApproval(readFileSync(join(root, "docs/bugs/BUG-43/bug-work-plan.md")))),
+        review: v(BR.verifyReviewRecord(r)),
+        verification: v(BV.checkVerification(r)),
+        handoff: v(VER(r)),
+        gate: v(K(r)),
+        status: v(BI.bugWorkStatus(r)),
+      };
+    };
+    const tracked = (root: string) => git(root, "ls-files").split("\n").filter(Boolean);
+    const allBytes = (root: string) => sha(tracked(root).map((f) => `${f}\0${sha(readFileSync(join(root, f)))}`).join("\n"));
+    const want = verdicts(e.root);
+    check("EOL setup: on LF every gate is through — approved, fresh, passed, ready-for-qa, complete", JSON.stringify(want) === JSON.stringify({ plan: [true, "approved", []], review: [true, "fresh", []], verification: [true, "passed", []], handoff: [true, "ready-for-qa", []], gate: [true, "HANDOFF_READY_FOR_QA", []], status: [true, "BUG_CYCLE_COMPLETE", []] }), JSON.stringify(want));
+
+    // LF → CRLF: the cycle made on macOS/Linux, checked out on Windows (core.autocrlf=true).
+    const win = join(TMP, "eol-win");
+    execFileSync("git", ["-c", "core.autocrlf=true", "clone", "-q", "-b", "fix/bug", e.root, win]);
+    git(win, "config", "core.autocrlf", "true");
+    const md = tracked(win).filter((f) => f.endsWith(".md"));
+    check("EOL LF→CRLF: Git really converted every Markdown record and plan to CRLF", md.length >= 5 && md.every((f) => { const t = readFileSync(join(win, f), "latin1"); return t.includes("\r\n") && !/[^\r]\n/.test(t); }), JSON.stringify(md));
+    const before = allBytes(win);
+    const got = verdicts(win);
+    check("EOL LF→CRLF: every verdict of the cycle is unchanged — plan approved, review fresh (not REVIEW_RECORD_INCONSISTENT), verification passed, handoff ready, cycle complete", JSON.stringify(got) === JSON.stringify(want), JSON.stringify(got));
+    check("EOL LF→CRLF: verification is read-only — no record rewritten", allBytes(win) === before && git(win, "status", "--porcelain") === "");
+
+    // CRLF → LF: a review and a verification recorded on the Windows checkout bind the CRLF plan; Git
+    // stores them as LF; macOS/Linux reads them.
+    rmSync(join(win, "docs/bugs/BUG-43/review-c1.md"));
+    rmSync(join(win, "docs/bugs/BUG-43/verification-c1.md"));
+    reviewNow(win, e.work, [MAJOR, MINOR, NIT]);
+    const reRec = readFileSync(join(win, "docs/bugs/BUG-43/review-c1.md"), "utf-8");
+    const crlfPlanFp = WA.approvalFingerprint(readFileSync(join(win, "docs/bugs/BUG-43/bug-work-plan.md")));
+    const lfPlanFp = WA.approvalFingerprint(readFileSync(join(e.root, "docs/bugs/BUG-43/bug-work-plan.md")));
+    check("EOL CRLF→LF setup: the review re-recorded on the CRLF checkout binds the CRLF plan's own fingerprint (not the LF one)", crlfPlanFp !== lfPlanFp && reRec.includes(`bug_work_plan_fingerprint: ${crlfPlanFp}`));
+    git(win, "config", "user.email", "w@w");
+    git(win, "config", "user.name", "w");
+    git(win, "add", "-A");
+    git(win, "commit", "-qm", "re-reviewed on Windows");
+    const mac = join(TMP, "eol-mac");
+    execFileSync("git", ["-c", "core.autocrlf=false", "clone", "-q", "-b", "fix/bug", win, mac]);
+    check("EOL CRLF→LF setup: the LF clone is LF", tracked(mac).filter((f) => f.endsWith(".md")).every((f) => !readFileSync(join(mac, f), "latin1").includes("\r")));
+    const macV = verdicts(mac);
+    check("EOL CRLF→LF: the plan, the Windows-recorded review and verification all verify on LF (review fresh, verification passed)", JSON.stringify([macV.plan, macV.review, macV.verification, macV.status]) === JSON.stringify([want.plan, want.review, want.verification, want.status]), JSON.stringify(macV));
+
+    // A real change is still a change, whatever the line endings.
+    const plan = join(win, "docs/bugs/BUG-43/bug-work-plan.md");
+    const kept = readFileSync(plan);
+    writeFileSync(plan, Buffer.from(kept.toString("latin1").replace("discounted subtotal", "discounted  subtotal"), "latin1"));
+    const changed = verdicts(win);
+    check("EOL a real plan change on the CRLF checkout still stops everything: approval stale, review and verification stale", changed.plan[1] === "approval_stale" && changed.review[1] === "stale" && changed.verification[1] === "stale" && changed.handoff[0] !== true, JSON.stringify(changed));
+    writeFileSync(plan, kept);
   }
 } finally {
   rmSync(TMP, { recursive: true, force: true });

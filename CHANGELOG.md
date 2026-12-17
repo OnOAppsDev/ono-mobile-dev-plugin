@@ -9,6 +9,143 @@ version below is the plugin's own `version` in
 
 ## [Unreleased]
 
+## [0.9.6] - 2026-12-17
+
+Stability and reliability: content-bound Feature Flow approvals (DEV-16: the planning approval chain, the implementation and code-edit gates, the feature review and the QA handoff approval), open questions enforced at the approvals, the QA handoff and the release (DEV-41), cross-platform Bug Flow plan parsing and enforcement integrity (DEV-46, DEV-47), 0.9.4 Windows approval compatibility (DEV-42), canonical Bug Flow decision calls (DEV-44) and the pre-release fixes from the independent review. Known limitations and the items moved to 0.9.7 are listed under Limits.
+
+### Compatibility
+- **Guardian:** no Guardian change is required. With the released Guardian (0.9.2 or 0.9.3) every existing workflow works and every new decision call is fail-safe: it is asked, or (Guardian 0.9.2 in auto mode) refused with a route, and never auto-approved. Protecting the feature approval fields and prompting for question decisions are part of a future Guardian integration contract.
+
+### Added
+- **Feature implementation gate** (DEV-16 B3a with DEV-41's task-level question gate; `scripts/feature-task-gate.ts`, [`docs/task-state-contract.md`](docs/task-state-contract.md) § *Feature work: direct invocation*). `task-state.ts` now checks feature work itself, as it has checked bug work since 0.9.5:
+  - **Start, restart, resume and complete** are refused unless:
+    - the run's `--breakdown` is the feature's own (`FEATURE_PLAN_MISMATCH`);
+    - the planning chain is approved and current as `feature-flow.ts status` decides it (`PLANNING_NOT_APPROVED`, with the flow's stage, message and next command — content-bound approvals, regenerate-first, legacy routed to reconfirmation; never a `status` field);
+    - the task's questions don't block it (`QUESTIONS_BLOCKING_TASK`: `implementation` blocks every task, `task:<id>` only that task; sign-off strictness).
+  - **Every feature write** runs under the feature lock. Checkpoints, `failed`, `blocked` and `abandon` are never refused for approval or question reasons.
+  - **Read-only verdict:** `feature-task-gate.ts check`, and `implementation_gate` in `task-state.ts resume`.
+  - **`/implement-task`** asks the flow and the gate instead of reading `status`, and gains §7c: recording a blocker found mid-task, stopping only the affected work, keeping its progress.
+- **Feature QA handoff approval** (DEV-16 B4b, with DEV-41's QA-handoff and readiness gates; `scripts/feature-qa-handoff.ts`, [`docs/feature-approval-contract.md`](docs/feature-approval-contract.md) § *Feature QA handoff*).
+  - **`ready-for-qa` only through one approval:** `work-approval.ts approve --kind feature-qa-handoff`, under the feature lock, from the literal command `feature-qa-handoff.ts check` returns. A status set by hand is never ready-for-qa.
+  - **Preconditions:** the approved planning chain, a fresh review without Blocking findings, every task complete, one acknowledgement per Major finding (none missing, none extra), the questions gate at `qa-handoff`, the QA contract sections, and every accepted question risk named for QA.
+  - **Binding:** the handoff's content and identity fields, the plan set, the review's findings and reviewed code, the task state, the Major findings and the accepted risks. Any change makes the approval stale.
+  - **PR readiness:** feature work is blocked by `QUESTIONS_BLOCKING` when the questions gate at `qa-handoff` refuses; release-only questions are a warning there.
+  - **Release gate:** `/prepare-mobile-release` runs `scripts/feature-release-gate.ts` for every feature it ships. An open question needed before release (or earlier), a stale or out-of-scope accepted risk, an unincorporated answer, or an unmanaged, unfiled or invalid questions file makes it `no_go`. A feature whose planning documents can't be resolved blocks too. The gate never waives anything; only a human decides a no-go.
+  - **`/create-dev-qa-notes <feature>`:** checks readiness first, then asks for the approval (step 10). The QA Plugin is never needed; the bug handoff is unchanged.
+  - **Existing handoffs** marked `ready-for-qa` before 0.9.6 verify as `legacy_unbound` and are reconfirmed when next used.
+- **Review binding** (DEV-16 B4a; [`docs/feature-approval-contract.md`](docs/feature-approval-contract.md) § *Review binding*).
+  - **Binding:** the feature review record (`review_schema: 2`) binds each planning document's content fingerprint: its body, leading text and the fields its approval binds.
+  - **Effect:** a material planning change makes the review stale. A re-approval of the same content doesn't.
+  - **Old records:** a record written before 0.9.6 is stale with `REVIEW_REBIND_REQUIRED`, so review again. It is never accepted.
+  - **Lock:** `feature-review.ts record` takes the feature lock.
+- **Feature code-edit enforcement** (DEV-16 B3b; [`docs/task-state-contract.md`](docs/task-state-contract.md) § *Feature work: the code-edit hook*).
+  - **Denies:** the code-edit hook now **denies** `Write`, `Edit` and `MultiEdit` of a code file during an identified feature run:
+    - when planning isn't approved and current (`FEATURE_PLAN_NOT_APPROVED`), decided by the Feature Flow's own planning decision, now shared (`feature-planning.ts`);
+    - when the run's recorded breakdown can't be confirmed (`FEATURE_PLAN_MISSING`);
+    - when the recorded breakdown is malformed (`FEATURE_EXECUTION_INVALID`).
+  - **Never allows:** otherwise every feature code edit is still asked.
+  - **New field:** authorising feature writes record `execution.planning.breakdown`, the real repository-relative path. Older runs are left unidentified until their next authorising write.
+  - **Unchanged:** bug work, and the hook never reads feature questions.
+- **Document consistency** (DEV-16 B3a; [`docs/feature-approval-contract.md`](docs/feature-approval-contract.md) § *Document consistency*). After a material upstream change, a Detailed Design or plan set is approved again only once it carries an assessment for exactly the current upstream version: an `<!-- ono:consistency … -->` marker (from `work-approval.ts consistency`) and a `revised` or `unchanged` rationale, bound by the approval like any other content.
+  - **`approved_upstream`:** a downstream approval now also records the upstream version it was made against.
+  - **Integrity corrections (B3a corrective amendment, 2026-12-15):**
+    - **Regeneration:** the regenerate-first exception sets aside exactly one well-formed assessment of the current analysis; nothing else.
+    - **Assessed content:** the marker also records the assessed content (`sha256:<U> sha256:<D>`), so a later downstream edit makes the assessment outdated (`CONSISTENCY_ASSESSMENT_OUTDATED`), and duplicates are refused (`CONSISTENCY_ASSESSMENT_AMBIGUOUS`).
+    - **`approved_upstream`:** it waives an assessment only when proven against the committed approved content, so a committed forgery no longer skips it.
+  - **Refusals:** missing, stale, mismatched, malformed or rationale-less assessments refuse (`CONSISTENCY_*`), and the flow shows `consistency-assessment-required`.
+  - **Unchanged:** regenerate-first; it now sets aside only added assessment blocks.
+  - **Not required:** initial approvals, legacy reconfirmations, downstream-only revisions and line-ending-only conversions.
+  - **Older approvals:** content-bound approvals made before this stay valid while current.
+- **Feature approval foundation** (`scripts/feature-approval.ts`, [`docs/feature-approval-contract.md`](docs/feature-approval-contract.md)), reached through `work-approval.ts --kind feature-analysis | dd | feature-plan`:
+  - **Content-bound approval:** each document is approved for its content and its upstream's content. Approving a Design binds the analysis it was written from; approving the Dev Plan and Task Breakdown, as one set, binds the Design.
+  - **Statuses:** `legacy_unbound` for documents approved before 0.9.6 (never treated as approved), `partial` for an interrupted set approval, and `APPROVAL_INCOMPLETE` for hand-written approvals.
+  - **Writes:** byte-faithful key insertion; compare-before-write; a set rollback that never overwrites someone else's change (`ROLLBACK_CONFLICT_PRESERVED`).
+  - **`feature-qa-handoff`** is registered and refused until a later package.
+- **Feature lifecycle lock** (`lifecycle-lock.ts`):
+  - namespace `feature`, keyed by a hash of the slug, so every slug length and case shares one lock;
+  - `withFeatureLock` with `LOCK_NESTED`;
+  - `status` and `recover feature:<slug>`;
+  - outside a Git repository, feature approval is `LOCK_UNAVAILABLE`.
+- **`scripts/approval-literals.test.ts`:** the bug approval fingerprint pinned as 0.9.5 literals (LF, CRLF, quoted fields, unsorted surfaces, a lifecycle marker), checked against an independent re-implementation.
+
+- **Planning approval in the chat, recorded by the helper** (B2):
+  - the Feature Analysis, the Detailed Design, and the Dev Plan and Task Breakdown (together, as one set) are approved by the developer's answer to one explicit question: "Approve, as <your name>";
+  - `feature-flow.ts status` returns `approval_request` with the exact question, the answer and the literal approval command;
+  - "yes" or "continue" never approves, and nobody edits `status` by hand any more;
+  - every consumer (the flow, the internal review, PR readiness, Pre-PR) reads the same verified approval;
+  - a change to an approved document, a bound field or its upstream makes the approval stale, and the flow asks again; re-approving unchanged content invalidates nothing downstream.
+  - a breakdown written from a Design that changed since is regenerated (`/dev-feature-start`) before the plan set's approval is asked for again, as in 0.9.5: a new approval is not a reconciliation with the changed Design.
+- **Canonical approval calls:** the approval command is one literal call (absolute paths, no shell variable, wrapper or substitution), so the Platform Guardian can show exactly which decision, by whom, on what. This follows the 9 Dec Windows field QA, where a variable-built call left Guardian's prompt without the approver's name.
+- **`approval-invalid` stage:** for documents that can't be approved as they are.
+- **Feature open questions** (DEV-41, B2q; `scripts/feature-questions.ts`, [`docs/feature-questions-contract.md`](docs/feature-questions-contract.md)):
+  - one file per feature, `docs/<slug>-open-questions.md`, with structured records, a generated summary and a free-text Notes region;
+  - every question names the stage it is needed before; an open question stops that stage's approval (`QUESTIONS_BLOCKING`) and the flow (`questions-blocking`) before it offers the approval or generates the next document;
+  - an answer records who gave it and how (`--by`, `--via`); an answer that changes a document must be in it, as an `ono:q` token, before the document is approved (`QUESTION_NOT_INCORPORATED`), and a changed answer makes the token stale;
+  - a person may accept the risk of an open question, for that question's gate only, but never of a mandatory one; every decision is bound to the question as shown (`--expect`);
+  - hand-written or appended content is classified through `import` before an approval;
+  - the approval question names the answers incorporated into the documents being approved, and says that approving does not accept a risk, clear a mandatory question or decide any other question; with no questions, the wording is unchanged;
+  - `/analyze-feature` records questions as they come up; `/dev-design-start` and `/dev-feature-start` read their stage's answers, write them into the document with their tokens, and stop on `questions-blocking` (one shared procedure, `docs/command-handoff.md` § Feature open questions).
+- **Approvals hold across line endings:** the Feature approval fingerprint reads every CRLF as LF — and nothing else — so a planning document approved in a Windows (`core.autocrlf`) checkout stays approved on macOS and Linux, and the other way round. Whitespace, Unicode form and every other byte still count; writes and compare-before-write still use the exact bytes; the Bug Work Plan fingerprint is unchanged.
+
+### Upgrade note: approvals given before 0.9.6
+- **Every hand-approved planning document needs one reconfirmation.** A Feature Analysis, Detailed Design, or Dev Plan and Task Breakdown approved by setting `status: approved` before 0.9.6 is `legacy_unbound` after the update. It isn't treated as approved until it is **reconfirmed once** ("Reconfirm, as <your name>"; one answer for the plan set).
+- **Nothing is lost or changed:** the documents' content, the task progress and the recorded history stay as they are, and nothing is converted automatically.
+- **Older-schema documents** are migrated first (frontmatter only).
+- **Marketplace timing:** the marketplace tracks `main`, so employees will see this question the first time they continue a feature after the update.
+
+### Changed
+- **Planning document migration** (`migrate-planning-doc.ts`):
+  - writing a feature document takes the feature's lifecycle lock and replaces the file only if it is unchanged since it was read;
+  - new status `locked`; outside a Git repository a write is refused;
+  - the approval keys and the bound fields no step owns are unwritable.
+- **The four feature templates** carry `approved_by: null` and `approved_fingerprint: null`, written only by the approval helper.
+- **Shared approval helpers moved, unchanged:** the helpers every approval shares (`fingerprintPayload`, `plainIdentityProblem`, `rewriteFrontmatterValues`) moved byte-for-byte to `scripts/approval-core.ts` and are re-exported by `work-approval.ts`. The bug approval and its fingerprint are unchanged.
+- **Optional key insertion:** `rewriteFrontmatterValues` gained an optional key insertion, used only by feature approvals.
+
+### Fixed
+- **DEV-27.1 — a plain-prose `;` in acceptance criteria** (follow-up to DEV-27; field finding B, 2026-12-09). A top-level `;` still separates criteria (DEV-27), so no existing plan is reinterpreted. Three changes make the split visible instead:
+  - Bug Work Plans are generated with `<br>` between criteria and never a top-level `;` inside one.
+  - `analyze-bug.ts check` warns about a criteria cell with a top-level `;` and no `<br>` (`CRITERIA_SEMICOLON_AMBIGUOUS`), naming how it is read. It is only a warning, so an approved plan stays valid.
+  - The completion refusal lists every criterion of the row, numbered, exactly as split, so recovery never depends on re-reading the plan.
+  
+  The original field plan was not available. It is still to be added as a regression fixture, and the earlier deferral to cycle verification still needs judging against it.
+- **DEV-44 — Bug Flow decision calls written so the Platform Guardian can read them** (field finding A, 2026-12-09). A plan approval built through a shell variable (`P=…; node "$P/work-approval.ts" approve …`) was shown by Guardian without its values. Every Bug Flow decision helper call (`work-approval approve`, `edit-approval approve|expand`, `bug-transition apply`, `bug-verification record`, `qa-handoff-gate approve`) is now one simple command, `node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/<helper>.ts" <verb> …`. It is never built through a variable, wrapper, `eval` or substitution, and never chained to another decision ([`docs/command-handoff.md`](docs/command-handoff.md) § *Bug Flow decision calls*). Each bug command that makes such a call carries the rule. A contract test (`scripts/bug-decision-calls.test.ts`) holds commands, skills and agents to it. Guardian is unchanged and is not taught more shell.
+- **DEV-42 — a fix-cycle approval recorded on Windows by 0.9.4 was rejected after the upgrade** (release blocker; field report 2026-12-09). 0.9.4 wrote the derived test-file entries with `\`, and 0.9.5 derives them with `/`, so an unchanged scope gave `INVALID_APPROVAL`. Such a record is now accepted through one comparison-time rule, applied only after its seal verifies:
+  - only derived `test` entries are normalised (`\` → `/`);
+  - a duplicate of a file the plan already names is dropped, so the result is only ever narrower;
+  - the result must equal the derived scope exactly.
+  
+  The record is never rewritten and no approval is re-issued. Real scope changes and broken seals are still `INVALID_APPROVAL`. `edit-approval.ts status` reports a record matched this way as `compat`. Upgrade gates U1–U6 (`scripts/edit-approval-compat.test.ts`) cover it, including the real 0.9.4 scripts on Windows CI.
+- **DEV-41 — recording a question decision made the feature's internal review stale** (found with DEV-16 B4b; this branch, before release). The questions file (`docs/<feature>-open-questions.md`) was classed as code in the pull request's scope, so adding, answering or accepting a question gave `REVIEW_CODE_CHANGED` — against the contract, which never binds the questions file to the review. It is now a work document, like the review records and QA handoffs: bound by its own gates, never part of the reviewed code.
+- **DEV-47 — a Bug Work Plan's non-goals could be lost from the code-edit scope** (enforcement; S2 High — re-rated from S1 by the owner on 2026-12-14 after the corrected released-version assessment).
+  - **Released 0.9.5, any platform:** a Fix Design heading the validator accepts but the scope reader did not find (`## Fix Design ` with a trailing space, `## Fix Design ##`, `##  Fix Design`) dropped every non-goal, so a path a non-goal names and a task row lists was approvable and then allowed by the code-edit hook. Shown with the real 0.9.5 hook; the Platform Guardian 0.9.2 makes no decision on these edits.
+  - **This branch, before release:** after DEV-46 read CRLF task rows, a CRLF plan (Windows checkout) lost its non-goals the same way, and its Root Cause's `[inference]` flag; in 0.9.5 a CRLF plan's cycle could not be approved at all (`SCOPE_EMPTY`).
+  - Now the plan is read in its LF form for the scope, the plan context and the plan check, and required scope data that cannot be read is `PLAN_UNREADABLE`: never approvable, never allowing, and covering nothing for closed-work ownership. The task-resume basis tolerates a line-ending-only conversion. No record is rewritten; 0.9.5 approvals and task records hold as they are (`scripts/fixtures/upgrade-095/bug-cycle`).
+- **DEV-47.1 — a new fix cycle could not be appended to a CRLF plan** (follows DEV-47). On a Windows `core.autocrlf` checkout, `/analyze-bug`'s `append-cycle` refused a verified reopen with `PLAN_INVALID` ("no Repo Knowledge Reference section"), so the bug could not continue (fail-closed; reproduced through the real reopen path). Now an all-CRLF plan is appended to in its LF form and written back all-CRLF: the result reads exactly as the LF plan's, every earlier line keeps its bytes, and a plan mixing LF and CRLF is handled exactly as before. Approval, history immutability and compare-before-write are unchanged.
+- **DEV-47.2 — the Bug Work Plan validator and its section readers used different heading rules** (follows DEV-47). The validator accepted `## Fix Design `, `## Fix Design ##` and `##  Fix Design` and skipped headings inside code fences; the readers matched `\n## <name>\n` exactly and took the first match, fenced or not. In 0.9.5 that dropped the non-goals (DEV-47), and a fenced `## Fix Design` copy saying "none." placed before the real section replaced its non-goals in the code-edit scope. Now one grammar (`scripts/plan-sections.ts`) serves the validator and every reader: a heading the validator accepts is read, a fenced heading is not a heading, and a missing or duplicated section is never read. A required label present only inside an HTML comment stays `PLAN_UNREADABLE`. A 0.9.5 cycle approval recorded on a heading variant is `INVALID_APPROVAL` until the cycle is approved again.
+- **HTML comments could hide or forge a bug cycle's scope (B-S2-1, pre-existing since 0.9.5; independent substantive review).** The validator reads a plan with its HTML comments in place, the scope without them. A comment-prefixed decoy task row, or a decoy Fix Design before a commented-out real one, was read by the scope as real, so the hook allowed a file no validated task names or dropped a non-goal. Now, when the two readings name different paths (a current-cycle row's files, the Fix Design's non-goals or affected files, a cycle's changed ones), the scope is `PLAN_UNREADABLE` (fail closed). Comments holding only prose, like the template's, read the same both ways.
+- **Open questions, before release (independent substantive review; the questions layer is new in 0.9.6):**
+  - **F1:** a risk accepted for one stage also cleared every later stage, so a question needed before release, accepted with `--scope design`, passed the release gate. An acceptance now covers exactly the stages it names.
+  - **F2:** any question write silently deleted unfiled items (and with them their block and their text). Writes now refuse with `QUESTIONS_UNFILED` until the items are imported.
+  - **F4:** committing the deletion of the questions file cleared every question gate. A file committed earlier on the branch's history and now missing is `QUESTIONS_MISSING`.
+  - **F5:** the release gate counted an answer's token in a document that was no longer approved. It now reads tokens only from documents whose approval verifies.
+- **Scope integrity — the code-edit scope could re-decide a validated Bug Work Plan's type** (enforcement; release blocker; found by the 0.9.6 independent mutant review, new in 0.9.6 — 0.9.5 is not affected the same way). A plan with a second `work_type: feature` frontmatter line ending in a lone CR (`\r\r\n`) was accepted by the validator as a bug plan, but the scope's row reader parsed the line-ending-canonicalised text, read it as a feature, scanned the whole document and could take a task row from a table outside `## Tasks` (a decoy `T2`) into the approved scope, so the hook allowed edits to a file the validated tasks never name. Now every reader that holds a validated Bug Work Plan (the scope, the implementation context, the review context and the QA handoff check) reads its rows as a bug plan's; the plan type is never re-decided from a second frontmatter parse. Test-only follow-up: a Non-goals line ending in a lone CR on a CRLF plan is now covered (it kills the D47-1 mutant).
+- **DEV-46 — a Git line-ending conversion read as tampering or a change** (Windows `core.autocrlf`, both directions; Bug and Feature; affects 0.9.5). A bug cycle completed on macOS, checked out on Windows, showed its plan approval stale, its review record "edited" (`REVIEW_RECORD_INCONSISTENT`), its verification invalid, its QA handoff blocked and the cycle back in progress; a reviewed feature showed `REVIEW_SPEC_CHANGED` and asked to regenerate the Design. Now a recorded fingerprint also matches the same text written all-LF or all-CRLF — nothing else — and records are read at LF or CRLF line ends. Fingerprint generation, the Bug fingerprint literals, record integrity and approving are unchanged; no record is rewritten. Records written by 0.9.5 are verified as they are (`scripts/fixtures/upgrade-095`).
+
+### Limits
+- **Detection only:** feature approval detects changed content but can't restore earlier approved content (snapshots: DEV-32).
+- **External editors:** the lock and compare-before-write don't protect against an editor writing between the final compare and the rename.
+- **Non-path tokens recorded as files (DEV-43, deferred to 0.9.7).** Every backticked token in a plan's "files touched" cell is still read as a path, as in 0.9.5. So does a token in the Fix Design's affected files that contains `/` or `.`. A cell like `` `AboutSystem.module.scss` (the `.item` rule) `` therefore puts `.item` in scope, claims and listings.
+  - **No security regression against 0.9.5.** The extraction and scope code is unchanged from 0.9.5. The code-edit hook decides only for code files, so a token like `.item` never widens an allowed code edit. The new feature code-edit gate only asks or denies, never allows. DEV-42's compatibility rule touches only derived test entries.
+  - **Workaround:** backtick only repository paths in "files touched".
+  - **Moved to 0.9.7 with the fix:** the release gates U7–U9 and the later-created phantom-file test.
+- **DEV-27.1, without the original field plan.** The regression test is representative of the reported behaviour, not an exact reproduction of the field case.
+- **Feature QA handoff and later code changes (F3, 0.9.7).** The handoff binds the reviewed code (the review record), not the current code: after a code change it stays `ready-for-qa` until the review is recorded again. The review becomes stale, so PR readiness blocks (`REVIEW_STALE`) until the code is reviewed again.
+- **Open questions, fail-closed limits (0.9.7):** a multi-paragraph answer, reason or assumption is stored truncated and the feature then blocks (F6); the release gate's hint to name a Task Breakdown with `--doc` refers to an option the script does not take (F7).
+- **Bug plan parsing limits (0.9.7):** a `~~~` fence is closed by a backtick fence, unlike CommonMark — the validator and the scope agree, but a rendered view can differ (B-S2-2); a plan with a literal `<!--` in a code span is `PLAN_UNREADABLE` (fail closed; B-S3).
+- **Hand-written approvals (0.9.7).** An approval fingerprint is not a secret: writing `status: approved`, `approved_by` and the matching `approved_fingerprint` by hand verifies as approved. The binding detects stale and partial edits, not a deliberate forgery; protecting the approval fields (Guardian G2, or a Dev guard) is planned. Not a regression: before 0.9.6 a hand status change was itself the approval.
+- **Crafted-plan coverage (0.9.7).** The implementation, review and QA-handoff readers of a validated bug plan share the fixed row reader, but have no end-to-end crafted-plan test of their own.
+
 ## [0.9.5] - 2026-12-08
 
 Bug Flow stabilization: DEV-21 to DEV-30, with DEV-26.1. Feature Flow shares three of them — validation evidence (DEV-23), the early Pre-PR dependency notice (DEV-24) and the accessibility declaration (DEV-29); its approval architecture is unchanged. The approval fingerprint algorithm, the QA Plugin and the Inspector contracts are unchanged, and no runtime dependency on the Guardian, the Inspector or the QA Plugin is added.

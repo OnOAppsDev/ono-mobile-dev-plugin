@@ -15,12 +15,13 @@
  *   bun  scripts/migrate-planning-doc.test.ts
  */
 
-import { execFileSync } from "child_process";
+import { execFileSync, spawn } from "child_process";
+import { pathToFileURL } from "url";
 import { mkdtempSync, mkdirSync, copyFileSync, readFileSync, writeFileSync, statSync, readdirSync, rmSync } from "fs";
 import { createHash } from "crypto";
 import { tmpdir } from "os";
 import { join, dirname } from "path";
-import { CURRENT_SCHEMA_VERSION, PLUGIN_VERSION, labelledDeviceType, __testing, type DocKind } from "./migrate-planning-doc.ts";
+import { CURRENT_SCHEMA_VERSION, PLUGIN_VERSION, labelledDeviceType, migratePlanningDoc, __testing, type DocKind } from "./migrate-planning-doc.ts";
 
 const HERE = import.meta.dirname ?? __dirname;
 const HELPER = join(HERE, "migrate-planning-doc.ts");
@@ -62,6 +63,9 @@ function run(path: string, args: string[] = []): Run {
 }
 
 const root = mkdtempSync(join(tmpdir(), "migrate-planning-doc-"));
+// 0.9.6 (DEV-16 B2): writing a feature planning document takes the feature's lifecycle lock, which lives
+// in the Git repository — so the scratch documents live in one. Outside Git a write is refused (§21).
+execFileSync("git", ["init", "-q", root], { stdio: "ignore" });
 
 /** Copy a fixture into a fresh scratch directory and return its path. */
 function scratch(fixture: string, dir = fixture.replace(/\.md$/, "")): string {
@@ -292,6 +296,11 @@ try {
     rejects("a STEP still cannot advance doc_schema_version", () =>
       applyOp(stampable(), kind, { op: "set", field: "doc_schema_version", value: "2", provenance: "x" }, {}, true, [])
     );
+    for (const key of ["approved_by", "approved_fingerprint", "approved_cycle", "source_link", "source_fingerprint", "design_reference_fingerprint", "surface", "capability", "feature_analysis_link", "dd_link", "dev_plan_link"]) {
+      rejects(`0.9.6: no migration may write the approval key or step-unowned bound field ${key}`, () =>
+        applyOp(stampable(), kind, { op: "set", field: key, value: "x", provenance: "framework" }, {}, false, [])
+      );
+    }
     rejects("the runner still cannot write a protected key", () =>
       applyOp(stampable(), kind, { op: "set", field: "status", value: "draft", provenance: "framework" }, {}, false, [])
     );
@@ -699,6 +708,43 @@ try {
       check(`19b ${file} parses as current for --kind ${kind}`, r.json?.status === "current", `${r.json?.status} / ${r.json?.error ?? ""}`);
       check(`19b ${file} untouched`, bytes(dest).equals(before));
     }
+  }
+
+  // --- 21. 0.9.6 (DEV-16 B2): the feature lock and compare-before-write -------
+  {
+    const outside = mkdtempSync(join(tmpdir(), "migrate-nogit-"));
+    try {
+      const dest = join(outside, "fa-v2.md");
+      copyFileSync(join(FIXTURES, "fa-v2.md"), dest);
+      const before = bytes(dest);
+      const chk = run(dest, ["--kind", "feature-analysis", "--check"]);
+      check("21 outside Git, --check still reports (it writes nothing and takes no lock)", chk.json?.status === "would-migrate" && bytes(dest).equals(before));
+      const w = run(dest, ["--kind", "feature-analysis"]);
+      check("21 outside Git, writing a feature document is refused: locked (Feature Flow needs a Git repository), nothing written", w.json?.status === "locked" && /Git repository/.test(w.json?.error ?? "") && bytes(dest).equals(before), JSON.stringify(w.json));
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
+    // A live holder of the feature's lock: the migration is refused, the document untouched.
+    const dest = scratch("fa-v2.md", "locked-holder");
+    const slug = /^feature: *(.*)$/m.exec(readFileSync(dest, "utf-8"))?.[1]?.trim() ?? "";
+    const before = bytes(dest);
+    const lockUrl = pathToFileURL(join(HERE, "lifecycle-lock.ts")).href;
+    const code = `import(${JSON.stringify(lockUrl)}).then((m) => { const h = m.acquire(${JSON.stringify(dirname(dest))}, "feature", m.featureLockKey(${JSON.stringify(slug)}), "holder"); process.stdout.write(("token" in h) ? "held\\n" : "busy\\n"); setInterval(() => {}, 1000); });`;
+    const holder = spawn(RUNTIME, ["--no-warnings", "--input-type=module", "-e", code], { stdio: ["ignore", "pipe", "ignore"] });
+    const said = await new Promise<string>((res) => holder.stdout.once("data", (d) => res(String(d).trim())));
+    const busy = run(dest, ["--kind", "feature-analysis"]);
+    await new Promise<void>((done) => { holder.once("exit", () => done()); holder.kill("SIGKILL"); });
+    check("21 another process holds the feature's lock: locked (LOCK_BUSY), the document untouched", said === "held" && busy.json?.status === "locked" && /being changed by another plugin helper/.test(busy.json?.error ?? "") && bytes(dest).equals(before), JSON.stringify(busy.json));
+    const lockDirPath = join(root, ".git", "ono-locks");
+    rmSync(lockDirPath, { recursive: true, force: true });
+    const ok = run(dest, ["--kind", "feature-analysis"]);
+    check("21 with the lock free, the same migration writes (under the lock, released afterwards)", ok.json?.status === "migrated" && readdirSync(join(root, ".git")).includes("ono-locks") && readdirSync(lockDirPath).length === 0, JSON.stringify(ok.json?.status));
+    // Compare-before-write: a change by someone else between the read and the write is kept.
+    const raced = scratch("fa-v2.md", "raced");
+    const r = migratePlanningDoc(raced, { kind: "feature-analysis", beforeWrite: (p) => writeFileSync(p, readFileSync(p, "utf-8") + "\nsomeone else's edit\n") });
+    check("21 the document changed between the read and the write: nothing migrated, the other change kept", r.status === "unreadable" && /changed while it was being migrated/.test(r.error ?? "") && readFileSync(raced, "utf-8").includes("someone else's edit") && !/repo_knowledge_status/.test(readFileSync(raced, "utf-8")), JSON.stringify([r.status, r.error]));
+    check("21 no temp file is left behind", readdirSync(dirname(raced)).every((f) => !f.endsWith(".tmp")));
+    check("21 the bug kind takes no feature lock (unchanged)", readFileSync(HELPER, "utf-8").includes('if (check || kindArg === "bug-work-plan") emit(run());'));
   }
 
   // --- 20. Framework is clock-free -------------------------------------------

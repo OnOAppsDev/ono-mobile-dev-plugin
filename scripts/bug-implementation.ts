@@ -33,6 +33,8 @@
 import { existsSync, readFileSync, realpathSync, statSync } from "fs";
 import { join, relative, sep } from "path";
 import { validateBugWorkPlan, bugWorkPlanPath, labelledBlock } from "./bug-work-plan.ts";
+import { canonicalLineEndings } from "./line-endings.ts";
+import { planCycleBlock, planSection } from "./plan-sections.ts";
 import { verifyApproval } from "./work-approval.ts";
 import { runIntake, evidenceDrift, type BugRequest } from "./analyze-bug.ts";
 import { bugKeyOf, parseBreakdown, readTaskState, splitAcceptanceCriteria, stateFilePath } from "./task-state.ts";
@@ -54,12 +56,9 @@ export const BUG_EXPECTATIONS = [
 ] as const;
 
 const stripComments = (s: string) => s.replace(/<!--[\s\S]*?-->/g, "").trim();
+// DEV-47.2: found by the validator's own heading grammar (plan-sections.ts); missing or duplicated reads as "".
 function section(body: string, name: string): string {
-  const start = body.indexOf(`\n## ${name}\n`);
-  if (start === -1) return "";
-  const from = start + `\n## ${name}\n`.length;
-  const next = body.indexOf("\n## ", from);
-  return stripComments(body.slice(from, next === -1 ? body.length : next));
+  return stripComments(planSection(body, name) ?? "");
 }
 const labelled = (text: string, label: string): string | null => {
   const esc = label.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
@@ -82,16 +81,20 @@ function analyzeRoute(fm: Record<string, any>, source: { qaRepo?: string; report
  * the plan's sections, comments stripped. `root_cause_inference` is true when the Root Cause
  * is labelled `[inference]` and cites no `[evidence: …]` or `[reused: …]` — a hypothesis, not
  * an established cause.
+ *
+ * DEV-47: the body is read in its LF form (CRLF as LF, nothing else), so a plan checked out with CRLF
+ * line endings gives exactly the context of its LF copy — before, every section read as empty, and the
+ * non-goals and the root cause's [inference] label with them. A Root Cause that cannot be read is never
+ * an established cause: `root_cause_inference` is then true, so no review can certify it.
  */
 export function planContext(buf: Buffer, fm: Record<string, any>): Record<string, any> {
-  const body = (splitDocument(buf) as any).body.toString("utf-8");
+  const body = canonicalLineEndings((splitDocument(buf) as any).body).toString("utf-8");
   const fixDesign = section(body, "Fix Design");
   const verification = section(body, "Verification Strategy");
   const rootCause = section(body, "Root Cause");
   const v = validateBugWorkPlan(buf);
   const cycle = fm.fix_cycle > 1 ? (v.cycles as Array<Record<string, any>>).find((c) => c.cycle === fm.fix_cycle) : undefined;
-  const fixCycles = section(body, "Fix Cycles");
-  const cycleAt = cycle ? fixCycles.lastIndexOf(`### Cycle ${cycle.cycle}\n`) : -1;
+  const cycleText = cycle ? stripComments(planCycleBlock(body, cycle.cycle) ?? "") : "";
   return {
     bug: {
       bug_key: fm.bug_key,
@@ -107,7 +110,7 @@ export function planContext(buf: Buffer, fm: Record<string, any>): Record<string
     observed_vs_expected: section(body, "Observed vs Expected"),
     affected: section(body, "Affected Capability & Surfaces"),
     root_cause: rootCause,
-    root_cause_inference: /\[inference\]/.test(rootCause) && !/\[(evidence|reused): [^\]]+\]/.test(rootCause),
+    root_cause_inference: rootCause === "" || (/\[inference\]/.test(rootCause) && !/\[(evidence|reused): [^\]]+\]/.test(rootCause)),
     blast_radius: section(body, "Blast Radius"),
     fix_design: fixDesign,
     // 0.9.5 (DEV-26): with its nested bullets — before, only the lead-in line survived.
@@ -136,7 +139,7 @@ export function planContext(buf: Buffer, fm: Record<string, any>): Record<string
           kind: cycle.kind ?? "qa",
           replan_decided_by: cycle.replan_decided_by ?? null,
           history_integrity: cycle.history_integrity ?? null,
-          section: cycleAt === -1 ? "" : fixCycles.slice(cycleAt),
+          section: cycleText,
         }
       : null,
   };
@@ -226,7 +229,7 @@ export function bugGate(req: GateRequest): Record<string, any> {
 
   // The task: a row of the current fix cycle only, read by task-state's own parser.
   const text = buf.toString("utf-8");
-  const rows = parseBreakdown(taskRowsText(text));
+  const rows = parseBreakdown(taskRowsText(text, "bug"));
   const current = fm.fix_cycle as number;
   let task: Record<string, unknown> | null = null;
   if (req.task !== undefined) {
@@ -240,7 +243,7 @@ export function bugGate(req: GateRequest): Record<string, any> {
     if (planTask.cycle < current) {
       return stop("BUG_TASK_NOT_CURRENT", `task ${req.task} belongs to fix cycle ${planTask.cycle}, which is history — the current cycle is ${current} (${currentIds.join(", ")})`, { ...withIntake, tasks: currentIds });
     }
-    const cells = rowCells(text, req.task) ?? {};
+    const cells = rowCells(text, req.task, "bug") ?? {};
     task = {
       id: row.id,
       fingerprint: row.fingerprint,

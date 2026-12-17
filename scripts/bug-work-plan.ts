@@ -29,6 +29,7 @@ import { filesFromCell, sectionFingerprints, slugify } from "./task-resume.ts";
 import { fingerprintRow } from "./task-state.ts";
 import { DEV_ORIGINS, isSafeKey } from "./bug-intake.ts";
 import { writeStdout } from "./write-output.ts";
+import { planHeadings } from "./plan-sections.ts";
 
 export const BUG_WORK_PLAN_KIND = "bug-work-plan";
 export const BUG_WORK_PLAN_VERSION = CURRENT_SCHEMA_VERSION[BUG_WORK_PLAN_KIND];
@@ -223,17 +224,12 @@ interface Heading {
   line: number;
 }
 
-/** Headings exactly as sectionFingerprints sees them: code fences are skipped, nothing else. */
+/**
+ * Headings exactly as sectionFingerprints sees them: code fences are skipped, nothing else.
+ * DEV-47.2: the one heading grammar, shared with every section reader (plan-sections.ts).
+ */
 function headings(lines: string[]): Heading[] {
-  const out: Heading[] = [];
-  let fence = false;
-  lines.forEach((line, i) => {
-    if (/^\s*(```|~~~)/.test(line)) fence = !fence;
-    if (fence) return;
-    const m = /^(#{1,6})\s+(.+?)\s*#*\s*$/.exec(line);
-    if (m) out.push({ level: m[1].length, text: m[2], line: i });
-  });
-  return out;
+  return planHeadings(lines);
 }
 
 /** The text of a labelled line — `- **Label:** text` — or null when absent. */

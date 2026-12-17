@@ -46,14 +46,33 @@ mkdirSync(DATA);
 const W = `feature:${FEATURE}`;
 
 // A stand-in Chromium: writes a one-page (or, with PRE_PR_STUB_PAGES=2, two-page) PDF where asked.
-const STUB = join(TMP, "bin", "chromium-stub");
-mkdirSync(dirname(STUB), { recursive: true });
-writeFileSync(STUB, `#!/usr/bin/env bash
+// Windows cannot start a `#!` script as a process (CreateProcess: not a valid Win32 application), so
+// there the stand-in is a `.cmd` the script's subprocess.run starts like any browser executable,
+// handing every argument to the same PDF writer, in Node. Elsewhere it is the bash script, as before.
+const STUB_DIR = join(TMP, "bin");
+mkdirSync(STUB_DIR, { recursive: true });
+let STUB: string;
+if (process.platform === "win32") {
+  const writer = join(STUB_DIR, "chromium-stub.mjs");
+  writeFileSync(writer, `import { writeFileSync } from "fs";
+const arg = process.argv.slice(2).find((a) => a.startsWith("--print-to-pdf="));
+if (arg === undefined) process.exit(2);
+const pages = Number(process.env.PRE_PR_STUB_PAGES ?? "1");
+let pdf = "%PDF-1.4\\n1 0 obj << /Type /Pages /Count " + pages + " >> endobj\\n";
+for (let i = 1; i <= pages; i++) pdf += (i + 1) + " 0 obj << /Type /Page /Parent 1 0 R >> endobj\\n";
+writeFileSync(arg.slice("--print-to-pdf=".length), pdf + "%%EOF\\n");
+`);
+  STUB = join(STUB_DIR, "chromium-stub.cmd");
+  writeFileSync(STUB, `@"${process.execPath}" "${writer}" %*\r\n`);
+} else {
+  STUB = join(STUB_DIR, "chromium-stub");
+  writeFileSync(STUB, `#!/usr/bin/env bash
 out=""; for a in "$@"; do case "$a" in --print-to-pdf=*) out="\${a#--print-to-pdf=}";; esac; done
 pages="\${PRE_PR_STUB_PAGES:-1}"
 { printf '%%PDF-1.4\\n1 0 obj << /Type /Pages /Count %s >> endobj\\n' "$pages"; for i in $(seq 1 "$pages"); do printf '%s 0 obj << /Type /Page /Parent 1 0 R >> endobj\\n' "$((i+1))"; done; printf '%%%%EOF\\n'; } > "$out"
 `);
-chmodSync(STUB, 0o755);
+  chmodSync(STUB, 0o755);
+}
 process.env.PRE_PR_BROWSER = STUB;
 
 const CHECKLIST = (items = 3) => `# Pre-PR checklist — login (abc1234)

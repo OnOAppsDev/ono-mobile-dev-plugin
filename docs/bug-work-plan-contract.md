@@ -252,8 +252,28 @@ approval does not cover:
 The four rules for a valid approval:
 1. `status: approved`;
 2. `approved_by` is not empty;
-3. `approved_fingerprint` equals the recomputed approval fingerprint;
+3. `approved_fingerprint` equals the recomputed approval fingerprint — of the plan as it is, or of
+   the same text written entirely with LF or entirely with CRLF line endings (line endings, below);
 4. `approved_cycle` equals `fix_cycle`.
+
+**Line endings (0.9.6, DEV-46; verification-time compatibility):**
+- **The approval fingerprint is unchanged.** It is still computed over the exact bytes, and the
+  pinned literals (`approval-literals.test.ts`, LF and CRLF) still hold. Approving still requires the
+  exact fingerprint of the content presented.
+- **Verifying tolerates a line-ending conversion only.** Git's `core.autocrlf` rewrites every line of
+  a checked-out plan, so a plan approved on macOS reads with CRLF on Windows, and one approved on
+  Windows reads with LF elsewhere. A recorded fingerprint still verifies when it is the fingerprint of
+  the current plan written all-LF or all-CRLF (at most two extra candidates, both the current text).
+  Such a verdict carries `line_endings: "converted"`.
+- **Nothing else is equivalent.** Any other byte (a space, a blank line, a tab, a lone CR, the Unicode
+  form), a forged fingerprint, a missing approver and a cycle mismatch are rejected exactly as before.
+- **The same rule** applies wherever a recorded value is checked against the plan or a record read
+  now: approved-content snapshots and their recovery from Git, the approved-history check, a
+  `history-unverified` decision, the review record's and the verification's plan binding, the QA
+  handoff's input and approval fingerprints. The review record is read line by line at LF or CRLF; the
+  verification artifact must be exactly its rendering, in LF or all-CRLF — never a mix.
+- **No record is rewritten or reissued.** A repository-level `.gitattributes` (`*.md text eol=lf`) is
+  optional operational guidance; the plugin does not need it.
 
 Every verdict also returns the current `approval_fingerprint` and the `recorded` approval,
 so a caller can show what moved.
@@ -421,7 +441,38 @@ Plan approval says *what* to do; the cycle approval says the developer is ready 
 | `status` | `active` or `revoked` |
 | `record_fingerprint` | Seals the record; a hand edit invalidates it |
 
-There is no timestamp. **Scope:** the current cycle's `files touched`, the Fix Design's affected files (and the cycle's changed affected files), and each scoped source file's conventional test file (Kotlin/Java `src/main/` → `src/test/` and `src/androidTest/` `<Name>Test`; TS/JS `<name>.test|spec.<ext>` and `__tests__/`; Swift `<Top>Tests/…/<Name>Tests.swift`). A directory is in scope only when the plan names it explicitly and it is at least three segments deep; a path a non-goal names never is — in the `**Non-goals:**` / `**Changed non-goals:**` line or any bullet nested under it (0.9.5, DEV-26.1), and only as a backticked repository path: prose never excludes anything. It overrides every other source, including a recorded expansion. *Known gap (backlog):* `**Affected files / areas:**` is still read from its own line only, so files listed in nested bullets there are not in scope — the safe direction (the hook asks); widening it is a separate decision.
+There is no timestamp. **Scope:** the current cycle's `files touched`, the Fix Design's affected files (and the cycle's changed affected files), and each scoped source file's conventional test file (Kotlin/Java `src/main/` → `src/test/` and `src/androidTest/` `<Name>Test`; TS/JS `<name>.test|spec.<ext>` and `__tests__/`; Swift `<Top>Tests/…/<Name>Tests.swift`). A directory is in scope only when the plan names it explicitly and it is at least three segments deep; a path a non-goal names never is — in the `**Non-goals:**` / `**Changed non-goals:**` line or any bullet nested under it (0.9.5, DEV-26.1), and only as a backticked repository path: prose never excludes anything. It overrides every other source, including a recorded expansion.
+
+**Reading the plan for enforcement (0.9.6, DEV-47).** The scope, the review's and implementation's plan context (`planContext`) and `/analyze-bug`'s plan check read the plan in its LF form (CRLF as LF — nothing else), so an otherwise identical CRLF plan (a Windows `core.autocrlf` checkout) derives the same scope, the same non-goals and the same `[inference]` flag; the plan's bytes are never changed. When a section or label the validator requires for the current cycle cannot be read by the scope reader — the Fix Design, its `**Non-goals:**`, the cycle's `### Cycle <n>` block or its `**Changed non-goals:**` (since DEV-47.2, for example a required label that appears only inside an HTML comment, which the validator reads and the scope never does) — the scope is `PLAN_UNREADABLE`: the cycle cannot be approved, the hook asks on every code edit under an existing approval, and closed-work ownership treats that bug's scope as covering nothing. Required scope data that cannot be read is never an empty non-goal list. A `**Non-goals:** none.` value reads as before. A Root Cause that cannot be read counts as `[inference]` (no definite review verdict). The task-resume basis (whole documents, their sections, a local source specification and a local design file) still holds when the only change is a line-ending conversion; any other change still moves it.
+
+**One heading grammar (0.9.6, DEV-47.2).** The validator and every reader of a plan section — the code-edit scope, the implementation and review context, `/analyze-bug`'s plan check and cycle append, and the task rows — find sections through `scripts/plan-sections.ts`:
+
+- **Heading line:** `#{1,6}`, whitespace, then the text; trailing whitespace and a closing run of `#` are not part of the text, so `## Fix Design `, `## Fix Design ##`, `##  Fix Design` and `##<tab>Fix Design` are all "Fix Design". Matching is exact and case-sensitive.
+- **Code fences:** no heading is read inside a ``` or ~~~ fence.
+- **Extent:** a section runs to the next level-1 or level-2 heading; a `### Cycle <n>` block runs to the next level-3 heading inside `## Fix Cycles`.
+- **Uniqueness:** a section or cycle block that is missing or appears more than once is not read — never the first or last copy. The validator already rejects such a plan.
+
+A heading the validator accepts is therefore read by every reader, and one it rejects is read by none. A 0.9.5 cycle approval recorded on a heading variant (whose scope 0.9.5 derived without the non-goals) no longer matches the scope derived now: it is `INVALID_APPROVAL` and the cycle is approved again; it never keeps the 0.9.5 scope.
+
+**The plan type is the validator's (0.9.6, scope integrity).** Every reader that holds a validated Bug Work Plan — the code-edit scope, the implementation and review context and the QA handoff check — reads the task rows of `## Tasks` and `## Fix Cycles` only, and never re-decides the plan type from another parse of its frontmatter. A table elsewhere in the plan is never a task source, whatever bytes the frontmatter carries.
+
+**HTML comments never hide or add scope data (0.9.6, B-S2-1).** The validator reads the plan with its HTML comments in place; the scope reads it with them removed. When the two readings name different paths — a current-cycle task row's files touched, the Fix Design's `**Non-goals:**` or `**Affected files / areas:**`, or the cycle's changed ones — the scope is `PLAN_UNREADABLE` (fail closed: no approval, every edit asks). A comment-prefixed decoy row or a decoy Fix Design before a commented-out real one is therefore never followed. Comments that hold only prose, like the template's, read the same both ways. Known limitation (0.9.7): the section grammar closes a `~~~` fence with a backtick fence, which CommonMark does not; the validator and every reader agree on it, so what is enforced is what was validated, but a rendered view can differ.
+
+**Appending a fix cycle to a CRLF plan (0.9.6, DEV-47.1).** `append-cycle` reads an all-CRLF body (a `core.autocrlf` checkout) in its LF form and writes the result back all-CRLF, so the appended plan reads exactly as the same plan appended on LF and every earlier line keeps its bytes (history immutability is still checked on the file's own bytes). A body mixing LF and CRLF is not converted.
+
+**Cycle approval compatibility (0.9.6, DEV-42).** On Windows, 0.9.4 wrote the derived test-file entries of a cycle approval with `\` (`app\src\test\…\NameTest.kt`), and 0.9.5 derives them with `/`. Such a record would never match its unchanged scope again. The candidate keeps it valid through one comparison-time rule:
+- **Order.** The rule applies only after the record's seal has verified against its stored bytes. A record changed after sealing is `INVALID_APPROVAL`, and no compatibility applies.
+- **What is normalised.** Only entries of kind `test` whose path holds `\` are normalised (`\` → `/`). File and directory entries come from plan text and are compared exactly as stored.
+- **What is dropped.** A normalised test entry whose path is also a stored non-test entry is dropped. 0.9.5 never derives a test entry for a path already in scope, so the result is only ever narrower than the record.
+- **The final comparison.** The result, re-sorted, must equal the derived scope exactly: path, kind and source. A real addition or removal, a test entry that differs by more than its separators, or a changed kind or source stays `INVALID_APPROVAL`, and the cycle is approved again.
+- **No rewrite.** The record is never rewritten, and no approval is re-issued: the approver and the seal stay the original ones.
+- **One rule everywhere.** `status`, `check` and the code-edit hook all go through this comparison.
+- **Reporting.** A record matched this way is reported as `compat` in `edit-approval.ts status` (`compat: {rule: "legacy-windows-test-separators", since: "0.9.4", normalized, dropped}`; `null` otherwise) and in an allowing `check`.
+- **Tests.** U1–U6 in `scripts/edit-approval-compat.test.ts` are the upgrade gates. U5 runs the real 0.9.4 scripts, from release `e2c07a9`, on the Windows runner.
+
+*Known limitation (DEV-43, deferred to 0.9.7):* every backticked token in a task's `files touched` cell is read as a path, and so is any Fix Design affected-files token containing `/` or `.`, so prose such as `` (the `.item` rule) `` adds `.item` to the scope, as in 0.9.5. It never widens an allowed code edit, because the hook decides only for code files. Backtick only repository paths there.
+
+*Known gap (backlog):* `**Affected files / areas:**` is still read from its own line only, so files listed in nested bullets there are not in scope — the safe direction (the hook asks); widening it is a separate decision.
 
 `edit-approval.ts check` — the `require-approval-before-code` hook's only source of an `allow` — returns `APPROVED` only when the record is intact and active, the branch matches, `fix_cycle` matches, the plan is still approved with the recorded fingerprint, the derived scope equals the recorded one, a task of the cycle is in progress, no feature task is in progress, only one bug has a task in progress, and the file is in scope or an approved expansion. Otherwise it returns `NO_ACTIVE_APPROVAL`, `INVALID_APPROVAL`, `WRONG_BRANCH`, `CYCLE_CHANGED`, `PLAN_APPROVAL_STALE`, `PLAN_CHANGED`, `CYCLE_COMPLETE`, `WORK_NOT_IN_PROGRESS`, `FEATURE_WORK_ACTIVE`, `MULTIPLE_ACTIVE_WORK` or `OUT_OF_SCOPE`, and the hook asks. Every one of those is derived from the files on each call, so the approval lapses on its own; a completed cycle's approval is consumed. It never grants a commit, a push, a merge, or a write the branch and secret hooks block.
 

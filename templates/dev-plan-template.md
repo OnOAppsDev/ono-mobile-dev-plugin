@@ -19,7 +19,9 @@ figma_link: # the Figma URL when design_reference_type is `figma`, otherwise nul
 platform: # react-native | ios | android | react — exactly one confirmed platform, carried over from the DD, not re-detected. Never mixed.
 device_type: # mobile | tv — carried over from the DD, not re-detected. No "mixed".
 author: # the relevant platform architect / human author
-status: draft # draft | approved
+status: draft # draft | approved — approved together with the Task Breakdown, only by the approval helper (0.9.6)
+approved_by: null # written only by the approval helper (work-approval.ts approve), from the developer's answer to the Feature Flow's approval question — never by hand. docs/feature-approval-contract.md
+approved_fingerprint: null # the content fingerprint the developer approved; written with approved_by — never by hand. Any change to the approved content makes it stale
 date: # YYYY-MM-DD
 ```
 
@@ -35,5 +37,5 @@ date: # YYYY-MM-DD
 <!-- How to revert this change if it ships broken: feature flag, revert commit, migration reversal, etc. Owned here, deliberately NOT folded into the DD. -->
 ## Rollback Plan
 
-<!-- Flip `status` to `approved` once a human has reviewed the plan and task breakdown. /implement-task refuses to run against a plan still in draft. -->
+<!-- Approval is the developer's answer to the Feature Flow's approval question for the Dev Plan and Task Breakdown together; the approval helper records it (status, approved_by, approved_fingerprint) — nobody edits those by hand. /implement-task refuses to run against a plan set that is not approved. -->
 ## Approval

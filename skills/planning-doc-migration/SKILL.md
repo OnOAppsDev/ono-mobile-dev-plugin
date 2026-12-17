@@ -57,6 +57,7 @@ debugging, never as part of a normal load.
 | `needs-input` | Values remain that cannot be derived. **The file was not modified.** | Go to Step 5. |
 | `would-migrate` | `--check` only. | Report and stop; this is not a load. |
 | `unsupported` / `schema-too-new` / `kind-mismatch` / `rejected` / `unreadable` | The document could not be loaded safely. | **Stop the workflow and report `error` verbatim.** Do not hand-fix the document, do not retry with a different `--kind`, and do not continue without it. |
+| `locked` | 0.9.6: writing a feature planning document takes the feature's lifecycle lock, and it could not be taken — another plugin helper is changing this feature (`LOCK_BUSY`), or the document is not in a Git repository (`LOCK_UNAVAILABLE`). **Nothing was written.** | Report `error` verbatim and stop. Retry once the other helper finishes; a lock left by a process that is gone is cleared only by `lifecycle-lock.ts status` / `recover feature:<slug>`, never by deleting it. |
 
 ## Step 4 — Report a migration in one line
 
@@ -117,9 +118,12 @@ State these to the developer if they ask, and never work around them:
 - **It never changes approval.** `status`, `feature`, `author`, and `date` are
   structurally unwritable — a migration that tries is rejected whole, and
   nothing is written. A migrated document keeps its approval; migration also
-  never *grants* approval. The calling command's own approval gate still runs,
-  and still reads the same `status` byte. A legacy `proposed` analysis migrates
-  successfully and is still rejected by `/dev-design-start`.
+  never *grants* approval. The calling command's own approval gate still runs
+  (0.9.6: a verified, content-bound approval — `docs/feature-approval-contract.md`).
+  A legacy `proposed` analysis migrates successfully and is still rejected by
+  `/dev-design-start`; a legacy hand-approved one still needs its reconfirmation.
+  The approval fields (`approved_by`, `approved_fingerprint`, `approved_cycle`)
+  and every bound field no step owns are unwritable too.
 - **It never rewrites the body.** Frontmatter only, asserted byte-identical
   before writing.
 - **It never runs during generation.** Migration happens on **load**. A command

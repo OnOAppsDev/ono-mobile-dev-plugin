@@ -27,6 +27,13 @@
  * separately, by their bodies and approval, so writing the record (or any other Ono document)
  * never invalidates it; progress on a task outside the PR's scope does not either.
  *
+ * B4a (0.9.6, DEV-16 16.11): each planning document is bound by its own content fingerprint
+ * (feature-approval.ts documentContentFingerprint — LF body, leading text and the role's bound
+ * fields; never approval keys, status or the approver), so a material change to any of them makes
+ * the review stale and a re-approval of the same content does not. A record from before this
+ * binding (review_schema 1) is stale with REVIEW_REBIND_REQUIRED: review again — it is never
+ * silently accepted. `record` runs under the feature's lifecycle lock (the CLI entry point).
+ *
  * The record approves nothing and introduces no approval: Blocking findings stop the flow
  * (/pre-pr and the PR-readiness contract refuse them), Major, Minor and Nit findings are reported.
  * Never writes task state, never commits, reads no clock — the caller supplies `generated_at`.
@@ -46,7 +53,9 @@ import {
   type Finding, type Check,
 } from "./bug-review.ts";
 import { canonical } from "./qa-release-gate.ts";
-import { fingerprintBody, splitDocument } from "./migrate-planning-doc.ts";
+import { splitDocument } from "./migrate-planning-doc.ts";
+import { documentContentFingerprint, type Role } from "./feature-approval.ts";
+import { withFeatureLock } from "./lifecycle-lock.ts";
 import { chainStatus, rowCells, evidenceFingerprint, designReferenceState, loadEvidenceFile, isExternalRef } from "./task-resume.ts";
 import { readTaskState, stateFilePath } from "./task-state.ts";
 import { prScope, codeMap, diffMaps, attribute, fingerprintEntries, type PrScope } from "./pr-scope.ts";
@@ -56,7 +65,9 @@ import { writeStdout } from "./write-output.ts";
 
 const sha = (s: string | Buffer): string => `sha256:${createHash("sha256").update(s).digest("hex")}`;
 
-export const FEATURE_REVIEW_SCHEMA = 1;
+export const FEATURE_REVIEW_SCHEMA = 2;
+/** Records written before B4a bound the planning documents by content: never accepted, always re-reviewed. */
+const PRE_CONTENT_BINDING_SCHEMA = "1";
 /** The four shared feature checks, and the rule id a finding raised by each one cites. */
 export const FEATURE_CHECKS: Record<string, string> = {
   "acceptance-criteria": "FEATURE-CHECK-ACCEPTANCE",
@@ -107,7 +118,8 @@ function readRawTasks(root: string, feature: string): Record<string, any> {
   }
 }
 
-const bodyFp = (d: FeatureDoc | null): string => (d === null ? "none" : fingerprintBody(d.buf) ?? "unreadable");
+/** B4a: a planning document's own content fingerprint ("none" when the feature has no such document). */
+const contentFp = (root: string, d: FeatureDoc | null, role: Role): string => (d === null ? "none" : documentContentFingerprint(root, role, d.abs));
 
 /** The design reference the review is judged against: the breakdown's four fields and the analysis's recorded design fingerprint. */
 function designFingerprint(docs: ResolvedFeatureDocs): string {
@@ -149,10 +161,10 @@ function load(req: { root: string; feature: string; doc?: string | null; base?: 
       base_branch: scope.base.branch,
       merge_base: scope.merge_base,
       scope_fingerprint: scope.code_fingerprint,
-      fa_fingerprint: bodyFp(docs.fa),
-      dd_fingerprint: bodyFp(docs.dd),
-      tb_fingerprint: bodyFp(docs.tb),
-      dev_plan_fingerprint: bodyFp(docs.devPlan),
+      fa_fingerprint: contentFp(docs.root, docs.fa, "feature-analysis"),
+      dd_fingerprint: contentFp(docs.root, docs.dd, "dd"),
+      tb_fingerprint: contentFp(docs.root, docs.tb, "task-breakdown"),
+      dev_plan_fingerprint: contentFp(docs.root, docs.devPlan, "dev-plan"),
       design_fingerprint: designFingerprint(docs),
       task_state_fingerprint: sha(canonical(scopedState)),
       scoped_tasks: scoped.join(",") || "none",
@@ -169,7 +181,7 @@ export function featureReviewContext(req: { root: string; feature: string; doc?:
   const f = req.feature;
   const unapproved = [docs.fa, docs.dd, docs.tb, docs.devPlan].filter((d): d is FeatureDoc => d !== null && !d.approved);
   if (unapproved.length > 0) {
-    return { ok: false, outcome: "FEATURE_PLAN_NOT_APPROVED", reason: `not approved: ${unapproved.map((d) => `${d.rel} (status: ${d.status ?? "none"})`).join(", ")} — approval is a human step`, waiting_on: unapproved.map((d) => `${d.rel}:${d.status_line ?? 1}`) };
+    return { ok: false, outcome: "FEATURE_PLAN_NOT_APPROVED", reason: `not approved: ${unapproved.map((d) => `${d.rel} (${d.approval?.status ?? "unverified"})`).join(", ")} — approval is a human step, given in answer to the Feature Flow's approval question (feature-flow.ts status → approval_request)`, waiting_on: unapproved.map((d) => `${d.rel}:${d.status_line ?? 1}`) };
   }
   const chain = chainStatus(docs.root, docs.tb!.abs);
   if (chain.earliestStale !== null) {
@@ -503,7 +515,9 @@ export function readFeatureReviewRecord(root: string, feature: string): FeatureR
   const access: DesignAccess[] = [];
   let section = "";
   let severity: Finding["severity"] | null = null;
-  for (const line of split.body.toString("utf-8").split("\n")) {
+  // DEV-46: a record checked out with CRLF line endings is the same record — lines end at LF or CRLF
+  // (the one line-ending equivalence, line-endings.ts); every other byte is read as before.
+  for (const line of split.body.toString("utf-8").split(/\r?\n/)) {
     if (line.startsWith("## ") || line.startsWith("### ")) {
       section = line.replace(/^#+ /, "");
       severity = section === "Blocking Findings" ? "blocking" : section === "Major Findings" ? "major" : section === "Minor" ? "minor" : section === "Nit" ? "nit" : null;
@@ -541,6 +555,15 @@ export function verifyFeatureReview(req: { root: string; feature: string; doc?: 
   const invalid = (code: string, message: string) => ({ ok: false, status: "invalid", record_path: recordPath, reasons: [{ code, message }] });
   if (rec === "unreadable") return invalid("REVIEW_RECORD_INVALID", "the record cannot be read back");
   const fm = rec.frontmatter;
+  // B4a: a review recorded before the planning documents were bound by content is stale — review again.
+  if (fm.review_schema === PRE_CONTENT_BINDING_SCHEMA && fm.work_type === "feature" && fm.feature === req.feature) {
+    return {
+      ok: false,
+      status: "stale",
+      record_path: recordPath,
+      reasons: [{ code: "REVIEW_REBIND_REQUIRED", message: `the review was recorded before reviews were bound to the planning documents' content (0.9.6) — review again (/review-code --feature ${req.feature}); nothing in the old record is reused` }],
+    };
+  }
   if (RECORD_FIELDS.some((k) => fm[k] === undefined) || fm.review_schema !== String(FEATURE_REVIEW_SCHEMA) || fm.work_type !== "feature" || fm.feature !== req.feature) {
     return invalid("REVIEW_RECORD_INVALID", "the record is not a feature review record for this feature");
   }
@@ -571,7 +594,8 @@ export function verifyFeatureReview(req: { root: string; feature: string; doc?: 
     reasons.push({ code: "REVIEW_CODE_CHANGED", message: `the pull request's code changed since the review (${[d.changed.length && `${d.changed.length} changed`, d.added.length && `${d.added.length} added`, d.removed.length && `${d.removed.length} removed`].filter(Boolean).join(", ")})`, ...d });
   }
   const unapproved = [l.docs.fa, l.docs.dd, l.docs.tb, l.docs.devPlan].filter((x): x is FeatureDoc => x !== null && !x.approved);
-  if (unapproved.length > 0) reasons.push({ code: "REVIEW_SPEC_NOT_APPROVED", message: `no longer approved: ${unapproved.map((x) => x.rel).join(", ")}` });
+  if (unapproved.length > 0) reasons.push({ code: "REVIEW_SPEC_NOT_APPROVED", message: `no longer approved: ${unapproved.map((x) => `${x.rel} (${x.approval?.status ?? "unverified"})`).join(", ")}` });
+  // B4a: the content fingerprint reads every CRLF as LF (DEV-46), so the same text in another line-ending form is unchanged.
   const specMoved = (["fa_fingerprint", "dd_fingerprint", "tb_fingerprint", "dev_plan_fingerprint"] as const).filter((k) => fm[k] !== now[k]);
   if (specMoved.length > 0) reasons.push({ code: "REVIEW_SPEC_CHANGED", message: `the specification changed since the review (${specMoved.map((k) => k.replace("_fingerprint", "")).join(", ")})` });
   if (fm.design_fingerprint !== now.design_fingerprint) reasons.push({ code: "REVIEW_DESIGN_CHANGED", message: "the design reference changed since the review" });
@@ -612,7 +636,7 @@ function main(): void {
   };
   const req = { root: flags.root ?? "", feature: flags.feature ?? "", doc: flags.doc || null, base: flags.base || null };
   if (positional[0] === "context") print(featureReviewContext(req));
-  if (positional[0] === "record") print(writeFeatureReview({ ...req, review: flags.review ?? "", designEvidence: flags["design-evidence"] || null }));
+  if (positional[0] === "record") print(withFeatureLock(req.root, req.feature, "feature-review record", () => writeFeatureReview({ ...req, review: flags.review ?? "", designEvidence: flags["design-evidence"] || null })));
   if (positional[0] === "verify") print(verifyFeatureReview(req));
   print({ ok: false, outcome: "UNKNOWN_COMMAND", reason: "usage: feature-review.ts context|record|verify --root <dir> --feature <feature> [--review <file.json>] [--doc <path>] [--base <branch>]" });
 }

@@ -55,6 +55,7 @@ import { cycleStatus } from "./edit-approval.ts";
 import { canonical } from "./qa-release-gate.ts";
 import { nextCommand, type NextCommand } from "./next-command.ts";
 import { writeStdout } from "./write-output.ts";
+import { isRenderedForm, matchesSomeLineEndingForm } from "./line-endings.ts";
 import { lifecycleStop } from "./bug-lifecycle.ts";
 import { withBugLocks } from "./lifecycle-lock.ts";
 
@@ -281,7 +282,14 @@ function render(s: State): string {
 function readArtifact(root: string, key: string, cycle: number): { state: State } | { invalid: string } | null {
   const abs = join(root, verificationPath(key, cycle));
   if (!existsSync(abs)) return null;
-  const text = readFileSync(abs, "utf-8");
+  return parseArtifact(readFileSync(abs, "utf-8"), key, cycle);
+}
+
+/** A verification artifact's text, read back and integrity-checked (pure; exported for the DEV-46 upgrade tests). */
+export function parseArtifact(raw: string, key: string, cycle: number): { state: State } | { invalid: string } {
+  // DEV-46: the artifact is read in its LF form; its integrity check below still demands exactly the
+  // rendering — written with LF, or with every line ending CRLF (a checkout's conversion), nothing else.
+  const text = raw.replace(/\r\n/g, "\n");
   const at = text.lastIndexOf(`${MARKER}\n`);
   if (at < 0) return { invalid: "no verification state in the artifact" };
   let s: State;
@@ -291,7 +299,7 @@ function readArtifact(root: string, key: string, cycle: number): { state: State 
     return { invalid: "the verification state is not readable" };
   }
   if (s?.schema !== VERIFICATION_SCHEMA || s.bug_key !== key || s.fix_cycle !== cycle) return { invalid: "the artifact is not this bug's verification for this cycle" };
-  if (render(s) !== text) return { invalid: "the artifact was edited outside scripts/bug-verification.ts" };
+  if (!isRenderedForm(raw, render(s))) return { invalid: "the artifact was edited outside scripts/bug-verification.ts" };
   return { state: s };
 }
 
@@ -336,7 +344,8 @@ export function checkVerification(req: { root: string; work: string; cycle?: num
   const now = bindingNow(l);
   const stale: string[] = [];
   if (l.fm.fix_cycle !== s.fix_cycle) stale.push("CYCLE_CHANGED");
-  if (now.bug_work_plan_fingerprint !== s.binding.bug_work_plan_fingerprint) stale.push("PLAN_CHANGED");
+  // DEV-46: the verification bound the plan as it was then; the same text in another line-ending form is that plan.
+  if (now.bug_work_plan_fingerprint !== s.binding.bug_work_plan_fingerprint && !matchesSomeLineEndingForm(s.binding.bug_work_plan_fingerprint, l.buf, (f) => approvalFingerprint(f))) stale.push("PLAN_CHANGED");
   else if (verifyApproval(l.buf).status !== "approved") stale.push("PLAN_NOT_APPROVED");
   if (now.task_state_fingerprint !== s.binding.task_state_fingerprint) stale.push("TASK_STATE_CHANGED");
   if (now.code_fingerprint === null || now.code_fingerprint !== s.binding.code_fingerprint) stale.push("CODE_CHANGED");

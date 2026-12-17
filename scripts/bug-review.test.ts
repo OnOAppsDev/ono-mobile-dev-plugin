@@ -15,6 +15,7 @@ import { createHash } from "crypto";
 import { tmpdir } from "os";
 import { join, dirname } from "path";
 import * as Review from "./bug-review.ts";
+import { planContext } from "./bug-implementation.ts";
 import { approveWorkPackage, approvalFingerprint } from "./work-approval.ts";
 import { approveThroughHistory } from "./bug-fixture.ts";
 import { writeTaskState, stateFilePath } from "./task-state.ts";
@@ -333,6 +334,25 @@ try {
     const certain = record(ri.root, review(ci));
     check("25 a definite root-cause pass on an [inference] root cause is refused", certain?.ok === false && certain.code === "INVALID_CHECKS" && /inference/.test(certain.reason), show(certain));
     check("25 …not-verifiable is accepted", record(ri.root, review(ci, { checks: review(ci).checks.map((x: any) => (x.id === "root-cause" ? { ...x, status: "not-verifiable", note: "Consistent with the inferred cause; not proven" } : x)) }))?.ok === true);
+    // DEV-47: the same plan written with CRLF (a Windows checkout). Before 0.9.6 its Root Cause read as
+    // empty, the [inference] label was lost, and a definite pass was accepted.
+    const rc = repo({ plan: inferPlan.replace(/\n/g, "\r\n") });
+    const cc = C(rc.root);
+    check("25-EOL setup: the plan on disk is CRLF and the review context is available", readFileSync(rc.plan, "latin1").includes("\r\n") && cc?.ok === true, show(cc));
+    check("25-EOL an [inference] root cause in a CRLF plan is flagged exactly as in its LF copy", cc?.context?.root_cause_inference === true && JSON.stringify(cc.context.non_goals) === JSON.stringify(ci.context.non_goals) && cc.context.fix_design === ci.context.fix_design);
+    const certainCr = record(rc.root, review(cc));
+    check("25-EOL …and a definite root-cause pass on it is refused (INVALID_CHECKS)", certainCr?.ok === false && certainCr.code === "INVALID_CHECKS" && /inference/.test(certainCr.reason), show(certainCr));
+    const evid = repo({ plan: PLAN.replace(/\n/g, "\r\n") });
+    check("25-EOL an evidence-labelled root cause in a CRLF plan still allows a definite verdict (no fail-closed over-reach)", C(evid.root)?.context?.root_cause_inference === false);
+    // DEV-47.2 (2026-12-14, owner-authorised): the plan reader uses the validator's heading grammar, so a Root Cause
+    // heading the validator accepts with a trailing space is read exactly as the plain heading (before, it was
+    // unreadable and counted as [inference]). A Root Cause the reader cannot find is still never an established cause.
+    const variantRc = repo({ plan: PLAN.replace("\n## Root Cause\n", "\n## Root Cause \n") });
+    const cv = C(variantRc.root), ce = C(repo({ plan: PLAN }).root);
+    check("25-EOL a Root Cause heading variant is read exactly as the plain heading (DEV-47.2)", cv?.context?.root_cause_inference === ce?.context?.root_cause_inference && cv?.context?.root_cause === ce?.context?.root_cause && cv?.context?.root_cause !== "", show(cv?.context?.root_cause_inference));
+    const fm = { fix_cycle: 1, bug_key: "BUG-1" };
+    const missingRc = planContext(Buffer.from(PLAN.replace("\n## Root Cause\n", "\n```\n## Root Cause\n```\n")), fm);
+    check("25-EOL an unreadable Root Cause counts as [inference]: never an established cause", missingRc.root_cause === "" && missingRc.root_cause_inference === true, JSON.stringify([missingRc.root_cause, missingRc.root_cause_inference]));
   }
 
   /* ── 1, 35–40. the command and everything that must not move ───────────── */
@@ -369,8 +389,10 @@ try {
       // commands/implement-task.md: // Step 8 changed this file on purpose (fix cycles); its behaviour is pinned by its own suites and bug-fix-cycles.test.ts.
       // scripts/task-state.ts: // Step 8 changed this file on purpose (fix cycles); its behaviour is pinned by its own suites and bug-fix-cycles.test.ts.
       // Step 7 extended /create-dev-qa-notes with bug:<key>; qa-handoff-gate.test.ts pins its feature body verbatim.
-      "templates/qa-handoff-template.md": "3203b0e0ffd0a3e0c67044cc18dcdaf752047a2c61f1e5cd7538cf1b16cfb564",
-      "commands/prepare-mobile-release.md": "7f7d431309a77e4af4f7485b236cf2205616f2afed3b06de94cf2a0acbf327e4",
+      // 2026-12-16, 0.9.6 DEV-16 B4b — re-pinned on purpose: the status comment says ready-for-qa comes only from the handoff approval; sections unchanged.
+      "templates/qa-handoff-template.md": "69156fc68e29f95114e1122ff17678f4e4494f6c1cf72ba3e858e00a0f339de2",
+      // Re-pinned for 0.9.6 DEV-41 with DEV-16 B4b (2026-12-16), owner condition: /prepare-mobile-release step 5 now runs the release open-questions gate (feature-release-gate.ts); nothing else moved. feature-qa-handoff.test.ts (B4b-39) pins the step.
+      "commands/prepare-mobile-release.md": "d8ea0619f3a100992d8c55cc058ad235ccc5ddb0b7ba0b0c7f5c981592a2bddd",
     };
     for (const [file, h] of Object.entries(PINNED)) check(`34/37 ${file} is unchanged`, sha(withoutPreflight(readFileSync(join(REPO_ROOT, file)))) === h);
     const src = read("scripts/bug-review.ts").replace(/\/\*\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");

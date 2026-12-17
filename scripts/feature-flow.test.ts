@@ -17,7 +17,13 @@ import { featureStatus } from "./feature-flow.ts";
 import { resolveFeatureDocs, detectKind } from "./feature-docs.ts";
 import { readFrontmatter } from "./task-resume.ts";
 import { PLUGIN_NAME } from "./next-command.ts";
-import { FA, DD, TB, PLAN, FEATURE, featureRepo, implement, git, put, faText, legacyFa, tmpRoot } from "./feature-fixture.ts";
+import { FA, DD, TB, PLAN, FEATURE, featureRepo, implement, git, put, faText, legacyFa, tmpRoot, approveWritten, ALL_APPROVED } from "./feature-fixture.ts";
+import { migratePlanningDoc } from "./migrate-planning-doc.ts";
+
+/** An absolute path in the approval command: POSIX `/…` or a Windows drive `D:/…`; never a quote, `$`, `%` or a backtick. */
+const ABS_PATH = String.raw`(?:\/|[A-Za-z]:\/)[^"$%${"`"}]+`;
+/** The approval command for the login analysis: one literal call — only <your name> left to fill. */
+const LITERAL_COMMAND = new RegExp(String.raw`^node --no-warnings "${ABS_PATH}\/scripts\/work-approval\.ts" approve "${ABS_PATH}\/docs\/login\/login-feature-analysis\.md" --kind feature-analysis --by "<your name>" --fingerprint sha256:[0-9a-f]{64}$`);
 
 const HERE = import.meta.dirname ?? __dirname;
 const REPO_ROOT = dirname(HERE);
@@ -51,13 +57,37 @@ try {
     check("B1: legacy DDs stay DDs", shapes["dd-v1-stamped"] === "dd" && shapes["dd-v2-stamped"] === "dd");
   }
 
+  // The literal-command pattern itself: a Windows drive path is absolute; nothing else loosens.
+  {
+    const DOCP = "docs/login/login-feature-analysis.md";
+    const cmdFor = (script: string, doc: string) => `node --no-warnings "${script}" approve "${doc}" --kind feature-analysis --by "<your name>" --fingerprint sha256:${"a".repeat(64)}`;
+    check("literal-command pattern: accepts a POSIX and a Windows drive absolute path", LITERAL_COMMAND.test(cmdFor("/opt/p/scripts/work-approval.ts", `/tmp/r/${DOCP}`)) && LITERAL_COMMAND.test(cmdFor("D:/a/p/scripts/work-approval.ts", `C:/Users/r/AppData/Local/Temp/x/${DOCP}`)));
+    const refused = [
+      cmdFor("$PLUGIN/scripts/work-approval.ts", `/tmp/r/${DOCP}`),
+      cmdFor("${CLAUDE_PLUGIN_ROOT}/scripts/work-approval.ts", `/tmp/r/${DOCP}`),
+      cmdFor("%PLUGIN%/scripts/work-approval.ts", `C:/r/${DOCP}`),
+      cmdFor("D:/a/p/scripts/work-approval.ts", `C:/r/$(pwd)/${DOCP}`),
+      cmdFor("/opt/p/scripts/work-approval.ts", "`pwd`/" + DOCP),
+      cmdFor("scripts/work-approval.ts", `/tmp/r/${DOCP}`),
+      cmdFor("D:scripts/work-approval.ts", `/tmp/r/${DOCP}`),
+      `cmd /c ${cmdFor("D:/a/p/scripts/work-approval.ts", `C:/r/${DOCP}`)}`,
+      `bash -c '${cmdFor("/opt/p/scripts/work-approval.ts", `/tmp/r/${DOCP}`)}'`,
+    ].filter((c) => LITERAL_COMMAND.test(c));
+    check("literal-command pattern: still refuses a shell variable, a cmd variable, a substitution, a relative or drive-relative path, a wrapper", refused.length === 0, JSON.stringify(refused));
+  }
+
   // 2. Stage by stage — each waits on the human approval, never sets it.
   {
     const r = featureRepo(TMP, "s1", { fa: "proposed", only: ["fa"] });
     const a = st(r.root);
     check("FA proposed: waits on a human approval at the status line", a.stage === "awaiting-approval" && a.waiting_on?.[0]?.where === `${FA}:${lineOf(r.root, FA)}` && a.next_command === null, show(a));
     check("FA proposed: names what comes after the approval, without offering it now", a.after_approval?.skill === `${PLUGIN_NAME}:dev-design-start` && a.after_approval.args === FEATURE);
-    check("FA proposed: the message tells the developer exactly where to approve", a.message.includes("change `status` to `approved`") && a.message.includes(`${FA}:`));
+    // 0.9.6 (DEV-16 B2): approval is a chat answer recorded by the helper — never an edit of `status`.
+    const q = a.approval_request;
+    check("FA proposed: waits on a chat approval (kind chat-approval, verified status draft), the status line kept as `where`", a.waiting_on?.[0]?.kind === "chat-approval" && a.waiting_on[0].approval_status === "draft" && a.waiting_on[0].status === "proposed", show(a));
+    check("FA proposed: the approval request asks one explicit question naming the document and the one answer that approves", q?.kind === "feature-analysis" && q.mode === "approve" && q.question.includes(FA) && q.question.includes("Approve, as <your name>") && /including "yes", "ok" or "continue"/.test(q.question) && q.answer === "Approve, as <your name>", show(a));
+    check("FA proposed: the approval command is one literal call — absolute script and document paths, the kind and the shown fingerprint; only <your name> to fill", LITERAL_COMMAND.test(q?.command ?? "") && q.command.endsWith(q.approval_fingerprint), q?.command);
+    check("FA proposed: the message carries the question and never tells anyone to edit status", a.message.includes(q?.question ?? "\u0000") && !/change `status`|set `status`|flip/i.test(a.message));
 
     const b = featureRepo(TMP, "s2", { only: ["fa"] });
     const bs = st(b.root);
@@ -100,9 +130,25 @@ try {
   // 4. Upstream change re-enters at the earliest stale stage; approval stays human.
   {
     const r = featureRepo(TMP, "stale");
-    put(r.root, FA, faText("approved", "## Feature Request\n\nSign in with a passkey instead.\n"));
+    // The approved analysis's body edited in place (its approval keys kept): the approval is now stale.
+    put(r.root, FA, readFileSync(join(r.root, FA), "utf-8").replace("Sign in with email and a one-time code.", "Sign in with a passkey instead."));
     const s = st(r.root);
-    check("FA body changed after the DD: regenerate the DD first", s.stage === "upstream-stale" && s.next_command?.display === `/dev-design-start ${FEATURE}`, show(s));
+    // 0.9.6: the analysis itself changed after its approval — the earliest step is its re-approval.
+    check("FA body changed after its approval: the analysis is re-approved first (re-approve, approval_stale)", s.stage === "awaiting-approval" && s.approval_request?.kind === "feature-analysis" && s.approval_request.mode === "re-approve" && s.waiting_on?.[0]?.approval_status === "approval_stale", show(s));
+    approveWritten(r.root, { fa: "approved" });
+    const s2 = st(r.root);
+    check("FA body changed after the DD, analysis re-approved: regenerate the DD first", s2.stage === "upstream-stale" && s2.next_command?.display === `/dev-design-start ${FEATURE}`, show(s2));
+
+    // The approved Design changed: it is re-approved as the changed document, then the breakdown
+    // written from the old Design is REGENERATED before the plan set's approval is asked for again —
+    // a fresh approval of the unchanged plans would not reconcile them with the changed Design.
+    const d = featureRepo(TMP, "stale-dd");
+    put(d.root, DD, readFileSync(join(d.root, DD), "utf-8") + "\nA material change to the approved Design.\n");
+    const d1 = st(d.root);
+    check("DD body changed after its approval: the Design itself is re-approved first", d1.stage === "awaiting-approval" && d1.approval_request?.kind === "dd" && d1.approval_request.mode === "re-approve", show(d1));
+    approveWritten(d.root, { dd: "approved" });
+    const d2 = st(d.root);
+    check("…Design re-approved: the breakdown written from the old Design is regenerated (/dev-feature-start) before any plan-set approval is asked", d2.stage === "upstream-stale" && d2.stale === "task-breakdown" && d2.next_command?.display === `/dev-feature-start ${FEATURE}` && d2.approval_request === undefined, show(d2));
   }
 
   // 5. Deterministic resolution: links win; duplicates are AMBIGUOUS; broken links say so.
@@ -132,13 +178,30 @@ try {
     const d = resolveFeatureDocs(r.root, FEATURE) as any;
     check(`B1 ${fx}: the Task Breakdown's link resolves the analysis (no LINK_BROKEN)`, d.ok === true && d.fa?.rel === FA && d.fa.kind === "feature-analysis" && d.resolved_by["feature-analysis"] === "link" && d.devPlan?.rel === PLAN, JSON.stringify([d.outcome, d.reason]));
     const s1 = st(r.root);
-    check(`B1 ${fx}: the flow proceeds to implementation`, s1.stage === "implementation" && s1.next_command?.display === `/implement-task ${FEATURE} T1`, show(s1));
+    const current = fx === "fa-v3-stamped";
+    // 0.9.6: a hand-approved legacy analysis is legacy_unbound — reconfirmed (after migration, when its schema is older), never treated as approved.
+    check(`B1 ${fx}: ${current ? "a current-schema analysis approved through the helper proceeds to implementation" : "a hand-approved older analysis waits for reconfirmation, migration first — never treated as approved"}`, current ? s1.stage === "implementation" && s1.next_command?.display === `/implement-task ${FEATURE} T1` : s1.stage === "awaiting-approval" && s1.approval_request?.mode === "reconfirm" && s1.approval_request.migrate_first?.[0]?.path === FA && s1.approval_request.command === null && s1.waiting_on?.[0]?.approval_status === "legacy_unbound", show(s1));
     const alone = featureRepo(TMP, `legacy-alone-${fx}`, { faRaw: legacyFa(fx), only: ["fa"] });
     const s2 = st(alone.root);
-    check(`B1 ${fx}: discovered without a breakdown — an approved analysis offers the design, never "analysis missing"`, s2.stage === "design-missing", show(s2));
+    check(`B1 ${fx}: discovered without a breakdown — resolved as the analysis, never "analysis missing"`, current ? s2.stage === "design-missing" : s2.stage === "awaiting-approval" && s2.approval_request?.kind === "feature-analysis", show(s2));
   }
   {
-    const r = featureRepo(TMP, "legacy-review", { faRaw: legacyFa("fa-v1") });
+    // The full route for a legacy analysis: migrate (frontmatter only), reconfirm, approve the chain — then implementation.
+    // fa-v2: its migration (2 → 3) adds only the excluded repo_knowledge_* fields, so the Design written from it
+    // still matches. (Migrating fa-v1 adds design-reference fields, and the chain then correctly asks for the
+    // Design to be regenerated — in real use /dev-design-start migrates the analysis before writing the Design.)
+    const r = featureRepo(TMP, "legacy-route", { faRaw: legacyFa("fa-v2") });
+    const m = migratePlanningDoc(join(r.root, FA), { kind: "feature-analysis" });
+    const after = st(r.root);
+    check("B1 fa-v2 migrated: still not approved — migration never approves; now the plain reconfirmation, with a command", m.status === "migrated" && after.stage === "awaiting-approval" && after.approval_request?.mode === "reconfirm" && !after.approval_request.migrate_first && typeof after.approval_request.command === "string", show(after));
+    approveWritten(r.root, ALL_APPROVED);
+    const done = st(r.root);
+    check("B1 fa-v2 migrated and reconfirmed, chain approved: the flow proceeds to implementation", done.stage === "implementation" && done.next_command?.display === `/implement-task ${FEATURE} T1`, show(done));
+  }
+  {
+    const r = featureRepo(TMP, "legacy-review", { faRaw: legacyFa("fa-v2") });
+    migratePlanningDoc(join(r.root, FA), { kind: "feature-analysis" });
+    approveWritten(r.root, ALL_APPROVED); // 0.9.6: migrated and reconfirmed, as the flow asks
     implement(r, "T1");
     implement(r, "T2");
     const { featureReviewContext } = await import("./feature-review.ts");

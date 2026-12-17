@@ -57,6 +57,8 @@ From §5, the gates that are not about feature documents still apply unchanged: 
 
 **The rest of this command, with two substitutions.** §5b, §6, §6a, §7, §7a, §9 and §10 apply as written, where every `<feature>` is `bug:<bug_key>` and every `<absolute Task Breakdown path>` is the absolute Bug Work Plan path — for example `--feature "bug:<bug_key>" --breakdown "<absolute plan path>"`. The store keeps the bug at `docs/tasks/bugs/<bug_key>.task-state.json`, apart from every feature (`docs/task-state-contract.md` § *Bug work*). Where §6 names `/dev-feature-start` to repair the task graph, a bug's plan is repaired through `/analyze-bug`. Checkpoints may cite the plan's sections as basis — `plan#root-cause`, `plan#fix-design`, `plan#verification-strategy`, `plan#tasks` — plus `evidence`, so a later plan change invalidates only the work built on what moved.
 
+**Decision calls** (`docs/command-handoff.md` § *Bug Flow decision calls*): run each decision call below exactly as written, as its own Bash command — the script named by `${CLAUDE_PLUGIN_ROOT}` (or the absolute path it stands for), never through a shell variable, wrapper, script, `eval` or substitution, and never joined to another decision.
+
 **Cycle approval — once per fix cycle.** Code edits are approved for the whole current fix cycle at once, not per file or per task (`docs/bug-work-plan-contract.md` § *Cycle approval*). After the gate passes, and before the task's first edit, read:
 
 ```
@@ -198,10 +200,28 @@ Then:
 
 Confirm **all** of the following before going further. On any failure, stop, name the exact condition, and do not invoke an implementation agent:
 
-- Feature Analysis exists and `status: approved`.
-- DD exists and `status: approved` — and is **not** marked dry-run only. A DD in `draft` or dry-run → stop.
-- Dev Plan exists and `status: approved`.
-- Task Breakdown exists and `status: approved` (not `draft`).
+- **The feature's planning is approved and current, and the task's questions don't block it** (0.9.6, DEV-16 B3a and DEV-41). Ask the gate, never a document's `status`:
+
+  ```
+  node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/feature-task-gate.ts" check --root "<TARGET_ROOT>" --feature "<feature>" --task "<task-id>" --breakdown "<absolute Task Breakdown path>"
+  ```
+
+  `allowed: true` passes. Otherwise stop, report `summary` verbatim, and follow the `reason`:
+  - **`PLANNING_NOT_APPROVED`:** the refusal's `flow_stage` and `route` name the way forward:
+    - `awaiting-approval`: a person's approval or reconfirmation, recorded through the approval helper (`docs/command-handoff.md` § Approving a feature planning document);
+    - `upstream-stale`: regenerate first;
+    - `approval-invalid`: correct or regenerate;
+    - `questions-blocking`: a planning question;
+    - `*-missing`: write the document.
+  - **`QUESTIONS_BLOCKING_TASK`:** follow `docs/command-handoff.md` § Feature open questions:
+    - an answer from a named person;
+    - a person's risk acceptance or withdrawal;
+    - an answer that changes a document is incorporated with its token, and the document approved again.
+
+    An `implementation` question blocks every task; a `task:<id>` question blocks only that task.
+  - **`FEATURE_PLAN_MISMATCH`:** the breakdown is not the feature's own approved one. Resolve it again (§3), never another file.
+
+  An approval is never inferred from a document's `status`, an earlier chat statement, or a gate that passed earlier. A DD marked dry-run only also stops here.
 - The selected task row exists in the breakdown.
 - The selected task is **not already complete** and is **not blocked**, per the task-state read in step 6.
 - Every `depends-on` task is complete — see step 6.
@@ -210,6 +230,12 @@ Confirm **all** of the following before going further. On any failure, stop, nam
 - `device_type` is present and valid — exactly `mobile` or `tv` — resolved from the selected task row if it carries one, otherwise from the Task Breakdown frontmatter. If it is **missing/empty**, is an **invalid value** (anything other than `mobile`/`tv`, including `mixed`), or conflicts between the row and the frontmatter, **stop and report the exact condition** — never default to `mobile` and never re-detect it here.
 - For UI-touching work, a **design reference** is available (breakdown/Dev Plan/DD): either `figma_link` (`design_reference_type: figma`) or `design_reference` (type `document` / `screenshots` / `existing_ui` / `other`). If the task touches UI and neither is present → **stop and ask for a design reference.** Figma specifically is not required — any recorded reference type satisfies this check. `design_reference_status: not_required` is only valid for a task that changes no user-facing UI; if a UI-touching task carries it, stop and report the contradiction.
 - Branch is **not** `main`/`master` (the `block-main-branch-changes` hook enforces this on write; check it up front too) and repository policy allows edits.
+
+**The helper enforces §5 itself (0.9.6, B3a).** A feature `write` that starts, resumes, restarts or completes a task is refused for:
+- `PLANNING_NOT_APPROVED`, `QUESTIONS_BLOCKING_TASK` or `FEATURE_PLAN_MISMATCH`: the same verdict as `feature-task-gate.ts check`;
+- `LOCK_BUSY`: another session is writing this feature.
+
+Report a refusal verbatim. Never retry it with another breakdown, and never edit a `status` to get past it. Checkpoints, `failed`, `blocked` and `abandon` are never refused for approval or question reasons.
 
 ## 5a. Consistency preflight (runs on every invocation)
 
@@ -414,6 +440,34 @@ node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/task-state.ts" checkpoint \
 A checkpoint can never set a lifecycle state, and is refused for any run other than the active one.
 
 **A validation checkpoint's `evidence` is a file, never a description** (0.9.5, DEV-23). It is optional; when given it must name an existing regular file inside the repository that the command wrote — an ignored build or test report — and the helper hashes it on the spot. Free text, a missing file, a directory, a path outside the repository (a session scratch directory), a path through a symbolic link or junction, or a new file git neither tracks nor ignores is refused at the checkpoint (`invalid-checkpoint`, with `field: "evidence"` and a `problem` code) and nothing is recorded: the agent retries that same checkpoint at once without `evidence` — describing the result in the optional one-line `summary` — or with a log the command already wrote. It never reruns a command only to fix the field. `summary` is informational only: it is never evidence, never proof that a command ran, and never changes a result. Later, a validation is credited only while its evidence file is unchanged; one whose log changed or vanished must be rerun. A record written before 0.9.5 whose evidence has no hash (`hash: null`) is read as having no evidence, with a warning, and is never rewritten.
+
+## 7c. A new blocker found during implementation (feature work)
+
+When the work uncovers a question that must be answered before the task can be finished correctly — a product decision, a missing contract, a design gap — it is a blocker. Don't guess the answer.
+
+1. **Record it** through the helper (`docs/command-handoff.md` § Feature open questions, step 1):
+   - `--needed-before task:<task-id>` when only this task depends on it;
+   - `task:<id>,<id>` for the tasks it names;
+   - `implementation` when every remaining task depends on it, **or when it is unclear which tasks do**.
+2. **Stop the affected work.** Record the active run as `blocked`, with the question in `blockers`. Progress, checkpoints and code are kept. The helper refuses to resume or complete the task while the question blocks it.
+3. **Explain it to the developer.** Give the question, why it blocks, and what is needed: an answer from a named person, or (their decision only) a risk acceptance or withdrawal. Never accept a risk, clear `mandatory` or answer on their behalf.
+4. **Continue other work only when it is genuinely unaffected and authorised.** Continue another task only if:
+   - the question is recorded for named tasks (`task:<id>`, not `implementation`); and
+   - the developer confirms in the chat that the next task doesn't depend on it.
+
+   That task still goes through every gate (§5, §6). When in doubt, record `implementation` and stop.
+5. **When the question is resolved**, resume the task (`--mode resume`). The gate re-checks its questions, and the approval of any document the answer changed, at that moment.
+
+## 7d. When the code-edit hook refuses an edit (feature work)
+
+During a feature task the code-edit hook can **deny** an edit (`docs/task-state-contract.md` § Feature work: the code-edit hook):
+- `FEATURE_PLAN_NOT_APPROVED`: planning isn't approved and current;
+- `FEATURE_PLAN_MISSING`: the run's recorded breakdown can't be confirmed;
+- `FEATURE_EXECUTION_INVALID`: the recorded value is malformed.
+
+A deny is a hard stop, not a prompt to work around. Stop editing code. Report the refusal verbatim, then follow its recovery: run `/implement-task <feature> <task-id>` again, which re-checks §5 and offers the approval, assessment or regeneration needed, or abandon the run. Never edit task state or approval metadata to get past it. Planning documents remain editable.
+
+Otherwise each code edit is still asked of the developer. The hook never allows a feature edit on its own.
 
 ## 8. Pass explicit resolved context to the selected agent + skill
 

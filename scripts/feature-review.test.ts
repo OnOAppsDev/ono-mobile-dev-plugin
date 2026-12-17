@@ -11,14 +11,18 @@
  *   node --no-warnings scripts/feature-review.test.ts
  */
 
-import { readFileSync, rmSync, writeFileSync, mkdirSync, unlinkSync } from "fs";
+import { readFileSync, rmSync, writeFileSync, mkdirSync, unlinkSync, existsSync } from "fs";
+import { spawnSync } from "child_process";
 import { join, dirname } from "path";
 import * as FR from "./feature-review.ts";
 import { featureStatus } from "./feature-flow.ts";
 import { writeTaskState } from "./task-state.ts";
 import { renderFinding, parseFinding } from "./bug-review.ts";
 import { PLUGIN_NAME } from "./next-command.ts";
-import { FA, DD, TB, CODE1, CODE2, FIGMA, FEATURE, featureRepo, implement, git, put, reviewInput, ddText, faText, tbText, tmpRoot, figmaEvidence } from "./feature-fixture.ts";
+import { documentContentFingerprint } from "./feature-approval.ts";
+import { withFeatureLock } from "./lifecycle-lock.ts";
+import { reviewedBreakdown } from "./feature-docs.ts";
+import { PLAN, FA, DD, TB, CODE1, CODE2, FIGMA, FEATURE, featureRepo, implement, git, put, reviewInput, ddText, faText, tbText, tmpRoot, figmaEvidence, approveWritten, ALL_APPROVED } from "./feature-fixture.ts";
 
 const HERE = import.meta.dirname ?? __dirname;
 const REPO_ROOT = dirname(HERE);
@@ -215,6 +219,9 @@ try {
     const fa = readFileSync(join(r.root, FA), "utf-8");
     const recorded = designReferenceState(r.root, readFrontmatter(Buffer.from(fa)) as any, thenEv).fingerprint;
     put(r.root, FA, fa.replace("design_reference_fingerprint: null", `design_reference_fingerprint: ${recorded}`));
+    // 0.9.6: a bound field changed, so the chain is approved again, as the developer would (content-bound approval)
+    // — after recording that the Design and the plan need no revision for it (B3a document consistency).
+    approveWritten(r.root, ALL_APPROVED, "dana", { assess: "The design fingerprint stamp changes no screen, flow or task." });
     git(r.root, "commit", "-qam", "stamp design fingerprint");
     implement(r, "T1");
     implement(r, "T2");
@@ -228,6 +235,7 @@ try {
     const root = featureRepo(TMP, "figma-root", {});
     // The reference names no node, in every document that carries it (carried verbatim, as generation does).
     for (const doc of [FA, DD, TB, "docs/login/login-dev-plan.md"]) put(root.root, doc, readFileSync(join(root.root, doc), "utf-8").replace("?node-id=42-7", ""));
+    approveWritten(root.root, ALL_APPROVED, "dana", { assess: "Only the node id was dropped from the reference." }); // 0.9.6: the edited chain approved again, assessed (B3a)
     implement(root, "T1");
     implement(root, "T2");
     const c2 = ctx(root.root);
@@ -253,9 +261,11 @@ try {
     const fs = skill.slice(skill.indexOf("## Feature review"));
     check("skill: the four feature checks with their rules", ["FEATURE-CHECK-ACCEPTANCE", "FEATURE-CHECK-DESIGN", "FEATURE-CHECK-UI-REFERENCE", "FEATURE-CHECK-TESTS"].every((x) => fs.includes(x)));
     const qa = read("commands/create-dev-qa-notes.md");
-    const gateAt = qa.indexOf("## 2a. Internal review gate (feature handoff)");
-    check("QA handoff (m7): the feature review gate runs in the flow — after the root is resolved, before anything is gathered or written", gateAt > qa.indexOf("## 2. Resolve one authoritative repository root") && gateAt < qa.indexOf("## 3. Locate the Task Breakdown") && qa.slice(gateAt, qa.indexOf("## 3. ")).includes('scripts/feature-review.ts" verify'));
-    check("QA handoff (m7): no stray appended gate after the bug section", !qa.slice(qa.indexOf("## Bug handoff")).includes("Internal review gate"));
+    // 2026-12-16, 0.9.6 DEV-16 B4b — re-pinned on purpose: the m7 review gate is now part of the handoff readiness check
+    // (feature-qa-handoff.ts check runs feature-review.ts verify, H3/H4), still before anything is gathered or written.
+    const gateAt = qa.indexOf("## 2a. Handoff readiness (feature handoff)");
+    check("QA handoff (m7): the feature review gate runs in the flow — after the root is resolved, before anything is gathered or written", gateAt > qa.indexOf("## 2. Resolve one authoritative repository root") && gateAt < qa.indexOf("## 3. Locate the Task Breakdown") && qa.slice(gateAt, qa.indexOf("## 3. ")).includes('scripts/feature-qa-handoff.ts" check') && /a fresh internal review without Blocking findings/.test(qa.slice(gateAt, qa.indexOf("## 3. "))));
+    check("QA handoff (m7): no stray appended gate after the bug section", !qa.slice(qa.indexOf("## Bug handoff")).includes("Handoff readiness (feature handoff)"));
     // m7 behaviour: the verdict the gate acts on is the one /pre-pr and readiness use.
     const gateRepo = featureRepo(TMP, "qa-gate");
     implement(gateRepo, "T1");
@@ -268,6 +278,144 @@ try {
     check("boundary: the helper reads no clock", !/\bnew Date\b|\bDate\.now\b|\bMath\.random\b/.test(src));
     check("boundary: no Major-disposition mechanism or approval", !/disposition|approved_by|approve\(/.test(src));
     check("the suite is registered", read("scripts/check.ts").includes('"feature-review"'));
+  }
+
+  // DEV-46: the reviewed feature across a real Git line-ending conversion (in place — same branches and
+  // merge base, so only the line endings differ).
+  {
+    const { chainStatus } = await import("./task-resume.ts");
+    const { verifyFeatureApproval } = await import("./feature-approval.ts");
+    const { readTaskState } = await import("./task-state.ts");
+    const { reviewedBreakdown } = await import("./feature-docs.ts");
+    const { r } = reviewed("eol");
+    git(r.root, "add", "-A");
+    git(r.root, "commit", "-qm", "implemented and reviewed");
+    const tracked = () => git(r.root, "ls-files").split("\n").filter(Boolean);
+    const bytes = () => tracked().map((f) => `${f}\0${readFileSync(join(r.root, f)).toString("base64")}`).join("\n");
+    const verdicts = () => {
+      const v = verify(r.root);
+      const st = readTaskState(r.root, FEATURE, join(r.root, TB));
+      return {
+        review: [v.status, codes(v)],
+        flow: featureStatus({ root: r.root, feature: FEATURE }).stage,
+        chain: chainStatus(r.root, join(r.root, TB)).stages.map((s: any) => s.status),
+        approvals: (["feature-analysis", "dd", "feature-plan"] as const).map((k) => verifyFeatureApproval(r.root, k, join(r.root, k === "feature-analysis" ? FA : k === "dd" ? DD : TB)).status),
+        tasks: Object.values(st.tasks).map((t: any) => t.deterministicProof),
+        reviewed: JSON.stringify(reviewedBreakdown(r.root, FEATURE)),
+      };
+    };
+    const reCheckout = (autocrlf: "true" | "false") => {
+      git(r.root, "config", "core.autocrlf", autocrlf);
+      for (const f of tracked()) rmSync(join(r.root, f));
+      git(r.root, "checkout", "--", ".");
+    };
+    const want = verdicts();
+    check("EOL setup: on LF the review is fresh and the flow has moved past it", want.review[0] === "fresh" && want.flow === "pre-pr-required" && want.approvals.every((s) => s === "approved") && want.tasks.every((p) => p === true), JSON.stringify(want));
+
+    reCheckout("true");
+    const md = tracked().filter((f) => f.endsWith(".md"));
+    check("EOL LF→CRLF: Git converted the review record and every planning document to CRLF", md.length >= 5 && md.every((f) => { const t = readFileSync(join(r.root, f), "latin1"); return t.includes("\r\n") && !/[^\r]\n/.test(t); }), JSON.stringify(md));
+    const before = bytes();
+    const got = verdicts();
+    check("EOL LF→CRLF: the review stays fresh — not REVIEW_RECORD_INCONSISTENT, not REVIEW_SPEC_CHANGED", got.review[0] === "fresh", JSON.stringify(got.review));
+    check("EOL LF→CRLF: no regeneration — the Design's source_fingerprint still names the analysis; the flow stage and chain are unchanged", got.flow === want.flow && JSON.stringify(got.chain) === JSON.stringify(want.chain), JSON.stringify([got.flow, got.chain]));
+    check("EOL LF→CRLF: the approval chain, the task proofs and the reviewed breakdown are unchanged", JSON.stringify([got.approvals, got.tasks, got.reviewed]) === JSON.stringify([want.approvals, want.tasks, want.reviewed]), JSON.stringify(got));
+    check("EOL LF→CRLF: verification rewrote nothing", bytes() === before && git(r.root, "status", "--porcelain") === "");
+
+    // Tampering is still tampering on CRLF.
+    const recPath = join(r.root, FR.reviewRecordPath(FEATURE));
+    const rec = readFileSync(recPath);
+    writeFileSync(recPath, Buffer.from(rec.toString("latin1").replace(/minor_count: \d+/, "minor_count: 9"), "latin1"));
+    check("EOL a CRLF review record whose counts were edited is still REVIEW_RECORD_INCONSISTENT", codes(verify(r.root)) === "REVIEW_RECORD_INCONSISTENT", show(verify(r.root)));
+    writeFileSync(recPath, Buffer.from(rec.toString("latin1").replace(/(## Reviewed Scope\r\n)/, "$1garbage\r\n| not | a | scope row |\r\n"), "latin1"));
+    check("EOL a CRLF review record with a malformed scope row is still unreadable (invalid)", verify(r.root).status === "invalid", show(verify(r.root)));
+    writeFileSync(recPath, rec);
+
+    // A real change is still a change on CRLF.
+    const fa = readFileSync(join(r.root, FA));
+    writeFileSync(join(r.root, FA), Buffer.from(fa.toString("latin1").replace("one-time code", "one-time  code"), "latin1"));
+    const changed = verdicts();
+    check("EOL a real analysis change on CRLF: the review is stale (REVIEW_SPEC_CHANGED), the analysis approval is stale, the chain asks for regeneration", changed.review[0] === "stale" && /REVIEW_SPEC_CHANGED/.test(changed.review[1]) && changed.approvals[0] === "approval_stale" && changed.chain[1] === "stale", JSON.stringify(changed));
+    writeFileSync(join(r.root, FA), fa);
+    const dd = readFileSync(join(r.root, DD));
+    writeFileSync(join(r.root, DD), Buffer.from(dd.toString("latin1").replace("device_type: mobile", "device_type: tv"), "latin1"));
+    const bound = verdicts();
+    check("EOL a bound-field change on CRLF (the Design's device_type): the Design and plan set are no longer approved, so the review is not current", bound.approvals[1] === "approval_stale" && bound.approvals[2] === "approval_stale" && bound.review[0] !== "fresh", JSON.stringify(bound));
+    writeFileSync(join(r.root, DD), dd);
+    check("EOL restored: fresh again", verdicts().review[0] === "fresh");
+
+    // CRLF → LF: a review recorded on the CRLF checkout (it binds the CRLF bodies), read on LF.
+    const lfRecord = readFileSync(recPath);
+    rmSync(recPath);
+    const w = record(r.root, reviewInput(ctx(r.root).binding));
+    check("EOL CRLF→LF setup: the review re-recorded on the CRLF checkout", w.ok === true && verify(r.root).status === "fresh", show(w));
+    // B4a: the documents are bound by content fingerprints that read CRLF as LF, so re-recording on the CRLF checkout writes the same record.
+    check("EOL B4a: the record written on the CRLF checkout is the LF-written record (the checkout gives that file CRLF; nothing else differs)", readFileSync(recPath, "utf-8") === lfRecord.toString("utf-8").replace(/\r\n/g, "\n"));
+    git(r.root, "add", "-A");
+    git(r.root, "commit", "-q", "--allow-empty", "-m", "re-reviewed on Windows");
+    reCheckout("false");
+    check("EOL CRLF→LF setup: the checkout is LF again", tracked().filter((f) => f.endsWith(".md")).every((f) => !readFileSync(join(r.root, f), "latin1").includes("\r")));
+    const back = verdicts();
+    check("EOL CRLF→LF: the review recorded on CRLF is fresh on LF; nothing else moved", back.review[0] === "fresh" && back.flow === want.flow && JSON.stringify(back.chain) === JSON.stringify(want.chain), JSON.stringify(back));
+  }
+
+  // 9. B4a (0.9.6, DEV-16 16.11): the review binds each planning document's content fingerprint.
+  {
+    const { r, w } = reviewed("b4a");
+    const recPath = join(r.root, w.record_path);
+    const fmOf = () => Object.fromEntries(readFileSync(recPath, "utf-8").split("---")[1].trim().split("\n").map((l) => [l.slice(0, l.indexOf(":")), l.slice(l.indexOf(":") + 1).trim()]));
+    const fm = fmOf();
+    const docFp = (role: any, rel: string) => documentContentFingerprint(r.root, role, join(r.root, rel));
+    check("B4a-1 the record (review_schema 2) binds each document's content fingerprint — analysis, Design, breakdown, Dev Plan",
+      fm.review_schema === "2" && fm.fa_fingerprint === docFp("feature-analysis", FA) && fm.dd_fingerprint === docFp("dd", DD) && fm.tb_fingerprint === docFp("task-breakdown", TB) && fm.dev_plan_fingerprint === docFp("dev-plan", PLAN), JSON.stringify(fm));
+    git(r.root, "add", "-A");
+    git(r.root, "commit", "-qm", "reviewed");
+
+    // Re-approval of the same content (another approver) changes no content fingerprint: the review stays fresh.
+    const ddBefore = readFileSync(join(r.root, DD), "utf-8");
+    writeFileSync(join(r.root, DD), ddBefore.replace(/^approved_by: .*$/m, "approved_by: lee"));
+    check("B4a-2 the Design re-approved by another approver (same content): still approved, and the review stays fresh", featureStatus({ root: r.root, feature: FEATURE }).stage !== "awaiting-approval" && verify(r.root).status === "fresh", show(verify(r.root)));
+    writeFileSync(join(r.root, DD), ddBefore);
+
+    // A material change to a bound field only (the body untouched) makes the review stale through the binding itself.
+    writeFileSync(join(r.root, DD), ddBefore.replace("device_type: mobile", "device_type: tv"));
+    const bf = verify(r.root);
+    check("B4a-3 a bound-field change with the body unchanged (the Design's device_type): stale, REVIEW_SPEC_CHANGED names the Design", bf.status === "stale" && bf.reasons.some((x: any) => x.code === "REVIEW_SPEC_CHANGED" && /\bdd\b/.test(x.message)), show(bf));
+    writeFileSync(join(r.root, DD), ddBefore);
+
+    // An excluded field (not bound by the approval or the review) does not stale it.
+    writeFileSync(join(r.root, DD), ddBefore.replace(/^feature: login$/m, "feature: login\nreviewer_note: read on the train"));
+    check("B4a-4 a frontmatter field that is not bound (excluded from the content fingerprint): the review stays fresh", verify(r.root).status === "fresh", show(verify(r.root)));
+    writeFileSync(join(r.root, DD), ddBefore);
+    check("B4a restored: fresh", verify(r.root).status === "fresh");
+
+    // A record from before the content binding (review_schema 1) is never accepted: re-review.
+    const rec = readFileSync(recPath, "utf-8");
+    writeFileSync(recPath, rec.replace("review_schema: 2", "review_schema: 1"));
+    const old = verify(r.root);
+    check("B4a-5 an old record (review_schema 1): stale with REVIEW_REBIND_REQUIRED only, naming the re-review", old.ok === false && old.status === "stale" && codes(old) === "REVIEW_REBIND_REQUIRED" && /\/review-code --feature login/.test(old.reasons[0].message), show(old));
+    check("B4a-5 …and it confirms no reviewed breakdown for document resolution", "reason" in (reviewedBreakdown(r.root, FEATURE) as any) && /predates the content binding/.test((reviewedBreakdown(r.root, FEATURE) as any).reason), JSON.stringify(reviewedBreakdown(r.root, FEATURE)));
+    const st = featureStatus({ root: r.root, feature: FEATURE });
+    check("B4a-5 …the Feature Flow routes it to the review again (never fresh)", st.stage === "review-required" && st.next_command?.args === `--feature ${FEATURE}` && /REVIEW_REBIND_REQUIRED/.test(st.message), show(st));
+    writeFileSync(recPath, rec.replace("review_schema: 2", "review_schema: 1").replace("feature: login", "feature: checkout"));
+    check("B4a-6 an old record of another feature: invalid, not a rebind", verify(r.root).status === "invalid" && codes(verify(r.root)) === "REVIEW_RECORD_INVALID", show(verify(r.root)));
+    writeFileSync(recPath, rec.replace("feature: login", "feature: checkout"));
+    check("B4a-6 a current record of another feature: refused (invalid)", verify(r.root).status === "invalid" && codes(verify(r.root)) === "REVIEW_RECORD_INVALID", show(verify(r.root)));
+    writeFileSync(recPath, rec);
+    check("B4a-6 restored: fresh", verify(r.root).status === "fresh");
+
+    // record takes the feature's lifecycle lock (CLI entry point): while another helper holds it, nothing is written.
+    const input = join(TMP, "b4a-lock.json");
+    writeFileSync(input, JSON.stringify(reviewInput(ctx(r.root).binding)));
+    const cli = () => JSON.parse(spawnSync(process.execPath, ["--no-warnings", join(HERE, "feature-review.ts"), "record", "--root", r.root, "--feature", FEATURE, "--review", input, "--design-evidence", figmaEvidence(TMP)], { encoding: "utf-8" }).stdout);
+    unlinkSync(recPath);
+    const busy = withFeatureLock(r.root, FEATURE, "test holder", () => cli());
+    check("B4a-7 record while the feature lock is held: LOCK_BUSY, and no record is written", (busy as any).outcome === "LOCK_BUSY" && !existsSync(recPath), JSON.stringify(busy).slice(0, 300));
+    const free = cli();
+    check("B4a-7 …and once it is free, record writes under the lock: fresh", free.outcome === "FEATURE_REVIEW_RECORDED" && verify(r.root).status === "fresh", JSON.stringify(free).slice(0, 300));
+
+    const rc = read("commands/review-code.md");
+    check("B4a-8 /review-code documents the content binding and REVIEW_REBIND_REQUIRED", /content fingerprint/.test(rc) && /REVIEW_REBIND_REQUIRED/.test(rc));
   }
 } finally {
   rmSync(TMP, { recursive: true, force: true });

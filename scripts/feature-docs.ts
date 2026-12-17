@@ -27,7 +27,8 @@
 import { existsSync, readFileSync, readdirSync, realpathSync, statSync, lstatSync } from "fs";
 import { isAbsolute, join, relative, resolve, sep } from "path";
 import { readFrontmatter, type Frontmatter } from "./task-resume.ts";
-import { fingerprintBody, splitDocument } from "./migrate-planning-doc.ts";
+import { splitDocument } from "./migrate-planning-doc.ts";
+import { verifyFeatureApproval, documentContentFingerprint, type FeatureApprovalKind, type FeatureApprovalStatus } from "./feature-approval.ts";
 
 export type FeatureDocKind = "feature-analysis" | "dd" | "task-breakdown" | "dev-plan";
 /** What the frontmatter alone says: a kind, or `fa-or-plan` when the keys cannot tell an analysis from a plan. */
@@ -59,9 +60,16 @@ export interface FeatureDoc {
   fm: Frontmatter;
   buf: Buffer;
   status: string | null;
-  /** 1-based line of the `status:` field — where a human flips the approval. */
+  /** 1-based line of the `status:` field. */
   status_line: number | null;
+  /**
+   * 0.9.6 (DEV-16 B2): VERIFIED, content-bound approval (feature-approval.ts), set only by
+   * resolveFeatureDocs — never `status === "approved"`. A document loaded on its own is not approved.
+   * A Dev Plan and a Task Breakdown are approved only together, as one plan set.
+   */
   approved: boolean;
+  /** The verification behind `approved` (null until resolveFeatureDocs sets it). */
+  approval: { kind: FeatureApprovalKind; status: FeatureApprovalStatus; approval_fingerprint: string | null; reasons: Array<{ code: string; message: string }> } | null;
 }
 
 const has = (fm: Frontmatter, k: string) => Object.prototype.hasOwnProperty.call(fm, k);
@@ -73,6 +81,8 @@ const has = (fm: Frontmatter, k: string) => Object.prototype.hasOwnProperty.call
 export function detectKind(fm: Frontmatter | null): DocShape | null {
   if (fm === null || !has(fm, "feature")) return null;
   if (has(fm, "bug_key") || has(fm, "task_breakdown_link") || has(fm, "generated_by") || has(fm, "review_schema")) return null;
+  // DEV-41 B2q: a feature's open-questions file is never a planning document, whatever else it carries.
+  if (fm.doc_kind === "feature-questions") return null;
   if (has(fm, "feature_analysis_link") && has(fm, "dd_link") && (has(fm, "dev_plan_link") || has(fm, "qa_handoff_link"))) return "task-breakdown";
   if (has(fm, "feature_analysis_link")) return "dd";
   // Keys only the Feature Analysis template has ever defined; `proposed` is only an analysis's status.
@@ -116,7 +126,7 @@ export function loadFeatureDoc(root: string, p: string, role?: FeatureDocKind): 
   if (role !== undefined && !fits(shape, role)) return null;
   const kind: FeatureDocKind = role ?? (shape === "fa-or-plan" ? "feature-analysis" : shape);
   const status = fm.status ?? null;
-  return { kind, shape, rel, abs, fm, buf, status, status_line: fieldLine(buf, "status"), approved: status === "approved" };
+  return { kind, shape, rel, abs, fm, buf, status, status_line: fieldLine(buf, "status"), approved: false, approval: null };
 }
 
 /** Every planning document under `root` whose frontmatter names `feature`. Bounded. */
@@ -164,7 +174,9 @@ export function scanFeatureDocs(root: string, feature: string): { docs: FeatureD
 
 /**
  * The Task Breakdown the feature's internal review record was taken against — only when the
- * record names it, it still exists, and its body is still the one reviewed. Otherwise the reason.
+ * record names it, it still exists, and its content is still the one reviewed (B4a: the record binds
+ * each document's content fingerprint, which reads CRLF as LF). Otherwise the reason. A record from
+ * before that binding (review_schema 1) confirms nothing.
  */
 export function reviewedBreakdown(root: string, feature: string): { rel: string } | { reason: string } | null {
   const abs = join(root, reviewRecordPath(feature));
@@ -172,11 +184,12 @@ export function reviewedBreakdown(root: string, feature: string): { rel: string 
   const split = splitDocument(readFileSync(abs));
   if ("error" in split) return { reason: "the review record cannot be read" };
   const fp = split.inner.map((l) => /^tb_fingerprint: (.*)$/.exec(l)?.[1]).find((v) => v !== undefined);
+  if (split.inner.some((l) => /^review_schema: 1$/.test(l))) return { reason: "the review record predates the content binding (0.9.6) — review again" };
   const rel = /^- Task Breakdown: `([^`]+)`$/m.exec(split.body.toString("utf-8"))?.[1];
   if (!rel || !fp) return { reason: "the review record names no Task Breakdown" };
   const tb = loadFeatureDoc(root, rel, "task-breakdown");
   if (tb === null) return { reason: `the reviewed Task Breakdown ${rel} no longer exists` };
-  if (fingerprintBody(tb.buf) !== fp) return { reason: `the reviewed Task Breakdown ${rel} changed since the review` };
+  if (documentContentFingerprint(root, "task-breakdown", tb.abs) !== fp) return { reason: `the reviewed Task Breakdown ${rel} changed since the review` };
   return { rel: tb.rel };
 }
 
@@ -288,7 +301,39 @@ export function resolveFeatureDocs(rootIn: string, feature: string, anchor?: str
     if (isStop(devPlan)) return devPlan;
   }
   const related = [...new Set([...scan.docs.map((d) => d.rel), ...[fa, dd, tb, devPlan].filter((d): d is FeatureDoc => d !== null).map((d) => d.rel)])].sort();
-  return { ok: true, feature, root, fa, dd, tb, devPlan, resolved_by, related, warnings };
+  const out: ResolvedFeatureDocs = { ok: true, feature, root, fa, dd, tb, devPlan, resolved_by, related, warnings };
+  attachApproval(out);
+  return out;
+}
+
+/**
+ * 0.9.6 (DEV-16 B2): THE approval seam. Every consumer — feature-flow, feature-review,
+ * pr-readiness and, through them, pre-pr — reads `approved` from here, so all report the same
+ * verdict for the same document. The analysis and the Design are verified as their kinds; the Dev
+ * Plan and Task Breakdown as one set, through the breakdown — a Dev Plan that is not the set's own
+ * member (or with no breakdown) is not approved. A verification that throws is not approved.
+ */
+function attachApproval(r: ResolvedFeatureDocs): void {
+  const set = (d: FeatureDoc | null, kind: FeatureApprovalKind, v: Record<string, any> | null) => {
+    if (d === null) return;
+    d.approval = v === null ? { kind, status: "invalid", approval_fingerprint: null, reasons: [{ code: "SET_MEMBER_MISSING", message: `${d.rel} is approved only together with its Task Breakdown, and none was resolved` }] } : { kind, status: v.status, approval_fingerprint: v.approval_fingerprint ?? null, reasons: v.reasons ?? [] };
+    d.approved = d.approval.status === "approved";
+  };
+  const verify = (kind: FeatureApprovalKind, d: FeatureDoc): Record<string, any> => {
+    try {
+      return verifyFeatureApproval(r.root, kind, d.abs);
+    } catch (e) {
+      return { status: "invalid", approval_fingerprint: null, reasons: [{ code: "APPROVAL_UNVERIFIABLE", message: `${d.rel}: ${(e as Error).message}` }] };
+    }
+  };
+  if (r.fa) set(r.fa, "feature-analysis", verify("feature-analysis", r.fa));
+  if (r.dd) set(r.dd, "dd", verify("dd", r.dd));
+  if (r.tb) {
+    const v = verify("feature-plan", r.tb);
+    set(r.tb, "feature-plan", v);
+    const member = (v.members?.["dev-plan"]?.path as string | undefined) ?? null;
+    if (r.devPlan) set(r.devPlan, "feature-plan", member === r.devPlan.rel ? v : { status: "invalid", approval_fingerprint: null, reasons: [{ code: "SET_MEMBER_MISMATCH", message: `${r.devPlan.rel} is not the Dev Plan the Task Breakdown ${r.tb.rel} names (${member ?? "none"})` }] });
+  } else set(r.devPlan, "feature-plan", null);
 }
 
 /** The repository-relative paths of the feature's resolved planning documents (the ones a PR must carry). */

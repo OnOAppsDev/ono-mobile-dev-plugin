@@ -15,7 +15,7 @@
  *      and its .gitattributes is cloned by Git with core.autocrlf=true (set on the clone only —
  *      no global or system configuration is read or changed), and the clone's configuration is
  *      checked. Every tracked file is byte-identical to its stored blob: zero carriage returns,
- *      except the two documented CRLF hazard fixtures, which keep their CRLF bytes exactly.
+ *      except the documented CRLF fixtures, which keep their CRLF bytes exactly.
  *   2. The control: the same tree WITHOUT .gitattributes, cloned the same way, really does get
  *      CRLF hook scripts, and the secrets guard really does fail to start there — so section 1
  *      proves the attributes, not a Git that happens not to convert.
@@ -69,7 +69,9 @@ function info(s: string): void {
 const GUARDS = ["block-main-branch-changes.sh", "require-approval-before-code.sh", "scan-for-secrets.sh", "review-pr-guard.sh"];
 const LIBRARY = "hooks/lib/hook-json.sh";
 /** The only tracked files whose stored bytes are CRLF, on purpose (scripts/fixtures/planning-docs/README.md). */
-const CRLF_FIXTURES = ["scripts/fixtures/planning-docs/fa-hazards.md", "scripts/fixtures/planning-docs/fa-hazards.expected.md"];
+// The migration hazard fixtures, and (DEV-46) a Bug Work Plan approved by 0.9.5 on a CRLF checkout —
+// each listed in .gitattributes with -text, so Git never converts it.
+const CRLF_FIXTURES = ["scripts/fixtures/planning-docs/fa-hazards.md", "scripts/fixtures/planning-docs/fa-hazards.expected.md", "scripts/fixtures/upgrade-095/bug-crlf/bug-work-plan.crlf-approved.md"];
 
 /** An executable on PATH, as Windows resolves it (PATHEXT) or POSIX does — a native path, never an MSYS one. */
 function findExe(name: string, path = process.env.PATH ?? ""): string | null {
@@ -167,12 +169,12 @@ try {
   const withCr = scripts.filter((p) => cr(join(fixed, p)) > 0);
   check(`1 all ${scripts.length} shell and shebang scripts are LF-only`, withCr.length === 0, withCr.join(", "));
   // Byte for byte: every tracked file in the checkout is its stored blob — LF stays LF, and the
-  // two CRLF hazard fixtures keep their CRLF bytes exactly (-text: never converted).
+  // documented CRLF fixtures keep their CRLF bytes exactly (-text: never converted).
   const blob = (oid: string) => git(REPO_ROOT, ["cat-file", "blob", oid]);
   const differ = entries.filter((e) => e.path !== ".gitattributes" && !readFileSync(join(fixed, e.path)).equals(blob(e.oid))).map((e) => e.path);
   check(`1 all ${entries.length} tracked files are byte-identical to their stored blobs`, differ.length === 0, differ.slice(0, 8).join(", "));
   const stray = entries.filter((e) => !CRLF_FIXTURES.includes(e.path) && cr(join(fixed, e.path)) > 0).map((e) => e.path);
-  check("1 no tracked file but the two documented CRLF fixtures holds a carriage return", stray.length === 0, stray.join(", "));
+  check(`1 no tracked file but the ${CRLF_FIXTURES.length} documented CRLF fixtures holds a carriage return`, stray.length === 0, stray.join(", "));
   for (const f of CRLF_FIXTURES) {
     const e = entries.find((x) => x.path === f);
     const bytes = readFileSync(join(fixed, f));

@@ -114,9 +114,13 @@ export function isOperational(rel: string): boolean {
   return isStoreArtifact(rel) || /(^|\/)\.[^/]*\.(tmp|task-state\.tmp|cycle-approval\.tmp)$/.test(rel) || /\.(bug-review|feature-review|qa-handoff|pre-pr)\.tmp$/.test(rel);
 }
 
-/** Ono work documents that live in fixed trees, whichever work they belong to. */
+/**
+ * Ono work documents that live in fixed trees, whichever work they belong to. DEV-41 (corrected with
+ * DEV-16 B4b, 2026-12-16): a feature's questions file is one too — it is never bound to the review
+ * (docs/feature-questions-contract.md), so recording a question decision never makes the review stale.
+ */
 export function isWorkDocument(rel: string): boolean {
-  return rel.startsWith("docs/bugs/") || rel.startsWith("docs/reviews/") || /^docs\/qa\/[^/]+-qa-handoff\.md$/.test(rel);
+  return rel.startsWith("docs/bugs/") || rel.startsWith("docs/reviews/") || /^docs\/qa\/[^/]+-qa-handoff\.md$/.test(rel) || /^docs\/[^/]+-open-questions\.md$/.test(rel);
 }
 
 export interface ScopeEntry {

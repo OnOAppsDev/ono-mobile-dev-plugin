@@ -266,6 +266,32 @@ try {
     check("23 …and names the plan as the upstream that moved", v3.upstreamChanged.includes("plan"));
     writeFileSync(plan, original);
 
+    // DEV-47 — a real Git line-ending re-checkout of the plan (core.autocrlf, both ways) moves nothing the
+    // run recorded; a real change on the CRLF checkout still invalidates exactly the work built on it.
+    const planRel = plan.slice(root.length + 1).split("\\").join("/");
+    const committed = git(root, "show", `HEAD:${planRel}`) + "\n" === original || git(root, "show", `HEAD:${planRel}`) === original;
+    const reCheckout = (autocrlf: "true" | "false") => {
+      git(root, "config", "core.autocrlf", autocrlf);
+      rmSync(plan);
+      git(root, "checkout", "--", planRel);
+    };
+    reCheckout("true");
+    const crlfText = readFileSync(plan, "latin1");
+    const crlfUtf8 = readFileSync(plan, "utf-8");
+    check("EOL-R0 setup: the plan is committed as written, and Git checked it out with CRLF", committed && crlfText.includes("\r\n") && !/[^\r]\n/.test(crlfText) && readFileSync(plan, "utf-8").replace(/\r\n/g, "\n") === original);
+    const e1 = resumeTask(root, W, "T1", plan);
+    check("EOL-R1 LF→CRLF checkout: the run resumes; no checkpoint invalidated, no validation rerun, no upstream moved", e1.status === "resume" && e1.checkpoints.invalidated.length === 0 && e1.checkpoints.valid.length === 2 && e1.validations.rerun.length === 0 && e1.upstreamChanged.length === 0, JSON.stringify([e1.status, e1.checkpoints, e1.validations.rerun, e1.upstreamChanged]));
+    writeFileSync(plan, readFileSync(plan, "utf-8").replace("the discounted subtotal is computed but never read.", "the coupon is dropped by the mapper."));
+    const e2 = resumeTask(root, W, "T1", plan);
+    check("EOL-R2 a real Root Cause change on the CRLF checkout invalidates the step built on it, carries the rest, names the plan", e2.checkpoints.invalidated.some((c) => c.stepId === "s1") && e2.checkpoints.valid.includes("s2") && e2.upstreamChanged.includes("plan"), JSON.stringify([e2.checkpoints, e2.upstreamChanged]));
+    writeFileSync(plan, crlfUtf8.replace("- **Non-goals:**", "- **Non-goals:** the mapper;"));
+    const e3 = resumeTask(root, W, "T1", plan);
+    check("EOL-R3 a real Fix Design change on CRLF invalidates the step citing plan#fix-design", e3.checkpoints.invalidated.some((c) => c.stepId === "s2") && e3.upstreamChanged.includes("plan"), JSON.stringify(e3.checkpoints));
+    reCheckout("false");
+    const e4 = resumeTask(root, W, "T1", plan);
+    check("EOL-R4 back to LF (CRLF→LF re-checkout): the plan is its original bytes and the run resumes unchanged", readFileSync(plan, "utf-8") === original && e4.status === "resume" && e4.checkpoints.invalidated.length === 0 && e4.upstreamChanged.length === 0, JSON.stringify([e4.status, e4.upstreamChanged]));
+    git(root, "config", "core.autocrlf", "false");
+
     // 19–20 — restart and abandon.
     const rs = writeTaskState(root, W, "T1", "in-progress", { platform: "android" } as any, plan, { mode: "restart" });
     check("19 restart works for bug work", rs.status === "written" && rs.runId === "T1-attempt-2", JSON.stringify(rs));
@@ -344,7 +370,8 @@ try {
       "2. Resolve one authoritative repository root (via the helper)": "5f4c303483f78d592a5fba83548573aa5d1486af452f0fb396813e6c320503f6",
       "3. Locate the Task Breakdown for the feature": "475698ed8b848323a984e8f65166e1ed5bb5953206a67d41aa7f3c9d4363b90c",
       "4. Resolve the upstream documents from frontmatter (no filename guessing)": "7b28c0d5151c75303c28a6fe1de766d3dd8267800daa6f02b3bdee36b0e2e739",
-      "5. Approval & readiness gates": "ba2a44848e3a26f26ff8e7b6e0a36da0d42e9da2ff99b999b449d83b44bd14a1",
+      // 2026-12-14, 0.9.6 DEV-16 B3a (owner-authorised) — re-pinned on purpose: the four `status: approved` bullets are replaced by the deterministic gate (feature-task-gate.ts check: planning approved and current through the flow, the task's questions) and one paragraph on the helper's own refusals; every other bullet of §5 is unchanged. feature-task-gate.test.ts and feature-questions.test.ts K13 pin the behaviour; no Bug Flow step moved.
+      "5. Approval & readiness gates": "bebab753e7728f5507f3c3ad4bbc0b50b427cec410939923d8739649c03887c6",
       "5a. Consistency preflight (runs on every invocation)": "e520bfadafec8286b28557ead91f78ab5d852773ea87cc8cf9ff9de4c7d4ece7",
       "5b. Accessibility applicability (decide once, from the confirmed context)": "dc940ea9472aafb271c37e2bde34a3f0d289c5d353b79767ac32a439e9f0bee0",
       "6. Task state and dependency completeness (read the store, then decide)": "1b5557e69e6c0d15e7e7f8c98bc4df73c5ef9105a7adabe5f5b8171deb97a3e5",
@@ -404,14 +431,18 @@ try {
       "hooks/scan-for-secrets.sh": "e15e889c6dc8ef2f183f31348bb7f6514bff232e8ba20060c7e58798d21faf56",
       // Step 6 extended /review-code with --bug; bug-review.test.ts pins its original body verbatim.
       // Step 7 extended /create-dev-qa-notes with bug:<key>; qa-handoff-gate.test.ts pins its feature body verbatim.
-      "templates/qa-handoff-template.md": "3203b0e0ffd0a3e0c67044cc18dcdaf752047a2c61f1e5cd7538cf1b16cfb564",
+      // 2026-12-16, 0.9.6 DEV-16 B4b — re-pinned on purpose: the status comment says ready-for-qa comes only from the handoff approval; sections unchanged.
+      "templates/qa-handoff-template.md": "69156fc68e29f95114e1122ff17678f4e4494f6c1cf72ba3e858e00a0f339de2",
       // RN AI coding guidelines (#52) changed the code-comment constraint on purpose; re-pinned.
       "agents/feature-implementer.md": "052fec8ac10f83b1b78a94eca52a0260be977fcd4c92c629db91fd66d7b49991",
       // 0.8.0 Feature Flow continuity: the feature planning commands end with the Continue step (feature-flow.test.ts pins it) — re-pinned on purpose.
-      "commands/analyze-feature.md": "ca20531ae3af3f4a71060b3cbe437036e17fd24b5df1344ac1d1f853b3c60767",
-      "commands/dev-design-start.md": "c622eb62919d4ed9ae6d3ab725cbb411ead112df8d9f1dbd31d4799e1cca9982",
-      "commands/dev-feature-start.md": "5d896e065dabc243120b58dac21466fce130f99f98b29c8d012021b0d922c5d9",
-      "commands/prepare-mobile-release.md": "7f7d431309a77e4af4f7485b236cf2205616f2afed3b06de94cf2a0acbf327e4",
+      // Re-pinned for 0.9.6 DEV-16 B2 (2026-12-09): the feature planning commands ask for approval in the chat and record it through the helper, on purpose; planning-approval.test.ts (D3/D4) pins the new steps.
+      // Re-pinned for 0.9.6 DEV-41 B2q (2026-12-13), owner-authorised: the three feature planning commands record open questions, read their stage's answers (analyze-feature 6a, dev-design-start 1/2c/5, dev-feature-start 1/3a) and handle questions-blocking, pointing to docs/command-handoff.md § Feature open questions; no Bug Flow step changed. feature-questions.test.ts (K1–K12) pins the new steps.
+      "commands/analyze-feature.md": "ea99db7347aa075dbc2f74e95f44e3ee6d7b0a9304ed5a326911ddfd0454aaee",
+      "commands/dev-design-start.md": "a7d72a99d488016d78ac42b49a5aa466cd75630ad2dda1009877b8a43fe5f64c",
+      "commands/dev-feature-start.md": "567b1d0abf6e859c6b08e4c80af30d37b5ae17707559eb6be8598e99fcf76475",
+      // Re-pinned for 0.9.6 DEV-41 with DEV-16 B4b (2026-12-16), owner condition: /prepare-mobile-release step 5 now runs the release open-questions gate (feature-release-gate.ts); nothing else moved. feature-qa-handoff.test.ts (B4b-39) pins the step.
+      "commands/prepare-mobile-release.md": "d8ea0619f3a100992d8c55cc058ad235ccc5ddb0b7ba0b0c7f5c981592a2bddd",
     };
     for (const [f, h] of Object.entries(PINNED)) check(`14A/32/33 ${f} is unchanged`, sha(withoutPreflight(readFileSync(join(REPO_ROOT, f)))) === h);
     const src = read("scripts/bug-implementation.ts").replace(/\/\*\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");

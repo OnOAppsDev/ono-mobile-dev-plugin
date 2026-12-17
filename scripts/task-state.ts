@@ -73,6 +73,7 @@ import {
 import { join, dirname } from "path";
 import { createHash } from "crypto";
 import { fingerprintBody } from "./migrate-planning-doc.ts";
+import { canonicalBreakdown } from "./feature-execution.ts";
 import {
   UPSTREAM_KEYS,
   BUG_UPSTREAM_KEYS,
@@ -80,6 +81,7 @@ import {
   chainStatus,
   changedSinceBaseline,
   currentBasis,
+  basisLineEndingForms,
   designReferenceState,
   evaluateExecution,
   filesFromCell,
@@ -117,7 +119,7 @@ export const CURRENT_SCHEMA_VERSION = 1;
  * so the two cannot drift. It records the version that actually wrote a record, never a
  * planned future release — a release bump is separate work.
  */
-export const PLUGIN_VERSION = "0.9.5";
+export const PLUGIN_VERSION = "0.9.6";
 
 export const WRITABLE_STATES = ["in-progress", "complete", "blocked", "failed"] as const;
 export type TaskState = (typeof WRITABLE_STATES)[number];
@@ -1179,7 +1181,8 @@ export function bugCompletionProblem(payload: WritePayload, row: Record<string, 
   const recorded = new Map((payload.acceptanceCriteria ?? []).map((c) => [String(c.criterion ?? "").trim(), c]));
   const missing = criteria.filter((c) => { const r = recorded.get(c); return r === undefined || !criterionSettled(r, true); });
   if (missing.length > 0) {
-    return `Refused: bug work records the Bug Work Plan row's acceptance criteria verbatim, each met — missing, unmet or rewritten: ${missing.map((c) => `"${c}"`).join(", ")}.`;
+    // DEV-27.1: name the whole expected list, as split, so recovery never depends on re-reading the plan.
+    return `Refused: bug work records the Bug Work Plan row's acceptance criteria verbatim, each met — missing, unmet or rewritten: ${missing.map((c) => `"${c}"`).join(", ")}. The row's criteria, as the plugin splits them (record each one verbatim): ${criteria.map((c, i) => `${i + 1}. "${c}"`).join("; ")}.`;
   }
   if (!(criteria[0] ?? "").toLowerCase().startsWith(BUG_REPRO_CRITERION.toLowerCase())) return null;
   const dt = payload.developerTesting as unknown;
@@ -1301,6 +1304,13 @@ export function writeTaskState(
   const prior = file.tasks[taskId];
   const priorExec = readExecution(prior?.execution);
   const mode = options.mode ?? "start";
+  // B3b (B0 §5.4): every authorising feature write records the run's Task Breakdown — its real path,
+  // repository-relative and /-separated — for the code-edit hook. Bug work never carries it.
+  const planningOf = (ex: ExecutionBlock): ExecutionBlock => {
+    if (isBugWork(feature)) return ex;
+    const breakdown = canonicalBreakdown(targetRoot, breakdownPath);
+    return breakdown === null ? ex : { ...ex, planning: { breakdown } };
+  };
   const fingerprint = rowFingerprintFor(breakdownPath, taskId) ?? prior?.rowFingerprint ?? null;
 
   // ENG-003. Resume continues the SAME run: same attempt, same runId, same execution
@@ -1318,7 +1328,7 @@ export function writeTaskState(
     if (verdict.status !== "resume") {
       return { ...refuse(path, taskId, "resume-inconsistent", `Refused: ${verdict.summary}`), detail: JSON.stringify(verdict.mismatches) };
     }
-    file.tasks[taskId] = { ...prior, execution: { ...priorExec, resumes: priorExec.resumes + 1 } };
+    file.tasks[taskId] = { ...prior, execution: planningOf({ ...priorExec, resumes: priorExec.resumes + 1 }) };
     const failed = saveFile(path, file);
     if (failed !== null) return failed(taskId);
     return { status: "written", path, taskId, state: "in-progress", attempt: prior.attempt, runId: prior.runId,
@@ -1338,10 +1348,10 @@ export function writeTaskState(
 
   let execution: ExecutionBlock | undefined;
   if (nextState === "in-progress") {
-    execution = newExecution(targetRoot, taskId, runId, payload, breakdownPath, fingerprint,
-      mode === "restart" ? (prior?.runId ?? null) : null, options.external);
+    execution = planningOf(newExecution(targetRoot, taskId, runId, payload, breakdownPath, fingerprint,
+      mode === "restart" ? (prior?.runId ?? null) : null, options.external));
   } else if (priorExec !== null && priorExec.runId === runId) {
-    execution = { ...priorExec, outcome: nextState };
+    execution = nextState === "complete" ? planningOf({ ...priorExec, outcome: nextState }) : { ...priorExec, outcome: nextState };
   }
 
   // Part D. A terminal `complete` may not cite a validation the run recorded if that
@@ -1350,7 +1360,7 @@ export function writeTaskState(
   if (nextState === "complete" && execution !== undefined) {
     const docs = resolveDocs(targetRoot, breakdownPath, options.external);
     const now = currentBasis(docs, taskId, fingerprint, execution.probes);
-    const verdicts = validationVerdicts(targetRoot, execution, now, unverifiableRefs(docs));
+    const verdicts = validationVerdicts(targetRoot, execution, now, unverifiableRefs(docs), basisLineEndingForms(docs, taskId, fingerprint, execution.probes));
     const stale: string[] = [];
     for (const v of payload.validation ?? []) {
       const match = verdicts.find((x) => x.record.command === v.command);
@@ -1898,8 +1908,16 @@ async function main(): Promise<void> {
   // ENG-003: the upstream SDLC chain verdict and its earliest stale stage.
   if (mode === "chain") print({ status: "ok", ...chainStatus(root, requireBreakdown(), external) });
 
-  // ENG-003: the read-only resume verdict for one task's recorded run.
-  if (mode === "resume") print(resumeTask(root, feature, flag("task") ?? "", requireBreakdown(), external));
+  // ENG-003: the read-only resume verdict for one task's recorded run. 0.9.6 (DEV-16 B3a): for feature
+  // work it also carries the implementation gate's verdict — informational, never authorising.
+  if (mode === "resume") {
+    const bd = requireBreakdown();
+    const verdict = resumeTask(root, feature, flag("task") ?? "", bd, external);
+    if (isBugWork(feature)) print(verdict);
+    const g = await import("./feature-task-gate.ts");
+    const stop = g.featureTaskPrecondition(root, feature, flag("task") ?? "", "resume", bd);
+    print({ ...verdict, implementation_gate: stop === null ? { allowed: true, reason: null, summary: null } : { allowed: false, reason: stop.reason, summary: stop.summary, route: stop.route ?? null } });
+  }
 
   // ENG-003: append a checkpoint to the active run. The only write the shared
   // implementation methodology may perform; it can never set a lifecycle state.
@@ -1907,8 +1925,14 @@ async function main(): Promise<void> {
   // preconditions of what it does (scripts/bug-task-gate.ts) — authorising writes need the full
   // implementation gate and the cycle's code-edit approval; stopping writes need none. Loaded at
   // run time, only for bug work, so this module's static imports stay as they were.
+  // 0.9.6 (DEV-16 B3a): feature work likewise — every write under the feature's lock, authorising writes
+  // after the feature task gate (scripts/feature-task-gate.ts: planning approved and current, the run's
+  // breakdown the feature's own, the task's question gate); stopping writes and checkpoints need none.
   const guarded = async (op: "start" | "restart" | "resume" | "complete" | "checkpoint" | "stop", run: () => unknown): Promise<unknown> => {
-    if (!isBugWork(feature)) return run();
+    if (!isBugWork(feature)) {
+      const f = await import("./feature-task-gate.ts");
+      return f.guardedFeatureWrite(existsSync(root) ? realpathSync(root) : root, feature, flag("task") ?? "", op, breakdown, run);
+    }
     const g = await import("./bug-task-gate.ts");
     return g.guardedBugWrite(existsSync(root) ? realpathSync(root) : root, feature, flag("task") ?? "", op, { qaRepo: flag("qa-repo"), report: flag("report") }, run);
   };

@@ -137,7 +137,18 @@ Without `--feature`, nothing in this section applies. With it, the same review r
    node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/feature-review.ts" verify --root "<TARGET_ROOT>" --feature "<feature>" [--base "<target branch>"]
    ```
 
-   It is `stale` when a reviewed file changed, a file was added to or removed from the pull request, the target's merge base moved, a planning document's body or approval changed, the design reference changed, or a scoped task's state changed. A commit of exactly the reviewed content keeps it `fresh`, and writing the record or any other Ono document never makes it stale.
+   It is `stale` when:
+   - a reviewed file changed, or a file was added to or removed from the pull request;
+   - the target's merge base moved;
+   - a planning document's content changed, or a document is no longer approved;
+   - the design reference changed;
+   - a scoped task's state changed.
+
+   Each planning document is bound by its own **content fingerprint**: its body, leading text and the fields its approval binds (0.9.6). A re-approval of the same content, or an edit to a field nothing binds, keeps the review `fresh`.
+
+   A record written before 0.9.6 is `stale` with `REVIEW_REBIND_REQUIRED`: run the review again. Nothing in the old record is reused.
+
+   A commit of exactly the reviewed content keeps the review `fresh`, and writing the record or any other Ono document never makes it stale. `record` runs under the feature's lock.
 
 **Findings and what they stop.** Blocking findings stop the flow: `/pre-pr` and the PR-readiness contract refuse them until they are fixed (`/fix-review-comments <record>`) and the feature is reviewed again. Major findings are reported in the record, the Pre-PR summary and the pull request description; there is no separate Major approval for a feature. Minor and Nit findings never block. The record approves nothing, and this command never writes task state and never creates a git commit.
 

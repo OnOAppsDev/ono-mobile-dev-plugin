@@ -53,6 +53,8 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameS
 import { basename, dirname, extname, isAbsolute, join, posix, relative, resolve, sep } from "path";
 import { createHash, randomBytes } from "crypto";
 import { validateBugWorkPlan, bugWorkPlanPath, labelledBlock } from "./bug-work-plan.ts";
+import { canonicalLineEndings } from "./line-endings.ts";
+import { planCycleBlock, planSection } from "./plan-sections.ts";
 import { plainIdentityProblem, verifyApproval } from "./work-approval.ts";
 import { bugKeyOf, readTaskState } from "./task-state.ts";
 import { filesFromCell, rowCells } from "./task-resume.ts";
@@ -60,6 +62,7 @@ import { canonical } from "./qa-release-gate.ts";
 import { PLUGIN_NAME } from "./next-command.ts";
 import { lifecycleStop } from "./bug-lifecycle.ts";
 import { withBugLocks } from "./lifecycle-lock.ts";
+import { featureEditVerdict } from "./feature-edit-gate.ts";
 
 export const RECORD_SCHEMA = 1;
 /** The code files the require-approval-before-code hook asks about — the same list as the hook. */
@@ -106,20 +109,13 @@ function labelled(text: string, label: string): string {
   const re = new RegExp(`^\\s*-\\s*\\*\\*${label.replace(/[/]/g, "\\/")}:\\*\\*(.*)$`, "m");
   return re.exec(text)?.[1] ?? "";
 }
+// DEV-47.2: sections are found by the validator's own heading grammar (plan-sections.ts). A section that
+// is missing or appears more than once reads as "" here, which deriveScope reports as unreadable.
 function section(body: string, heading: string): string {
-  const i = body.indexOf(`\n## ${heading}\n`);
-  if (i < 0) return "";
-  const rest = body.slice(i + heading.length + 5);
-  const j = rest.indexOf("\n## ");
-  return j < 0 ? rest : rest.slice(0, j);
+  return planSection(body, heading) ?? "";
 }
 function cycleBlock(body: string, n: number): string {
-  const fixCycles = section(body, "Fix Cycles");
-  const i = fixCycles.indexOf(`### Cycle ${n}\n`);
-  if (i < 0) return "";
-  const rest = fixCycles.slice(i);
-  const j = rest.indexOf("\n### Cycle ", 1);
-  return j < 0 ? rest : rest.slice(0, j);
+  return planCycleBlock(body, n) ?? "";
 }
 
 /** A plan path as a scope path: relative, normalised, never escaping the root. Null when it cannot be one. */
@@ -163,13 +159,55 @@ function loadPlan(root: string, key: string) {
   return { rel, abs, buf, v, fm: (v.frontmatter ?? {}) as Record<string, any> };
 }
 
-/** The approvable scope of the plan's current fix cycle — deterministic, from the plan alone. */
+/**
+ * 0.9.6 (B-S2-1, independent review): the validator reads the plan with its HTML comments in place; the scope
+ * reads it with them removed. Where the two readings name different paths — a task row's files, the Fix
+ * Design's non-goals or affected files, or the cycle's changed ones — a comment is hiding or forging scope
+ * data, so the scope is unreadable (fail closed) instead of following either reading. A plan whose comments
+ * hold only prose (the template's) reads the same both ways.
+ */
+function commentDisagreement(raw: string, text: string, fixDesign: string, block: string, cycle: number, tasks: string[], v: Record<string, any>): string | null {
+  const paths = (t: string | null) => [...new Set(backticked(t ?? "").map((p) => scopePath(p) ?? `?${p}`))].sort().join("\n");
+  const files = (fs: string[] | undefined) => [...new Set((fs ?? []).map((p) => scopePath(p) ?? `?${p}`))].sort().join("\n");
+  const differs: string[] = [];
+  const rawFix = section(raw, "Fix Design");
+  if (paths(labelledBlock(rawFix, "Non-goals")) !== paths(labelledBlock(fixDesign, "Non-goals"))) differs.push("the Fix Design's Non-goals");
+  if (paths(labelled(rawFix, "Affected files / areas")) !== paths(labelled(fixDesign, "Affected files / areas"))) differs.push("the Fix Design's affected files");
+  if (cycle > 1) {
+    const rawBlock = cycleBlock(raw, cycle);
+    if (paths(labelledBlock(rawBlock, "Changed non-goals")) !== paths(labelledBlock(block, "Changed non-goals"))) differs.push(`Cycle ${cycle}'s Changed non-goals`);
+    if (paths(labelled(rawBlock, "Changed affected files / areas")) !== paths(labelled(block, "Changed affected files / areas"))) differs.push(`Cycle ${cycle}'s changed affected files`);
+  }
+  const validated = v.tasks as Array<{ id: string; cycle: number; files?: string[] }>;
+  for (const id of tasks) {
+    const want = validated.find((t) => t.id === id && t.cycle === cycle)?.files;
+    if (files(want) !== files(filesFromCell(rowCells(text, id, "bug")?.["files touched"]))) differs.push(`${id}'s files touched`);
+  }
+  return differs.length ? `the plan reads differently with and without its HTML comments (${differs.join("; ")}) — remove the comment that hides or adds scope data` : null;
+}
+
+/**
+ * The approvable scope of the plan's current fix cycle — deterministic, from the plan alone.
+ *
+ * DEV-47: the plan is read in its LF form (canonicalLineEndings — CRLF as LF, nothing else), so an
+ * otherwise identical plan checked out with CRLF line endings derives exactly the same scope, non-goals
+ * included. `unreadable` is set when a section or label the validator requires for this cycle cannot be
+ * read here: the scope is then never approvable or allowing (every caller fails closed on it), instead
+ * of an empty non-goal list silently letting a path a non-goal names into scope.
+ */
 export function deriveScope(buf: Buffer, v: Record<string, any>) {
-  const text = buf.toString("utf-8").replace(/<!--[\s\S]*?-->/g, "");
+  const raw = canonicalLineEndings(buf).toString("utf-8");
+  const text = raw.replace(/<!--[\s\S]*?-->/g, "");
   const cycle = v.frontmatter.fix_cycle as number;
   const tasks = (v.tasks as Array<{ id: string; cycle: number }>).filter((t) => t.cycle === cycle).map((t) => t.id);
   const fixDesign = section(text, "Fix Design");
   const block = cycle > 1 ? cycleBlock(text, cycle) : "";
+  const unreadable =
+    fixDesign.trim() === "" ? "the plan's Fix Design section cannot be read"
+    : labelledBlock(fixDesign, "Non-goals") === null ? "the Fix Design's Non-goals cannot be read"
+    : cycle > 1 && block === "" ? `the plan's Cycle ${cycle} section cannot be read`
+    : cycle > 1 && labelledBlock(block, "Changed non-goals") === null ? `Cycle ${cycle}'s Changed non-goals cannot be read`
+    : commentDisagreement(raw, text, fixDesign, block, cycle, tasks, v);
   // 0.9.5 (DEV-26.1): a non-goal is its whole item — the lead-in and every nested bullet. Before,
   // only the lead-in line was read, so a path named in a nested bullet could stay in scope. Only
   // backticked repository paths exclude anything (`backticked` below); prose never does.
@@ -189,7 +227,8 @@ export function deriveScope(buf: Buffer, v: Record<string, any>) {
     if (!e.sources.includes(source)) e.sources.push(source);
     sources.set(p, e);
   };
-  for (const id of tasks) for (const f of filesFromCell(rowCells(text, id)?.["files touched"])) add(f, "file", `${id} files touched`);
+  // The plan was validated as a Bug Work Plan (v): its rows are read as one, never re-typed from this text.
+  for (const id of tasks) for (const f of filesFromCell(rowCells(text, id, "bug")?.["files touched"])) add(f, "file", `${id} files touched`);
   for (const f of backticked(labelled(fixDesign, "Affected files / areas"))) add(f, "file", "Fix Design affected files");
   if (block) for (const f of backticked(labelled(block, "Changed affected files / areas"))) add(f, "file", `Cycle ${cycle} changed affected files`);
   for (const [p, e] of [...sources]) {
@@ -197,7 +236,7 @@ export function deriveScope(buf: Buffer, v: Record<string, any>) {
     for (const t of testsFor(p)) if (!sources.has(t) && !underNonGoal(t)) sources.set(t, { kind: "test", sources: [`test for ${p}`] });
   }
   const scope: ScopeEntry[] = [...sources].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([path, e]) => ({ path, kind: e.kind, source: e.sources.join("; ") }));
-  return { fix_cycle: cycle, tasks, scope, non_goal_paths: nonGoalPaths, non_goals: nonGoalText.trim(), ignored };
+  return { fix_cycle: cycle, tasks, scope, non_goal_paths: nonGoalPaths, non_goals: nonGoalText.trim(), ignored, unreadable };
 }
 
 export const inScope = (rel: string, scope: ScopeEntry[], expansions: Expansion[]) =>
@@ -342,12 +381,52 @@ export function readRecord(root: string, key: string): { record: Record_ } | { p
 
 /* --------------------------------------------------------------- evaluate */
 
-type Verdict = { outcome: string; reason: string; record?: Record_; scope?: ReturnType<typeof deriveScope>; work_id: string; scope_changes?: { removed: string[]; added: string[] } };
+type Verdict = { outcome: string; reason: string; record?: Record_; scope?: ReturnType<typeof deriveScope>; work_id: string; scope_changes?: { removed: string[]; added: string[] }; compat?: ScopeCompat };
+
+/** DEV-42: how a sealed legacy record was matched, when it was not byte-equal to the derived scope. Diagnostic only. */
+export type ScopeCompat = { rule: "legacy-windows-test-separators"; since: "0.9.4"; normalized: string[]; dropped: string[] };
+
+/**
+ * DEV-42 (0.9.6): 0.9.4 on Windows built derived test-file entries with the platform separator
+ * ("src\\a.test.ts"); 0.9.5 builds them with "/". A cycle approval 0.9.4 recorded there would never
+ * match its unchanged scope again. Applied only to a record whose seal already verified (readRecord), at
+ * comparison time only — the record is never rewritten and no approval is re-issued:
+ *   - only entries of kind `test` whose path holds "\\" are normalised ("\\" → "/"); file and directory
+ *     entries come from plan text and are compared exactly as stored;
+ *   - a normalised test entry whose path is also a stored non-test entry is dropped — 0.9.5 never derives
+ *     a test entry for a path already in scope, so the result is only ever narrower than the record;
+ *   - the result, re-sorted as deriveScope sorts, must then equal the derived scope exactly (path, kind and
+ *     source). Anything else — a real addition or removal, a changed kind or source — stays INVALID_APPROVAL.
+ * Null when the rule does not apply or does not make the scopes equal.
+ */
+export function legacyScopeCompat(derived: ScopeEntry[], stored: ScopeEntry[]): ScopeCompat | null {
+  if (!stored.some((e) => e.kind === "test" && typeof e.path === "string" && e.path.includes("\\"))) return null;
+  const nonTest = new Set(stored.filter((e) => e.kind !== "test").map((e) => e.path));
+  const normalized: string[] = [];
+  const dropped: string[] = [];
+  const out: ScopeEntry[] = [];
+  for (const e of stored) {
+    if (e.kind !== "test" || typeof e.path !== "string" || !e.path.includes("\\")) {
+      out.push(e);
+      continue;
+    }
+    const path = e.path.replace(/\\/g, "/");
+    if (nonTest.has(path)) dropped.push(e.path);
+    else {
+      normalized.push(e.path);
+      out.push({ ...e, path });
+    }
+  }
+  out.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  if (canonical(out) !== canonical(derived)) return null;
+  return { rule: "legacy-windows-test-separators", since: "0.9.4", normalized, dropped };
+}
 
 /** Is bug `key`'s cycle approval valid now — and, given `rel`, does it cover that file? Every input is re-read. */
 function evaluate(root: string, key: string, rel?: string): Verdict {
   const work_id = `bug:${key}`;
-  const v = (outcome: string, reason: string, extra: Partial<Verdict> = {}): Verdict => ({ outcome, reason, work_id, ...extra });
+  let compat: ScopeCompat | null = null;
+  const v = (outcome: string, reason: string, extra: Partial<Verdict> = {}): Verdict => ({ outcome, reason, work_id, ...(compat ? { compat } : {}), ...extra });
   const got = readRecord(root, key);
   if (got === null) return v("NO_ACTIVE_APPROVAL", `${work_id} has no cycle approval`);
   if ("problem" in got) return v("INVALID_APPROVAL", got.problem);
@@ -361,7 +440,10 @@ function evaluate(root: string, key: string, rel?: string): Verdict {
   if (verifyApproval(plan.buf).status !== "approved") return v("PLAN_APPROVAL_STALE", `the Bug Work Plan for ${work_id} is no longer approved as written — re-approve it through /analyze-bug`);
   if (plan.fm.approved_fingerprint !== r.approved_plan_fingerprint) return v("PLAN_CHANGED", `the Bug Work Plan for ${work_id} changed and was approved again since this cycle was approved`);
   const scope = deriveScope(plan.buf, plan.v);
-  if (canonical(scope.scope) !== canonical(r.approved_scope)) {
+  // DEV-47: required scope data that cannot be read never allows an edit.
+  if (scope.unreadable !== null) return v("PLAN_UNREADABLE", `${scope.unreadable} — the approved scope of ${work_id} cannot be derived, so no edit is allowed under it; check the plan (/analyze-bug)`);
+  // DEV-42: the seal verified above (readRecord); only then may a 0.9.4 Windows record's test-file separators be normalised.
+  if (canonical(scope.scope) !== canonical(r.approved_scope) && (compat = legacyScopeCompat(scope.scope, r.approved_scope as ScopeEntry[])) === null) {
     // 0.9.5 (DEV-26.1): name what moved, so the developer knows why the cycle needs approving again.
     const now = new Set(scope.scope.map((e) => e.path));
     const was = new Set((r.approved_scope as ScopeEntry[]).map((e) => e.path));
@@ -407,7 +489,7 @@ function evaluate(root: string, key: string, rel?: string): Verdict {
 
 /* ------------------------------------------------------------------ check */
 
-/** The hook's question for one file. `allow` only on `APPROVED`; `ask` for everything else. */
+/** The hook's question for one file. `allow` only on a Bug Fix Cycle's `APPROVED`; `deny` only from the feature branch (B3b); `ask` for everything else. */
 export function checkEdit(req: { file: string; cwd?: string }): Record<string, any> {
   const ask = (outcome: string, reason: string, extra: Record<string, unknown> = {}) => ({ decision: "ask", outcome, reason, hook_note: null as string | null, ...extra });
   if (!req.file) return ask("NO_FILE", "no file to check");
@@ -425,7 +507,9 @@ export function checkEdit(req: { file: string; cwd?: string }): Record<string, a
   const verdicts: Array<{ root: string; verdict: Verdict }> = [];
   const activeBugs: string[] = [];
   const featureTasks: string[] = [];
+  const scanned: string[] = [];
   for (let dir = dirname(join(gitRoot, relToTop)); ; dir = dirname(dir)) {
+    scanned.push(dir);
     featureTasks.push(...featureWorkInProgress(dir));
     const bugs = join(dir, "docs/tasks/bugs");
     if (existsSync(bugs) && statSync(bugs).isDirectory()) {
@@ -446,6 +530,12 @@ export function checkEdit(req: { file: string; cwd?: string }): Record<string, a
     }
     if (dir === gitRoot || dirname(dir) === dir) break;
   }
+  // B3b (B0 §5.3): the feature branch — only when no bug task is in progress (row 8: bug behaviour unchanged).
+  // Its verdict is deny or ask, never allow; null when no feature task is in progress.
+  if (activeBugs.length === 0) {
+    const fv = featureEditVerdict(join(gitRoot, relToTop), scanned);
+    if (fv !== null) return fv;
+  }
   if (verdicts.length === 0) {
     const bugs = activeBugs.map((f) => `bug:${f.slice(0, -".task-state.json".length)}`);
     return ask("NO_ACTIVE_APPROVAL", "no bug fix cycle is approved here", { hook_note: workflowGuidance(featureTasks, bugs) });
@@ -455,7 +545,7 @@ export function checkEdit(req: { file: string; cwd?: string }): Record<string, a
     return ask("MULTIPLE_ACTIVE_WORK", `more than one bug has a task in progress (${activeBugs.join(", ")}) — which one this edit belongs to is ambiguous`, { hook_note: "More than one bug has a task in progress, so no cycle approval applies." });
   }
   const ok = verdicts.find((x) => x.verdict.outcome === "APPROVED");
-  if (ok) return { decision: "allow", outcome: "APPROVED", reason: ok.verdict.reason, work_id: ok.verdict.work_id, hook_note: note(ok.verdict) };
+  if (ok) return { decision: "allow", outcome: "APPROVED", reason: ok.verdict.reason, work_id: ok.verdict.work_id, hook_note: note(ok.verdict), ...(ok.verdict.compat ? { compat: ok.verdict.compat } : {}) };
   const pick = verdicts.find((x) => x.verdict.outcome !== "WORK_NOT_IN_PROGRESS" && x.verdict.outcome !== "NO_ACTIVE_APPROVAL") ?? verdicts[0];
   return ask(pick.verdict.outcome, pick.verdict.reason, { work_id: pick.verdict.work_id, hook_note: note(pick.verdict) });
 }
@@ -474,7 +564,9 @@ export function cycleScope(req: { root: string; work: string }): Record<string, 
   if ("error" in w) return w.error;
   const plan = loadPlan(w.root, w.key);
   if (plan === null || !plan.v.ok) return { ok: false, outcome: "BUG_PLAN_INVALID", reason: `no valid Bug Work Plan for ${w.key}` };
-  return { ok: true, outcome: "SCOPE", work_id: `bug:${w.key}`, ...deriveScope(plan.buf, plan.v) };
+  const scope = deriveScope(plan.buf, plan.v);
+  if (scope.unreadable !== null) return { ok: false, outcome: "PLAN_UNREADABLE", reason: scope.unreadable };
+  return { ok: true, outcome: "SCOPE", work_id: `bug:${w.key}`, ...scope };
 }
 
 export function cycleStatus(req: { root: string; work: string }): Record<string, any> {
@@ -502,6 +594,8 @@ export function cycleStatus(req: { root: string; work: string }): Record<string,
     approved_by: vd.record?.approved_by ?? null,
     expansions: vd.record?.expansions ?? [],
     ...(vd.scope_changes ? { scope_changes: vd.scope_changes } : {}),
+    // DEV-42: present only when a sealed 0.9.4 record matched through the legacy separator rule.
+    compat: vd.compat ?? null,
   };
 }
 
@@ -521,6 +615,7 @@ export function approveCycle(req: { root: string; work: string; by?: string; tas
   if (branch === null) return refuse("BRANCH_UNKNOWN", "the current branch cannot be read — a cycle approval is bound to a branch");
   if (PROTECTED_BRANCHES.has(branch)) return refuse("BRANCH_PROTECTED", `${branch} is protected — create a fix branch first`);
   const scope = deriveScope(plan.buf, plan.v);
+  if (scope.unreadable !== null) return refuse("PLAN_UNREADABLE", `${scope.unreadable} — the cycle's scope cannot be derived, so it cannot be approved`, { route: "/analyze-bug <bug-ref>" });
   const state = readTaskState(w.root, `bug:${w.key}`, plan.abs);
   const complete = scope.tasks.length > 0 && scope.tasks.every((id) => state.tasks[id]?.deterministicProof === true);
   if (scope.tasks.length === 0) return refuse("CYCLE_COMPLETE", `fix cycle ${scope.fix_cycle} has nothing left to implement`);

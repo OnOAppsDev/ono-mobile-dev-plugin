@@ -1,0 +1,63 @@
+{
+  "taskStateSchemaVersion": 1,
+  "feature": "bug:BUG-43",
+  "producedBy": {
+    "plugin": "ono-mobile-dev-plugin",
+    "version": "0.9.5"
+  },
+  "tasks": {
+    "T1": {
+      "state": "in-progress",
+      "provenance": "plugin-verified",
+      "attempt": 1,
+      "runId": "T1-attempt-1",
+      "rowFingerprint": "sha256:315a8959f351a93444a881e98bfe9351edeae2d75162120c98b7a8abf8634e63",
+      "platform": "android",
+      "head": null,
+      "filesChanged": [],
+      "standardIds": [],
+      "validation": [],
+      "acceptanceCriteria": [],
+      "deviations": [],
+      "blockers": [],
+      "execution": {
+        "runId": "T1-attempt-1",
+        "baseline": {
+          "gitAvailable": true,
+          "head": "e1123acb34459a761988dfbe0b49fd53a3ab4176",
+          "branch": "fix/bug-43",
+          "dirty": []
+        },
+        "context": {
+          "platform": "android",
+          "deviceType": "mobile",
+          "accessibility": null,
+          "designAttestation": null
+        },
+        "upstream": {
+          "requirements": null,
+          "design": "sha256:e682436ec794b40ecf0b405957e5e37a49540467172fa2da39d49b2429765e77",
+          "analysis": null,
+          "dd": null,
+          "breakdown": "sha256:417f990bdf23f2dc1adb4336eae1753cb992fd28103b061fdfb24c456d3b0fde",
+          "row": "sha256:315a8959f351a93444a881e98bfe9351edeae2d75162120c98b7a8abf8634e63",
+          "plan": "sha256:417f990bdf23f2dc1adb4336eae1753cb992fd28103b061fdfb24c456d3b0fde",
+          "evidence": "sha256:95d68ae65a0758e098e12de059aec106752c1c4e0e21502486395fefce9633b6"
+        },
+        "expectedFiles": [
+          "app/src/test/java/com/acme/checkout/CheckoutTotalsTest.kt"
+        ],
+        "plan": null,
+        "checkpoints": [],
+        "validations": [],
+        "probes": [],
+        "developerTesting": null,
+        "review": null,
+        "seq": 0,
+        "resumes": 0,
+        "restartedFrom": null,
+        "outcome": null
+      }
+    }
+  }
+}

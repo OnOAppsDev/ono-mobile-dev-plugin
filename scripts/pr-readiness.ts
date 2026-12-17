@@ -33,6 +33,7 @@ import { GIT_MAX_BUFFER, rowCells } from "./task-resume.ts";
 import { prScope, committedCodeMap, DELETED, type PrScope } from "./pr-scope.ts";
 import { resolveFeatureDocs, detectKind, FEATURE_SLUG, type FeatureDoc } from "./feature-docs.ts";
 import { verifyFeatureReview, reviewRecordPath } from "./feature-review.ts";
+import { questionsGate, questionsPath, parseQuestions, blocks } from "./feature-questions.ts";
 import { verifyReviewRecord, readState, readReviewRecord } from "./bug-review.ts";
 import { closedWork, type ClosedWork } from "./bug-claims.ts";
 import { readDisposition, dispositionPath, committedBlobs } from "./bug-disposition.ts";
@@ -200,7 +201,14 @@ function evaluate(root: string, work: string, base: string | null, data: string 
       need("dd", "Detailed Design", d(docs.dd));
       need("task-breakdown", "Task Breakdown", d(docs.tb));
       need("dev-plan", "Dev Plan", d(docs.devPlan) ?? (docs.tb?.fm.dev_plan_link || null));
-      for (const x of [docs.fa, docs.dd, docs.tb, docs.devPlan]) if (x !== null && !x.approved) blockers.push({ code: "PLAN_NOT_APPROVED", message: `${x.rel} is not approved (status: ${x.status ?? "none"}) — approval is a human step` });
+      for (const x of [docs.fa, docs.dd, docs.tb, docs.devPlan]) if (x !== null && !x.approved) blockers.push({ code: "PLAN_NOT_APPROVED", message: `${x.rel} is not approved (${x.approval?.status ?? "unverified"}) — approval is a human step, given in answer to the Feature Flow's approval question (feature-flow.ts status → approval_request)`, approval_status: x.approval?.status ?? null });
+      // DEV-41 readiness blocker (with DEV-16 B4b): the questions gate at qa-handoff with sign-off strictness — an open,
+      // stale or unincorporated question needed by then, or an unmanaged or unfiled questions file. Release-only questions warn here; feature-release-gate.ts enforces them at /prepare-mobile-release.
+      const qg = questionsGate(root, f, "qa-handoff", { signOff: true, docs: { fa: docs.fa?.buf ?? null, dd: docs.dd?.buf ?? null, plan: [docs.devPlan?.buf ?? null, docs.tb?.buf ?? null] } });
+      if (!qg.ok) blockers.push({ code: "QUESTIONS_BLOCKING", message: `${questionsPath(f)}: ${qg.reasons.map((r) => r.message).join("; ")}`, reasons: qg.reasons.map((r) => ({ code: r.code, ...(r.id ? { id: r.id } : {}) })) });
+      const pq = parseQuestions(root, f);
+      const releaseOnly = pq.state === "managed" ? pq.questions.filter((q) => q.status === "open" && !q.needed_before.some((s) => blocks(s, "qa-handoff"))).map((q) => q.id) : [];
+      if (releaseOnly.length) warnings.push({ code: "QUESTIONS_BEFORE_RELEASE", message: `open question(s) needed only before release: ${releaseOnly.join(", ")} — they do not block the pull request; /prepare-mobile-release enforces them (feature-release-gate.ts: no_go until answered, incorporated or accepted)` });
       const req = docs.fa?.buf.toString("utf-8").split(/\r?\n## Feature Request\r?\n/)[1]?.split(/\r?\n## /)[0] ?? "";
       const first = req.replace(/<!--[\s\S]*?-->/g, "").split(/\r?\n/).map((l) => l.trim()).find((l) => l !== "") ?? "";
       title = first ? `${f}: ${first.length > 90 ? `${first.slice(0, 87)}…` : first}` : `Feature: ${f}`;

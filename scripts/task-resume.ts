@@ -21,12 +21,16 @@
  * the single definition of where frontmatter ends.
  */
 
-import { readFileSync, readdirSync } from "fs";
+import { readFileSync, readdirSync, realpathSync } from "fs";
 import { join, isAbsolute, relative, resolve, sep } from "path";
 import { createHash } from "crypto";
 import { execFileSync } from "child_process";
 import { splitDocument, fingerprintBody } from "./migrate-planning-doc.ts";
+import { lineEndingForm, matchesSomeLineEndingForm } from "./line-endings.ts";
 import { evidenceCredit } from "./validation-evidence.ts";
+import { planSection } from "./plan-sections.ts";
+import { withoutAssessmentBlock, type ExpectedUpstream } from "./consistency-blocks.ts";
+import { contentFingerprint as featureContentFingerprint } from "./feature-approval.ts";
 
 /* --------------------------------------------------------------- hashing */
 
@@ -259,7 +263,7 @@ const norm = (v: unknown): string => (v === null || v === undefined || NULLISH.h
  * An external reference with no usable evidence has NO fingerprint: its state is
  * unverifiable, and the attestation gate is the fallback.
  */
-export function designReferenceState(root: string, fields: Record<string, unknown>, evidence?: unknown): EvidenceResult {
+export function designReferenceState(root: string, fields: Record<string, unknown>, evidence?: unknown, eol?: "lf" | "crlf"): EvidenceResult {
   // A URL field contributes the identity of what it points at, so a re-shared link to the
   // same node is the same reference while a different file or node is a different one.
   const parts = DESIGN_FIELDS.map((k) => {
@@ -278,7 +282,11 @@ export function designReferenceState(root: string, fields: Record<string, unknow
   const ref = norm(fields.design_reference);
   if (ref !== "") {
     const rel = normalizeRel(root, ref);
-    const fp = rel === null ? null : hashRel(root, rel);
+    // DEV-47: `eol` judges a recorded value only — the fingerprint a local design FILE would give written
+    // all-LF or all-CRLF (the same text). A folder, and every generated fingerprint, use the bytes as they are.
+    const asFile = eol !== undefined && rel !== null ? localFile(root, rel) : null;
+    const form = asFile ? lineEndingForm(asFile, eol as "lf" | "crlf") : null;
+    const fp = rel === null ? null : asFile ? (form ? sha(form) : null) : hashRel(root, rel);
     if (fp !== null) parts.push(`content=${fp}`);
   }
   return { status: "ok", fingerprint: sha(parts.join("\n")), detail: "design reference: fields and local content" };
@@ -357,21 +365,23 @@ export function isBugPlan(fm: Frontmatter | null | undefined): boolean {
  * table elsewhere in the plan nor the template's commented example cycle is mistaken for one.
  * The rows are still read by the one parser.
  */
-export function taskRowsText(markdown: string): string {
-  if (!isBugPlan(readFrontmatter(Buffer.from(markdown, "utf-8")))) return markdown;
-  const section = (name: string) => {
-    const start = markdown.indexOf(`\n## ${name}\n`);
-    if (start === -1) return "";
-    const next = markdown.indexOf("\n## ", start + 1);
-    return markdown.slice(start, next === -1 ? markdown.length : next);
-  };
+export function taskRowsText(markdownIn: string, planType?: "bug"): string {
+  // 0.9.6 (scope integrity): a caller that already holds a validated Bug Work Plan passes "bug", so the
+  // plan type is the validator's and is never re-decided from a second frontmatter parse of other bytes.
+  if (planType !== "bug" && !isBugPlan(readFrontmatter(Buffer.from(markdownIn, "utf-8")))) return markdownIn;
+  // DEV-46: the sections are found in the plan's LF form, so a plan checked out with CRLF has the same
+  // rows (a row's fingerprint is whitespace-normalised, so it is the same either way).
+  const markdown = markdownIn.replace(/\r\n/g, "\n");
+  // DEV-47.2: the sections are found by the validator's own heading grammar (plan-sections.ts); a section
+  // that is missing or appears more than once has no rows.
+  const section = (name: string) => planSection(markdown, name) ?? "";
   return `${section("Tasks")}\n${section("Fix Cycles")}`.replace(/<!--[\s\S]*?-->/g, "");
 }
 
 /** The selected row's cells keyed by the breakdown's own header names, lowercased. */
-export function rowCells(markdown: string, taskId: string): Record<string, string> | null {
+export function rowCells(markdown: string, taskId: string, planType?: "bug"): Record<string, string> | null {
   let columns = DEFAULT_COLUMNS;
-  for (const line of taskRowsText(markdown).split("\n")) {
+  for (const line of taskRowsText(markdown, planType).split("\n")) {
     if (!line.trim().startsWith("|")) continue;
     const c = cells(line);
     if ((c[0] ?? "").toLowerCase() === "id") {
@@ -683,6 +693,52 @@ export interface ChainResult {
   summary: string;
 }
 
+/**
+ * DEV-46: the value to compare a recorded fingerprint with — the recorded value itself when it is
+ * `fp` of the current bytes in another LF/CRLF form (the same text), otherwise `current` as before.
+ */
+function sameTextFp(recorded: unknown, buf: Buffer | null | undefined, fp: (b: Buffer) => string | null, current: string | null): string | null {
+  return buf && typeof recorded === "string" && recorded !== current && matchesSomeLineEndingForm(recorded, buf, fp) ? recorded : current;
+}
+
+/**
+ * B3a (document consistency): as sameTextFp, and also when the only change to the upstream body since the
+ * value was recorded is ONE added assessment of the Design's current upstream, in the exact grammar of
+ * consistency-blocks.ts (B3a corrective amendment, 2026-12-15). Anything else — a malformed, stale,
+ * mismatched, duplicate or ambiguous marker, a multi-line rationale, content next to the block — is a
+ * change, and regenerate-first applies. `expected` is computed only when that comparison is reached.
+ */
+function sameTextOrAssessedFp(recorded: unknown, buf: Buffer | null | undefined, fp: (b: Buffer) => string | null, current: string | null, expected: () => ExpectedUpstream | null): string | null {
+  const same = sameTextFp(recorded, buf, fp, current);
+  if (same === recorded || !buf || typeof recorded !== "string") return same;
+  const c = withoutAssessmentBlock(buf, expected());
+  return c !== null && (fp(c) === recorded || matchesSomeLineEndingForm(recorded, c, fp)) ? recorded : current;
+}
+
+/** The Design's upstream for the assessment exception: its Feature Analysis's current content fingerprint (feature-approval.ts), or null. */
+function designUpstream(root: string, dd: Doc | null): ExpectedUpstream | null {
+  const link = dd?.fm?.feature_analysis_link;
+  if (!link) return null;
+  let real = root;
+  try { real = realpathSync(root); } catch { return null; }
+  const c = featureContentFingerprint(real, "feature-analysis", isAbsolute(link) ? link : resolve(real, link));
+  return c.ok ? { kind: "feature-analysis", fingerprint: c.fingerprint } : null;
+}
+
+/** DEV-47: the recorded design-reference fingerprint when it names the same local design text with other line endings; else the current one. */
+function sameDesignText(root: string, fm: Record<string, unknown> | null | undefined, evidence: unknown, current: string | null): string | null {
+  const recorded = fm?.design_reference_fingerprint;
+  if (!fm || typeof recorded !== "string" || recorded === current) return current;
+  return (["lf", "crlf"] as const).some((eol) => designReferenceState(root, fm, evidence, eol).fingerprint === recorded) ? recorded : current;
+}
+
+/** A repository-local source specification's bytes, when it is one regular file (a directory is compared as before). */
+function localFile(root: string, ref: string): Buffer | null {
+  const rel = normalizeRel(root, ref);
+  const b = rel === null ? null : readBytes(join(root, rel));
+  return b !== null && b.kind === "file" ? b.buf : null;
+}
+
 function compare(name: string, recorded: string | null | undefined, current: string | null, what: string): ChainCheck {
   if (!recorded) {
     return { name, status: "unknown", recorded: null, current, detail: `${what}: not recorded (a document written before this field existed) — unknown, never a mismatch` };
@@ -738,7 +794,7 @@ export function chainFromDocs(docs: ChainDocs): ChainResult {
       ? { name: "requirements", status: "unknown", recorded: null, current: null, detail: "source specification: none linked (the request was given inline, so the analysis body is the root)" }
       : isExternalRef(link) && req.fingerprint === null && fa?.fm?.source_fingerprint
         ? unverifiable("requirements", fa.fm.source_fingerprint, `source specification ${link}`, req.detail)
-        : compare("requirements", fa?.fm?.source_fingerprint, req.fingerprint, `source specification ${link}`),
+        : compare("requirements", fa?.fm?.source_fingerprint, isExternalRef(link) ? req.fingerprint : sameTextFp(fa?.fm?.source_fingerprint, localFile(root, link), sha, req.fingerprint), `source specification ${link}`),
   );
   // The analysis's design fields, verified against the same evidence the breakdown's are:
   // the stage that consumed the design is judged by the design as it is read now.
@@ -746,11 +802,13 @@ export function chainFromDocs(docs: ChainDocs): ChainResult {
   faChecks.push(
     faDesign !== null && faDesign.fingerprint === null && fa?.fm?.design_reference_fingerprint
       ? unverifiable("design-reference", fa.fm.design_reference_fingerprint, "design reference", faDesign.detail)
-      : compare("design-reference", fa?.fm?.design_reference_fingerprint, faDesign?.fingerprint ?? null, "design reference"),
+      : compare("design-reference", fa?.fm?.design_reference_fingerprint, sameDesignText(root, fa?.fm, docs.designEvidence, faDesign?.fingerprint ?? null), "design reference"),
   );
 
-  const ddChecks = [compare("source", dd?.fm?.source_fingerprint, bodyFp(fa), "feature analysis body"), compareDesignFields(dd, fa)];
-  const tbChecks = [compare("source", tb.fm?.source_fingerprint, bodyFp(dd), "DD body"), compareDesignFields(tb, dd)];
+  // DEV-46: a document's recorded source_fingerprint (SHARED-013, generation unchanged) still names the
+  // same text when the upstream now has other line endings — only its LF/CRLF forms are tried.
+  const ddChecks = [compare("source", dd?.fm?.source_fingerprint, sameTextFp(dd?.fm?.source_fingerprint, fa?.buf, fingerprintBody, bodyFp(fa)), "feature analysis body"), compareDesignFields(dd, fa)];
+  const tbChecks = [compare("source", tb.fm?.source_fingerprint, sameTextOrAssessedFp(tb.fm?.source_fingerprint, dd?.buf, fingerprintBody, bodyFp(dd), () => designUpstream(docs.root, dd)), "DD body"), compareDesignFields(tb, dd)];
 
   const raw: Array<Omit<StageVerdict, "status">> = [
     { stage: "feature-analysis", command: "/analyze-feature", document: fa?.rel ?? null, ownStatus: fa?.fm ? ownStatus(faChecks) : "unknown", checks: faChecks },
@@ -833,6 +891,42 @@ export function currentBasis(
   out.design = docs.breakdown.fm ? docs.design.fingerprint : null;
   for (const p of latestProbes(probes)) out[`probe:${p.name}`] = p.outputFingerprint;
   return out;
+}
+
+/**
+ * DEV-47: the basis as it would be computed if every upstream document were written with other line
+ * endings — all-LF, then all-CRLF — the same text, nothing else. A recorded basis value computed when a
+ * document had other line endings (a run begun on macOS, resumed on a Windows `core.autocrlf` checkout,
+ * or the other way round) equals that reference's value in one of these forms. A changed text never
+ * does: every form reads, CRLF as LF, exactly as the current document. Never used to record a basis —
+ * a checkpoint records `currentBasis` — only to judge one (`basisHolds`). External evidence, the design
+ * fields and probe outputs are not files in the checkout, and keep their values.
+ */
+export function basisLineEndingForms(
+  docs: ChainDocs,
+  taskId: string,
+  rowFingerprint: string | null,
+  probes: ProbeRecord[] = [],
+): Array<Record<string, string | null>> {
+  const out: Array<Record<string, string | null>> = [];
+  for (const eol of ["lf", "crlf"] as const) {
+    const swap = (d: Doc | null): Doc | null => (d?.buf ? { ...d, buf: lineEndingForm(d.buf, eol) } : d);
+    const swapped: ChainDocs = { ...docs, breakdown: swap(docs.breakdown) as Doc, dd: swap(docs.dd), analysis: swap(docs.analysis) };
+    const form = currentBasis(swapped, taskId, rowFingerprint, probes);
+    // A repository-local source specification is a file in the checkout too.
+    const src = docs.analysis?.fm?.source_link;
+    const local = typeof src === "string" && docs.requirements?.fingerprint && !isExternalRef(src) ? localFile(docs.root, src) : null;
+    if (local) { const f = lineEndingForm(local, eol); form.requirements = f ? sha(f) : null; }
+    if (docs.breakdown.fm) form.design = designReferenceState(docs.root, docs.breakdown.fm, docs.designEvidence, eol).fingerprint;
+    out.push(form);
+  }
+  return out;
+}
+
+/** Whether a recorded basis value still holds: the current value, or that reference's value in another line-ending form of the same text (DEV-47). */
+export function basisHolds(ref: string, recorded: string | null, now: Record<string, string | null>, forms: Array<Record<string, string | null>> = []): boolean {
+  if (now[ref] === recorded) return true;
+  return typeof recorded === "string" && forms.some((f) => f[ref] === recorded);
 }
 
 /**
@@ -945,6 +1039,8 @@ export interface ExecutionBlock {
   restartedFrom: string | null;
   /** Null while the run is active; the terminal state (or `abandoned`) once it is not. */
   outcome: string | null;
+  /** B3b (feature work only): the Task Breakdown the run was authorised against — feature-execution.ts. Absent on older runs. */
+  planning?: { breakdown: string };
 }
 
 export function stepFingerprint(s: PlanStep): string {
@@ -988,6 +1084,7 @@ function drift(
   basis: Record<string, string | null>,
   now: Record<string, string | null>,
   unver: Set<string> = new Set(),
+  forms: Array<Record<string, string | null>> = [],
 ): { changed: string[]; unverified: string[] } {
   const changed: string[] = [];
   const unverified: string[] = [];
@@ -998,7 +1095,7 @@ function drift(
   for (const [ref, h] of Object.entries(basis)) {
     if (unver.has(ref) && now[ref] === null) unverified.push(ref);
     else if (!(ref in now)) changed.push(`basis ${ref} no longer exists`);
-    else if (now[ref] !== h) changed.push(`basis ${ref} changed`);
+    else if (!basisHolds(ref, h, now, forms)) changed.push(`basis ${ref} changed`);
   }
   return { changed, unverified };
 }
@@ -1020,9 +1117,10 @@ export function validationVerdicts(
   ex: ExecutionBlock,
   now: Record<string, string | null>,
   unver: Set<string> = new Set(),
+  forms: Array<Record<string, string | null>> = [],
 ): ValidationVerdict[] {
   return latestValidations(ex.validations).map((v) => {
-    const d = drift(root, v.covers, v.basis, now, unver);
+    const d = drift(root, v.covers, v.basis, now, unver, forms);
     const reasons = [...d.changed, ...d.unverified.map((r) => `basis ${r} is unverifiable: its external source was not read`)];
     // DEV-23: the evidence is judged by the same rule the checkpoint applied, and must be the same bytes.
     const ev = evidenceCredit(root, v.evidence);
@@ -1162,8 +1260,9 @@ export function evaluateExecution(input: EvaluateInput): ResumeVerdict {
   const row = rowCells(bdText, taskId);
   const rowFiles = filesFromCell(row?.["files touched"]).map((f) => normalizeRel(root, f)).filter((f): f is string => f !== null);
   const now = currentBasis(docs, taskId, input.rowFingerprint, ex.probes);
+  const forms = basisLineEndingForms(docs, taskId, input.rowFingerprint, ex.probes);
   // Only a verified value on both sides can show movement; an unread source is `unverified`, not moved.
-  verdict.upstreamChanged = [...UPSTREAM_KEYS, ...BUG_UPSTREAM_KEYS].filter((k) => k in ex.upstream && ex.upstream[k] !== null && now[k] !== null && ex.upstream[k] !== now[k]);
+  verdict.upstreamChanged = [...UPSTREAM_KEYS, ...BUG_UPSTREAM_KEYS].filter((k) => k in ex.upstream && ex.upstream[k] !== null && now[k] !== null && !basisHolds(k, ex.upstream[k], now, forms));
 
   /* 1. git: HEAD and branch */
   const g = gitState(root);
@@ -1234,7 +1333,7 @@ export function evaluateExecution(input: EvaluateInput): ResumeVerdict {
       invalid.set(s.id, "the step was redefined by a later plan");
       continue;
     }
-    const d = drift(root, [], c.basis, now, unver);
+    const d = drift(root, [], c.basis, now, unver, forms);
     if (d.changed.length > 0) invalid.set(s.id, d.changed.join("; "));
     else {
       // Done either way — an unverified step is not redone — but never reported valid.
@@ -1285,7 +1384,7 @@ export function evaluateExecution(input: EvaluateInput): ResumeVerdict {
   verdict.checkpoints.invalidated = steps.filter((s) => invalid.has(s.id)).map((s) => ({ stepId: s.id, reason: invalid.get(s.id) ?? "" }));
 
   /* 6. validations, developer testing, self-review (Part D) */
-  const vv = validationVerdicts(root, ex, now, unver);
+  const vv = validationVerdicts(root, ex, now, unver, forms);
   for (const v of vv) {
     const r = v.record;
     for (const w of v.warnings) verdict.validations.warnings.push({ seq: r.seq, command: r.command, kind: r.kind, warning: w });

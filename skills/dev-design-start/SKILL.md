@@ -148,7 +148,7 @@ Generate a **decision-complete and minimal** Detailed Design, grounded in reposi
 
 ### Step 1 — Preconditions (resolved by the command, never re-derived here)
 
-`/dev-design-start` owns artifact resolution and the approval gate: it has already located the feature analysis, loaded it through the `planning-doc-migration` skill, confirmed `status: approved`, and read its authoritative context. **This skill receives the following and never re-derives any of it:**
+`/dev-design-start` owns artifact resolution and the approval gate: it has already located the feature analysis, loaded it through the `planning-doc-migration` skill, confirmed its verified, content-bound approval (`feature-flow.ts status`; 0.9.6), and read its authoritative context. **This skill receives the following and never re-derives any of it:**
 
 - the path to the **approved feature analysis**;
 - `platform` — authoritative, and always exactly one of `react-native` / `react` / `ios` / `android`;

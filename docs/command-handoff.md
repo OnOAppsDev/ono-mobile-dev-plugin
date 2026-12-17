@@ -32,7 +32,7 @@ Feature Flow (0.8.0) and the steps both flows now share:
 | `pre-pr.ts gate` → a blocker | `next_command` | `review-code --bug <key>` / `--feature <feature>`, `verify-fix-cycle bug:<key>`, or `fix-review-comments <record>` |
 | `pre-pr.ts record` → `PRE_PR_RECORDED` | `next_command` | `create-dev-qa-notes bug:<key>` for bug work; none for a feature — the work is ready for a pull request, which the Platform Guardian opens |
 
-A feature stage waiting on a human approval has no `next_command`: the message names where to approve and what follows, and the developer's yes after approving chains to `after_approval`, whose own gate re-reads the approval.
+A feature stage waiting on a human approval has no `next_command`: it carries an `approval_request` (§ Approving a feature planning document) and names what follows in `after_approval`, whose own gate re-reads the verified approval.
 
 A route that still has a placeholder (`/analyze-bug <bug-ref>`) is never turned into a next command: the developer supplies it.
 
@@ -53,3 +53,72 @@ The same module builds subagent types: `bug-implementation.ts gate` returns `del
 4. **Fallback.** If the Skill tool is unavailable or the invocation fails, show `next_command.display` as the command to run. Never guess another skill name or another form.
 
 Chaining is a convenience, never an approval. The invoked command re-runs every one of its own gates and preconditions — approval, evidence, task state, branch — exactly as if the developer had typed it. A human approval gate (plan approval, QA handoff approval, a commit) is never skipped or implied by continuing.
+
+## Approving a feature planning document
+
+0.9.6 (DEV-16 B2). A Feature Analysis, a Detailed Design, and the Dev Plan and Task Breakdown (approved together, as one set) are approved for exactly the content the developer reviewed — `docs/feature-approval-contract.md`. When `feature-flow.ts status` returns `awaiting-approval`, it carries `approval_request`; every Feature Flow command handles it the same way:
+
+1. **Ask the question, verbatim.** Show `approval_request.question` in one message, after one line on what was written. It names the documents and the one answer that approves. Never rephrase it, never answer it for the developer, never ask it twice for the same content.
+2. **Record an approval only on that answer.** Only a reply that is `approval_request.answer` with the developer's own name — `Approve, as <name>`, or `Reconfirm, as <name>` for a document approved before 0.9.6 — is an approval. "Yes", "ok", "continue", "looks good", a thumbs-up, or an answer to another question is **not**: respond to it and leave the documents unapproved. The approver is the name the developer gave; never infer it.
+3. **Run the request's command — exactly that call.** Run `approval_request.command` as its own Bash command, replacing only `<your name>` with the name from the answer. Do not put the script path or any argument into a shell variable, a wrapper, a script, `eval` or a substitution, and do not join it to another decision: the Platform Guardian reads this call to show the developer exactly which decision, by whom, on what — and asks them to confirm it. If `approval_request.command` is `null`, do not compose one: follow `migrate_first` or `command_unavailable`.
+4. **Migrate first when asked.** When `approval_request.migrate_first` lists documents, load each through the `planning-doc-migration` skill (frontmatter only — migration never approves), then run `feature-flow.ts status` again and use the new request: its fingerprint is the migrated content's.
+5. **A refusal is reported, never worked around.** If the helper refuses (`FINGERPRINT_MISMATCH` — the content changed since the question was asked; `UPSTREAM_NOT_APPROVED`; a lock outcome), report it verbatim, run `feature-flow.ts status` again and ask its fresh question. Never edit `status`, `approved_by` or `approved_fingerprint` by hand, and never tell anyone to.
+6. **Then continue as usual.** After the approval is recorded, run `feature-flow.ts status` again and offer its next step under § Continuing.
+
+**`consistency-assessment-required`** (0.9.6, B3a: `docs/feature-approval-contract.md` § Document consistency). An upstream document changed materially since this document was approved, so it is assessed before it is approved again; a new upstream approval is not proof that it still fits.
+1. **Assess the document against the upstream change.** If it needs revising, revise it, or regenerate it when the flow says `upstream-stale` (regeneration comes first, as always).
+2. **Record the assessment in the document,** where the reader will see it:
+   - first, the exact `consistency.marker` from the flow (or `work-approval.ts consistency <path> --kind dd|feature-plan`), on its own line;
+   - then `**Consistency assessment (revised):** <what changed and why>` or `**Consistency assessment (unchanged):** <why the document still fits>`, in at least one full sentence.
+
+   Get the marker **after** the document's content is final: it also records the content assessed. Never compose or edit a marker by hand.
+   - **If the content changes afterwards** (`CONSISTENCY_ASSESSMENT_OUTDATED`): review the assessment, then replace only the marker line with the helper's new marker.
+   - **If the upstream changes again** (`CONSISTENCY_ASSESSMENT_STALE`): assess against it and add the new marker; the old one may stay as history.
+   - Keep exactly one assessment for the current upstream version.
+3. **Ask for approval as usual.** Run `feature-flow.ts status` again; its approval question quotes the rationale and says that the plugin checked only that the assessment exists, names the current upstream and was recorded against this exact content. Whether it is right is the approver's judgement.
+
+Nothing else satisfies this stage: no status field, no earlier approval, no statement in the chat.
+
+`approval-invalid` means the documents cannot be approved as they are (`approval.reasons`): report the message verbatim and offer its `next_command`, which regenerates or corrects them.
+
+**What the answer does not cover.** The Guardian's confirmation, the answer and the recorded fingerprint all concern one decision on one content. A later change to that content, to a bound field or to the upstream document makes the approval stale, and the flow asks again; re-approving unchanged content changes nothing downstream.
+
+
+## Bug Flow decision calls
+
+0.9.6, DEV-44, with the Feature Flow's rule in § *Approving a feature planning document*.
+
+**The decision helpers.** These record a human decision in the Bug Flow:
+- `work-approval.ts approve` (the Bug Work Plan);
+- `edit-approval.ts approve` and `expand` (the fix cycle and a scope expansion);
+- `bug-transition.ts apply` (a lifecycle decision);
+- `bug-verification.ts record` (the consolidated verification);
+- `qa-handoff-gate.ts approve` (the bug QA handoff).
+
+**How each call is written.** Every command, skill and agent writes each such call as **one simple command**:
+- `node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/<helper>.ts" <verb> …`, with the arguments the command shows. Claude Code may substitute the absolute path for `${CLAUDE_PLUGIN_ROOT}`; that is the same call.
+- A `cd "<TARGET_ROOT>" &&` in front of it is fine.
+- Never put the script path or an argument in a shell variable (`P=…; node "$P/…"`), a wrapper, a script, `eval` or a substitution.
+- Never join the call to another decision.
+
+**Why.** The Platform Guardian reads this call to show the developer exactly which decision is being made, by whom and on what. A call it can't read exactly is shown without its values and asked about (Guardian 0.9.2, fail-safe). That stays the enforcement. This rule only removes the indirection that caused it, and Guardian isn't taught more shell.
+
+**Coverage and limits.** A deterministic contract test, `scripts/bug-decision-calls.test.ts`, holds every bug command to this rule. It pins the wording, not the model's behaviour.
+
+## Feature open questions
+
+0.9.6 (DEV-41 B2q). A question that needs an answer before a planning stage is recorded in the feature's questions file through its helper, never by hand and never only in a document's prose. The rules — what blocks which stage, what binds an answer, who may decide what — are the helper's, in `docs/feature-questions-contract.md`; the helper enforces them and this section is only how a Feature Flow command uses it. Run it as `node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/feature-questions.ts" <command> --feature <feature> --root "<TARGET_ROOT>" …`, each call its own Bash command, and report every refusal verbatim.
+
+1. **Record a question when it comes up** (`add`). One question per record, in one line, with:
+   - `--needed-before`: the earliest stage it must be answered by — `analysis` when the analysis cannot be approved without it, `design` when the Detailed Design depends on it, `breakdown` when only the task split does, `implementation` or `task:<id>` when only the work does, `qa-handoff` or `release` when only those do. When unsure between two, take the earlier.
+   - `--group` and `--source` (where it came from: the spec section, the walkthrough, the person); `--mandatory` only when the developer says the question must be answered and its risk can never be accepted (store policy, legal, security are typical).
+   - Record it; do not answer it. A question already in the file is not added again.
+2. **An answer comes from a named person** (`answer --by <who answered> --via … --impact … --expect <question_hash>`). `--by` is the person who gave the answer, as the developer names them in the chat — never inferred, never Claude. `--via stakeholder` (they said it), `decision` (the team decided) or `verified` (checked against evidence, given with `--evidence`). `--impact` names each planning document the answer changes (`fa`, `dd`, `plan`), or `none`.
+3. **A changing answer goes into the document, with its token.** When `answer` returns a `token`, write the decision into the document it changes, where the decision is described, and put the token next to it exactly as returned. Never compose, copy forward or edit a token: when the answer changes, the helper returns a new one. The document is then approved as usual (§ Approving a feature planning document); the approval question names the answers it carries.
+4. **Decisions only a person makes.** Accepting a question's risk (`accept`), withdrawing a question that blocks a stage (`withdraw --blocking`), reopening one, and clearing `mandatory` (`clear-mandatory`) are the developer's or the named person's decisions. Offer the command and its consequence; run it only on their explicit instruction, with `--expect` set to the `question_hash` of the question as shown to them. Never propose accepting a mandatory question: the helper refuses it; it is resolved by an answer or a person's withdrawal. An accepted risk satisfies only that question's gate, never an approval.
+5. **Unmanaged or unfiled text is classified, not ignored** (`QUESTIONS_UNMANAGED`, `QUESTIONS_UNFILED`). Run `import --propose`, show its items, propose one classification per item (`question` with its stage, `note`, `duplicate` of `Q<n>`, `drop`), and apply only the list the developer confirms: `import --plan <file.json> --by <developer> --expect <file_sha256>`. The original text is kept verbatim.
+6. **`questions-blocking`** (`feature-flow.ts status`): report `message` verbatim. It names the questions and the way forward; offer nothing else as a next step. Once they are resolved, run `feature-flow.ts status` again.
+
+**Before writing a document, read its answers.** Run `list` and use every `answered` question whose `impact` names the document being written: the decision is written into it with the question's `token` (step 3). An `accepted` question whose stages cover this one is written as the assumption it was accepted on, named as an accepted risk. A question still `open` for this stage stops the flow before the document is written (`questions-blocking`); it is never guessed at.
+
+Never edit the questions file by hand, never change a question's status yourself, and never treat a reply such as "yes" as an answer or a decision on a question.

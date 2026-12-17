@@ -59,6 +59,8 @@ Walk the open items surface by surface, as the artifact groups them — each ite
 
 At the end, ask for the overall results in one go — for each item and surface: `pass`, `fail`, `blocked` or `not_run`, with notes and evidence where there are any. For a `fail`, ask where it goes back to: `implementation` (and which task of the cycle) when the approved Fix Design holds and the code is wrong, or `replan` when the Fix Design is wrong or the scope must materially change. When the artifact lists VERIFY-4 developer debt, ask whether the developer accepts it explicitly.
 
+**Decision calls** (`docs/command-handoff.md` § *Bug Flow decision calls*): run each decision call below exactly as written, as its own Bash command — the script named by `${CLAUDE_PLUGIN_ROOT}` (or the absolute path it stands for), never through a shell variable, wrapper, script, `eval` or substitution, and never joined to another decision.
+
 Write the results as a JSON array outside `TARGET_ROOT` (the session's scratch directory) — `[{"id":"V1","surface":"android","result":"pass","notes":"…","evidence":"…"}, …]`, with `"route"` and `"task"` on a failure — and record them:
 
 ```

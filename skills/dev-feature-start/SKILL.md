@@ -11,7 +11,7 @@ Turn an approved DD into discrete, implementable tasks — the task-generation s
 
    **Load it through the `planning-doc-migration` skill (`--kind dd`) before reading any field.** That skill is the single compatibility layer for planning-document frontmatter — a DD written against an older contract is migrated in place (frontmatter only, body untouched) and you read exactly one shape. Never carry your own legacy-shape tolerance here and never hand-edit a DD to make it load. On any status other than `current` or `migrated`, stop and report it verbatim.
 
-   **Then confirm its frontmatter `status` is `approved`** — if it is still `draft`, stop and ask a human to review and approve it first. Do not generate tasks against an unapproved design. Migration never changes approval, so a successfully migrated but unapproved DD still stops here.
+   **Then confirm the DD is approved** — the command's gate (`/dev-feature-start` step 1): a verified, content-bound approval from `feature-flow.ts status`, never just `status: approved`. Do not generate tasks against an unapproved, stale or legacy-unconfirmed design. Migration never changes approval, so a successfully migrated but unapproved DD still stops here.
 
    The DD Package field the loader guarantees is present, `dd_generation`, is **not a decomposition input** — it is always `single`. Decompose from §19/§20/§25/§26 exactly as before, and never branch on it.
 
@@ -39,4 +39,4 @@ Turn an approved DD into discrete, implementable tasks — the task-generation s
 
 7. **Write the thin feature plan** in `templates/dev-plan-template.md`: frontmatter (`doc_schema_version` → the dev-plan kind's current version per `docs/planning-doc-contract.md`, stamped at generation, `dd_link` → the approved DD path, `platform`, `device_type`, and all four design-reference fields carried from the DD, `status: draft`), a plain-language Overview, the Task Breakdown (embed or link the table), Sequencing & Dependencies, and a **Rollback Plan** (how this ships-broken change gets reverted — feature flag, revert commit, migration reversal). Rollback lives here by design, not in the DD.
 
-8. **Leave `status: draft`** in both the feature plan and the task breakdown until a human explicitly approves — keep the two in sync. `/implement-task` must not run against a plan/breakdown still in draft. When a human approves, both are flipped to `approved` together.
+8. **Leave `status: draft`** and the approval fields `null` in both the feature plan and the task breakdown. They are approved together, as one set, by the developer's answer to the Feature Flow's approval question — the approval helper writes both (`docs/command-handoff.md` § Approving a feature planning document). `/implement-task` must not run against a plan set that is not approved. Never set `status` or an approval field yourself.

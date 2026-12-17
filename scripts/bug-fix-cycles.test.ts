@@ -442,11 +442,15 @@ try {
     }
     const PINNED: Record<string, string> = {
       // 0.8.0 Feature Flow continuity: the feature planning commands end with the Continue step (feature-flow.test.ts pins it) — re-pinned on purpose.
-      "commands/analyze-feature.md": "ca20531ae3af3f4a71060b3cbe437036e17fd24b5df1344ac1d1f853b3c60767",
-      "commands/dev-design-start.md": "c622eb62919d4ed9ae6d3ab725cbb411ead112df8d9f1dbd31d4799e1cca9982",
-      "commands/dev-feature-start.md": "5d896e065dabc243120b58dac21466fce130f99f98b29c8d012021b0d922c5d9",
-      "commands/prepare-mobile-release.md": "7f7d431309a77e4af4f7485b236cf2205616f2afed3b06de94cf2a0acbf327e4",
-      "templates/qa-handoff-template.md": "3203b0e0ffd0a3e0c67044cc18dcdaf752047a2c61f1e5cd7538cf1b16cfb564",
+      // Re-pinned for 0.9.6 DEV-16 B2 (2026-12-09): the feature planning commands ask for approval in the chat and record it through the helper, on purpose; planning-approval.test.ts (D3/D4) pins the new steps.
+      // Re-pinned for 0.9.6 DEV-41 B2q (2026-12-13), owner-authorised: the three feature planning commands record open questions, read their stage's answers (analyze-feature 6a, dev-design-start 1/2c/5, dev-feature-start 1/3a) and handle questions-blocking, pointing to docs/command-handoff.md § Feature open questions; no Bug Flow step changed. feature-questions.test.ts (K1–K12) pins the new steps.
+      "commands/analyze-feature.md": "ea99db7347aa075dbc2f74e95f44e3ee6d7b0a9304ed5a326911ddfd0454aaee",
+      "commands/dev-design-start.md": "a7d72a99d488016d78ac42b49a5aa466cd75630ad2dda1009877b8a43fe5f64c",
+      "commands/dev-feature-start.md": "567b1d0abf6e859c6b08e4c80af30d37b5ae17707559eb6be8598e99fcf76475",
+      // Re-pinned for 0.9.6 DEV-41 with DEV-16 B4b (2026-12-16), owner condition: /prepare-mobile-release step 5 now runs the release open-questions gate (feature-release-gate.ts); nothing else moved. feature-qa-handoff.test.ts (B4b-39) pins the step.
+      "commands/prepare-mobile-release.md": "d8ea0619f3a100992d8c55cc058ad235ccc5ddb0b7ba0b0c7f5c981592a2bddd",
+      // 2026-12-16, 0.9.6 DEV-16 B4b — re-pinned on purpose: the status comment says ready-for-qa comes only from the handoff approval; sections unchanged.
+      "templates/qa-handoff-template.md": "69156fc68e29f95114e1122ff17678f4e4494f6c1cf72ba3e858e00a0f339de2",
       // stdout reliability: the result is written completely before process.exit() (scripts/write-output.ts) — output unchanged; re-pinned.
       "scripts/qa-release-gate.ts": "038fe8499864128dfe59c5cd931121c69df04689bd51d8b299499674ba9ae727",
     };
@@ -459,6 +463,88 @@ try {
     check("the suite is registered", read("scripts/check.ts").includes('"bug-fix-cycles"'));
     const contract = read("docs/bug-work-plan-contract.md");
     check("the contract documents fix cycles", /### Cycle <n>/.test(contract) && /Verification delta/.test(contract) && /BUG_CYCLE_NEW/.test(contract));
+  }
+
+  /* ── DEV-47.1: a new fix cycle on a plan checked out with CRLF (a real core.autocrlf checkout) ──
+   * Before the correction append-cycle looked for "\n## Repo Knowledge Reference\n" in the raw body
+   * and refused a CRLF plan with PLAN_INVALID (fail-closed, but the bug could not continue on Windows).
+   * Now an all-CRLF body is appended to in its LF form and written back all-CRLF: the result reads
+   * exactly as the LF run's, every earlier section keeps its bytes, and a mixed plan is untouched. */
+  {
+    const lf = cycle1();
+    const cr = cycle1();
+    git(cr.root, "config", "core.autocrlf", "true");
+    for (const f of git(cr.root, "ls-files").split("\n")) rmSync(join(cr.root, f));
+    git(cr.root, "checkout", "--", ".");
+    const crC1 = readFileSync(cr.plan, "utf-8");
+    const allCrlf = (t: string) => t.includes("\r\n") && !/(^|[^\r])\n/.test(t);
+    check("EOL-C0 the checkout is real: the plan is all-CRLF, and reads exactly as the LF plan", allCrlf(crC1) && crC1.replace(/\r\n/g, "\n") === readFileSync(lf.plan, "utf-8"));
+    const sl = S(lf.root), sc = S(cr.root);
+    check("EOL-C1 start: a verified reopen is the same new cycle on CRLF as on LF", sc?.outcome === "BUG_CYCLE_NEW" && sc.ok === true && sc.next_cycle === 2 && sl?.outcome === sc.outcome && sl.evidence_class === sc.evidence_class && sl.proceed === sc.proceed, show(sc));
+    const al = APPEND(lf.root), ac = APPEND(cr.root);
+    const lfC2 = readFileSync(lf.plan, "utf-8"), crC2 = readFileSync(cr.plan, "utf-8");
+    check("EOL-C2 append-cycle appends Cycle 2 to the CRLF plan (it was PLAN_INVALID)", ac?.ok === true && ac.outcome === "CYCLE_APPENDED" && ac.cycle === 2 && al?.outcome === "CYCLE_APPENDED", show(ac));
+    check("EOL-C3 the CRLF result reads exactly as the LF result", crC2.replace(/\r\n/g, "\n") === lfC2);
+    check("EOL-C4 the plan is still all-CRLF — nothing was converted to LF", allCrlf(crC2));
+    const b = anchors(crC1), a2 = anchors(crC2);
+    check("EOL-C5 history keeps its bytes: Tasks and the shared analysis are unchanged in the CRLF file", ["tasks", "root-cause", "fix-design", "verification-strategy", "reproduction-evidence", "observed-vs-expected", "blast-radius"].every((k) => b[k] === a2[k] && b[k] !== undefined));
+    check("EOL-C6 the change is the LF run's change: the same lines added and removed", git(cr.root, "diff", "--numstat", "--", "docs/bugs/BUG-44/bug-work-plan.md") === git(lf.root, "diff", "--numstat", "--", "docs/bugs/BUG-44/bug-work-plan.md"));
+    const again = APPEND(cr.root);
+    check("EOL-C7 re-running append on CRLF never appends Cycle 2 twice", again?.ok === false && readFileSync(cr.plan, "utf-8") === crC2, show(again));
+    const s2 = S(cr.root);
+    check("EOL-C8 re-running analyze on the unfinished CRLF cycle resumes it — never appends", s2?.outcome === "BUG_CYCLE_INCOMPLETE" && s2.cycle === 2, show(s2));
+    const filledCr = fillCycle(lfC2, 2).replace(/\n/g, "\r\n");
+    writeFileSync(cr.plan, filledCr);
+    check("EOL-C9 the filled CRLF cycle is checked exactly as on LF", CHECK(cr.root)?.ok === true && validateBugWorkPlan(Buffer.from(filledCr)).ok === true, show(CHECK(cr.root)));
+    const ap = approveWorkPackage(cr.plan, { by: "dana", fingerprint: approvalFingerprint(readFileSync(cr.plan)) as string });
+    const s3 = S(cr.root);
+    check("EOL-C10 the CRLF cycle is approved through the one approval and the bug proceeds", ap?.ok === true && verifyApproval(readFileSync(cr.plan)).status === "approved" && s3?.outcome === "BUG_PLAN_APPROVED", show(s3));
+    // A mixed body (some lines LF, some CRLF) is not one line-ending form: append-cycle behaves exactly as before.
+    const mx = cycle1();
+    const mixed = readFileSync(mx.plan, "utf-8").replace("\n## Root Cause\n", "\r\n## Root Cause\r\n");
+    writeFileSync(mx.plan, mixed);
+    approveThroughHistory(mx.plan);
+    const mixedNow = readFileSync(mx.plan, "utf-8");
+    const am = APPEND(mx.root);
+    const after = readFileSync(mx.plan, "utf-8");
+    check("EOL-C11 a mixed plan is not converted: no CRLF is added or removed by the append", (after.match(/\r\n/g) ?? []).length === (mixedNow.match(/\r\n/g) ?? []).length && am?.outcome === "CYCLE_APPENDED", show(am));
+    // Changed evidence: the refreshed sections are located in the LF form too (they were never reached on CRLF).
+    const lb = cycle1(), cb = cycle1();
+    const crlfCopy = readFileSync(cb.plan, "utf-8").replace(/\n/g, "\r\n");
+    writeFileSync(cb.plan, crlfCopy);
+    const alb = APPEND(lb.root, QA_CHANGED), acb = APPEND(cb.root, QA_CHANGED);
+    const lbText = readFileSync(lb.plan, "utf-8"), cbText = readFileSync(cb.plan, "utf-8");
+    check("EOL-C12 changed evidence on CRLF: refreshed and appended exactly as on LF, still all-CRLF", acb?.outcome === "CYCLE_APPENDED" && alb?.outcome === "CYCLE_APPENDED" && cbText.replace(/\r\n/g, "\n") === lbText && allCrlf(cbText) && /\*Refreshed for Cycle 2/.test(cbText), show(acb));
+  }
+
+  /* ── DEV-47.2: /analyze-bug locates sections by the validator's heading grammar ──
+   * Before, append-cycle and the plan check matched "\n## <name>\n" exactly: a heading the validator
+   * accepts with a trailing space or closing #s was not found (append refused PLAN_INVALID; the check
+   * reported the section empty), and a section it could not find was spliced at a guessed offset. */
+  {
+    const variantOf = (t: string, name: string, h: string) => t.replace(`\n## ${name}\n`, `\n${h}\n`);
+    // Repo Knowledge Reference with a trailing space: the cycle is appended before it, as on the plain heading.
+    const ex = cycle1(), vr = cycle1();
+    writeFileSync(vr.plan, variantOf(readFileSync(vr.plan, "utf-8"), "Repo Knowledge Reference", "## Repo Knowledge Reference "));
+    approveThroughHistory(vr.plan);
+    const ae = APPEND(ex.root), av = APPEND(vr.root);
+    const exText = readFileSync(ex.plan, "utf-8"), vrText = readFileSync(vr.plan, "utf-8");
+    check("H-1 append-cycle finds a Repo Knowledge Reference heading the validator accepts (trailing space) and appends before it", av?.outcome === "CYCLE_APPENDED" && ae?.outcome === "CYCLE_APPENDED" && vrText.indexOf("### Cycle 2") < vrText.indexOf("\n## Repo Knowledge Reference \n"), show(av));
+    const norm = (t: string) => t.replace(/^approved_fingerprint: .*$/m, "").replace(/^approved_by: .*$/m, "");
+    check("H-2 …and the result is the plain-heading result but for that heading line", norm(vrText.replace("\n## Repo Knowledge Reference \n", "\n## Repo Knowledge Reference\n")) === norm(exText));
+    // Changed evidence with closing #s on Reproduction Evidence: the refresh lands in that section, nowhere else.
+    const ec = cycle1(), vc = cycle1();
+    writeFileSync(vc.plan, variantOf(readFileSync(vc.plan, "utf-8"), "Reproduction Evidence", "## Reproduction Evidence ##"));
+    approveThroughHistory(vc.plan);
+    const aec = APPEND(ec.root, QA_CHANGED), avc = APPEND(vc.root, QA_CHANGED);
+    const ecText = readFileSync(ec.plan, "utf-8"), vcText = readFileSync(vc.plan, "utf-8");
+    check("H-3 changed evidence: the refresh is written into a Reproduction Evidence heading with closing #s exactly as into the plain heading", avc?.outcome === "CYCLE_APPENDED" && aec?.outcome === "CYCLE_APPENDED" && norm(vcText.replace("\n## Reproduction Evidence ##\n", "\n## Reproduction Evidence\n")) === norm(ecText), show(avc));
+    check("H-4 …and every earlier section keeps its bytes (Tasks, Root Cause, Fix Design)", ["tasks", "root-cause", "fix-design"].every((k) => anchors(readFileSync(vc.plan, "utf-8"))[k] === anchors(variantOf(readFileSync(ec.plan, "utf-8"), "Reproduction Evidence", "## Reproduction Evidence ##"))[k]));
+    // The plan check reads a Root Cause heading the validator accepts exactly as the plain one.
+    const ck = cycle1(), vk = cycle1();
+    writeFileSync(vk.plan, variantOf(readFileSync(vk.plan, "utf-8"), "Root Cause", "## Root Cause "));
+    const pe = CHECK(ck.root), pv = CHECK(vk.root);
+    check("H-5 the plan check gives the same problems for a Root Cause heading with a trailing space as for the plain heading", JSON.stringify((pv?.problems ?? []).map((p: any) => p.code)) === JSON.stringify((pe?.problems ?? []).map((p: any) => p.code)) && pv?.ok === pe?.ok, show(pv));
   }
 } finally {
   rmSync(TMP, { recursive: true, force: true });

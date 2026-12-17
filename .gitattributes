@@ -20,3 +20,5 @@
 # never converted, and git's whitespace checks do not apply to them.
 scripts/fixtures/planning-docs/fa-hazards.md -text -whitespace
 scripts/fixtures/planning-docs/fa-hazards.expected.md -text -whitespace
+# DEV-46: a Bug Work Plan approved by 0.9.5 on a CRLF checkout — its bytes are the evidence.
+scripts/fixtures/upgrade-095/bug-crlf/*.md -text -whitespace

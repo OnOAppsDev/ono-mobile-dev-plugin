@@ -26,24 +26,26 @@ node "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-target-repo-root.ts" "<candidate>"
 
 Do not trust ambient CWD as the root on its own — the helper's `targetRoot` is authoritative.
 
-## 2a. Internal review gate (feature handoff)
+## 2a. Handoff readiness (feature handoff)
 
-Before anything is gathered or written, the feature's internal review must be fresh and free of Blocking findings — the same verification `/pre-pr` and the PR-readiness contract use:
+Before anything is gathered or written, check the handoff's readiness (0.9.6, DEV-16 B4b; `docs/feature-approval-contract.md` § Feature QA handoff):
 
 ```
-node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/feature-review.ts" verify --root "<TARGET_ROOT>" --feature "<feature>" [--doc "<Task Breakdown path>"]
+node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/feature-qa-handoff.ts" check --root "<TARGET_ROOT>" --feature "<feature>" [--doc "<Task Breakdown path>"]
 ```
 
-It is read-only and always exits 0. Act on it before step 3:
+It is read-only, always exits 0, and needs no QA Plugin. It checks the approved planning chain, a fresh internal review without Blocking findings, every task complete, the open questions needed by the QA handoff, and — once the handoff exists — its identity, its QA contract sections and the accepted question risks it must name. Branch on `next`:
 
-| Result | Do |
+| `next` | Do |
 |---|---|
-| `status: missing` or `stale` | **Stop.** Name the `reasons`, and offer `/review-code --feature <feature>` under the Continue rule (`docs/command-handoff.md`). |
-| `status: invalid` | **Stop** and report `reasons` — with several Task Breakdowns, pass the one meant as `--doc`. |
-| `status: fresh`, `counts.blocking` above 0 | **Stop.** Blocking findings are resolved first (`/fix-review-comments <record_path>`), then the feature is reviewed again. |
-| `status: fresh`, no Blocking finding | Continue. List the record's Major findings (`majors`) in the handoff's known limitations, unchanged — they need no separate approval. |
+| `blocked` | **Stop.** Report each blocker in one line with its `route`. When the result carries `next_command`, offer it under the Continue rule (`docs/command-handoff.md`) and chain only on an explicit yes. With several Task Breakdowns, pass the one meant as `--doc`. |
+| `write` | No handoff yet: continue with step 3. |
+| `approve` | The handoff exists and can be approved: go to step 10. When its approval is `approval_stale` (the plan set, the review, the task state or the accepted risks changed), first update the handoff from the current records (steps 3–7, strategy `Update`), then go to step 10. |
+| `done` | The handoff is `ready-for-qa` and current. Report it and `qa_next_action`, then stop. |
 
-This gate adds nothing to bug work: the Bug handoff below keeps its own review checks (R5–R7) and approval exactly as they are.
+List the review's Major findings (`majors`, each with its `id`) and every accepted question risk (`accepted_questions`, with its assumption) under the handoff's Known Limitations. The Majors are acknowledged one by one in the approval (step 10); the accepted risks are named so QA knows them.
+
+This adds nothing to bug work: the Bug handoff below keeps its own checks (R1–R10) and approval exactly as they are.
 
 ## 3. Locate the Task Breakdown and read its frontmatter
 
@@ -94,7 +96,7 @@ If the store reports nothing recorded **and** no record of what was implemented 
 
 Apply the shared `mobile-testing-and-qa-handoff` skill methodology via `feature-implementer`, and have it populate `templates/qa-handoff-template.md` in full — including the i18n/RTL and accessibility check sections (citing the actual `I18N-*`/`A11Y-*` standard IDs applied during implementation, per `standards/shared/qa-handoff.md`'s `QA-A11Y-1`) and the platform-specific Build / Install / Testing Instructions section, one subsection per platform the feature touches.
 
-Populate the frontmatter from step 3: `feature`, `platform`, `device_type`, `dd_link`, `task_breakdown_link` (the breakdown resolved in step 3), `status: draft`, `generated_by: create-dev-qa-notes`, `date`. Always write `status: draft` — a human flips it to `ready-for-qa` after reviewing the notes. Do not add a `doc_schema_version`; the QA handoff is not one of the versioned kinds in `docs/planning-doc-contract.md`.
+Populate the frontmatter from step 3: `feature`, `platform`, `device_type`, `dd_link`, `task_breakdown_link` (the breakdown resolved in step 3), `status: draft`, `generated_by: create-dev-qa-notes`, `date`. Always write `status: draft`, and never any `approved_*` or `acknowledged_majors` field — `ready-for-qa` comes only from the approval in step 10. Do not add a `doc_schema_version`; the QA handoff is not one of the versioned kinds in `docs/planning-doc-contract.md`.
 
 **Write it as delimited frontmatter** — the file opens with `---`, the block closes at the next line that is exactly `---`, and `# QA Handoff` follows it. Not a fenced ` ```yaml ` block: these fields exist to be read by tooling, and a fence is document content. This is the `delimited` encoding `docs/planning-doc-contract.md` resolves first when both forms could match.
 
@@ -122,9 +124,19 @@ Add the field after `dev_plan_link` if it is absent; update its value in place i
 
 ## 9. Report
 
-Report the absolute path written, the existing-file strategy applied, and whether `qa_handoff_link` was recorded in the Task Breakdown. State that the handoff is `status: draft` and needs a human to flip it to `ready-for-qa` before QA treats it as delivered.
+Report the absolute path written, the existing-file strategy applied, and whether `qa_handoff_link` was recorded in the Task Breakdown. The handoff is `status: draft`; continue with step 10.
+
+## 10. Approve the handoff (feature)
+
+Run the readiness check of step 2a again. If `next` is `blocked`, stop and report as there. If it is `approve`, show the handoff path and `approval_request.question` **verbatim** — it names each Major finding the approval acknowledges, one by one, and the accepted question risks QA is told of — and wait for the developer's answer.
+
+Only the answer `approval_request.answer` ("Approve, as <name>", or "Reconfirm, as <name>" for a handoff marked ready-for-qa before 0.9.6) approves. On it, run `approval_request.command` exactly as given, with `<your name>` replaced by the name from the answer — one simple command, every path literal, one `--ack-major` per Major finding. It takes the feature lock, re-checks every precondition, and writes `status: ready-for-qa`, `approved_by`, `approved_fingerprint`, `approved_upstream` and `acknowledged_majors`. Report a refusal verbatim, with its route. Any other answer leaves the handoff a draft; rerunning `/create-dev-qa-notes <feature>` returns here without rewriting it.
+
+Then report the handoff path, its status, and `qa_next_action` — run by QA with the QA team's own plugin (`qa_next_action_owner: "qa"`); the developer runs nothing there and this plugin never registers a build. Never edit `status` or any `approved_*` field by hand: a hand-set `ready-for-qa` verifies as not approved. Any later change to the handoff, the plan set, the review, the task state or the accepted risks makes the approval stale (`feature-qa-handoff.ts verify`).
 
 ## Bug handoff (`bug:<bug_key>`)
+
+**Decision calls** (`docs/command-handoff.md` § *Bug Flow decision calls*): run each decision call below exactly as written, as its own Bash command — the script named by `${CLAUDE_PLUGIN_ROOT}` (or the absolute path it stands for), never through a shell variable, wrapper, script, `eval` or substitution, and never joined to another decision.
 
 Without a `bug:` prefix, nothing in this section applies: the feature handoff above is the whole command, unchanged. With `bug:<bug_key>`, §2 still resolves `TARGET_ROOT`, and this section replaces §1 and §3–§9. The handoff is `docs/qa/bug-<bug_key>-qa-handoff.md` (`templates/qa-bug-handoff-template.md`, contract in `docs/bug-work-plan-contract.md` § *QA handoff*). It is generated and approved only through `scripts/qa-handoff-gate.ts`.
 

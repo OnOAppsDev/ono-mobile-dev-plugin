@@ -23,7 +23,9 @@ repo_knowledge_freshness: # fresh | stale-head | stale-artifacts | unknown | nul
 repo_knowledge_reused: # categories reused from canonical knowledge, or none
 repo_knowledge_derived: # categories derived live for this feature, or none
 author: # the relevant platform architect / human author
-status: proposed # proposed | approved
+status: proposed # proposed | approved — set to approved only by the approval helper, with the two keys below (0.9.6)
+approved_by: null # written only by the approval helper (work-approval.ts approve), from the developer's answer to the Feature Flow's approval question — never by hand. docs/feature-approval-contract.md
+approved_fingerprint: null # the content fingerprint the developer approved; written with approved_by — never by hand. Any change to the approved content makes it stale
 date: # YYYY-MM-DD
 ```
 
@@ -64,5 +66,5 @@ Project Knowledge Context — what the repository already knows about the change
 <!-- Anything uncertain, any assumption that needs a human decision before /dev-design-start turns this into a Detailed Design. Do not silently resolve these. -->
 ## Open Questions & Risks
 
-<!-- Flip to `approved` once a human has reviewed the above. /dev-design-start reads only an approved feature analysis. -->
+<!-- Approval is the developer's answer to the Feature Flow's approval question; the approval helper records it (status, approved_by, approved_fingerprint) — nobody edits those by hand. /dev-design-start reads only an approved feature analysis. -->
 ## Approval

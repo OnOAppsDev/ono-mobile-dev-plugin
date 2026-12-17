@@ -19,6 +19,10 @@ Validate that the app is ready to ship version `$ARGUMENTS`.
    - Optionally the release build per surface as QA names it (`--release-build=<surface>=<qa-build-id>`), so QA's candidate builds can be compared.
    - Run `node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/qa-release-gate.ts" --readiness <path>… --feature <id>… --bug <id>… [--release-build <surface>=<build>]…` and read its JSON. `no_go` → a blocking gap listing every `blockers[]` entry; `pass_with_exceptions` → passes, but every exception and known issue goes into the checklist and the final Go stays a human decision; `pass` → the QA gate is met. `build_consistency: unverified` is surfaced as an unverifiable item. `QA_READINESS_OUTDATED` means QA must re-render and re-sign; `QA_ARTIFACT_TAMPERED` means the artifact was edited after rendering — never fix it by hand, ask QA to re-render it. Put `qa_section_markdown` into the checklist's QA Readiness (QA-owned) section verbatim.
    - QA's `release_notes_input` feeds the changelog (`REL-VERSION-2`) as input only — the release's own contents, version and notes stay authoritative, and anything QA lists outside the contents is left out.
+   - **Open questions gate (features only).** Run `node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/feature-release-gate.ts" --root <repo root> --feature <id>…`, once, with every `--feature` of the release contents. Skip it for a bug-fix-only release. Read its JSON:
+     - `no_go` → a blocking no-go listing every `blockers[]` entry (feature, code, question). Route each one: answer it (`feature-questions.ts answer`, then incorporate the answer token in the document it changes and re-approve that document), or have a human accept the risk (`feature-questions.ts accept`).
+     - `pass` → no open question blocks the release.
+     - Never waive a blocker yourself, and never edit the questions file by hand.
 6. Walk and populate `templates/release-checklist-template.md` in full, including the platform-specific release-validation section.
 7. Produce a final go/no-go verdict.
 

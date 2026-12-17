@@ -36,6 +36,7 @@ import { normalizeBug, externalUrlProblem } from "./bug-intake.ts";
 import { saveSnapshot, readSnapshot } from "./bug-evidence.ts";
 import { describe as prDescribe } from "./pr-readiness.ts";
 import { validateBugWorkPlan } from "./bug-work-plan.ts";
+import { ambiguousCriteria } from "./analyze-bug.ts";
 
 const HERE = import.meta.dirname ?? __dirname;
 const REPO_ROOT = dirname(HERE);
@@ -94,6 +95,16 @@ try {
     check("C-11 completion accepts the whole enumeration recorded as one criterion", whole === null, String(whole));
     const frag = bugCompletionProblem({ acceptanceCriteria: [{ criterion: REPRO_ENUM.split(";")[0], met: true }, { criterion: "T1's test passes", met: true }] } as any, row);
     check("C-12 …and refuses a fragment cut at the inner `;` (the old split) as rewritten", frag !== null && /missing, unmet or rewritten/.test(frag), String(frag));
+    // DEV-27.1 (0.9.6): the refusal names the whole expected list, as split, so recovery never needs the plan re-read.
+    check("C-13 the refusal lists every criterion of the row, numbered, exactly as the plugin splits them", frag !== null && frag.includes(`The row's criteria, as the plugin splits them (record each one verbatim): 1. "${REPRO_ENUM}"; 2. "T1's test passes".`), String(frag));
+    const plain = bugCompletionProblem({ acceptanceCriteria: [{ criterion: "A works; B works", met: true }] } as any, { "acceptance criteria": "A works; B works" });
+    check("C-14 a prose `;` still separates (no silent reinterpretation): the unsplit cell is refused, and the refusal shows the two criteria to record", plain !== null && /1\. "A works"; 2\. "B works"/.test(plain), String(plain));
+    const deferred = bugCompletionProblem({ acceptanceCriteria: [{ criterion: "A works", met: false, status: "deferred_to_cycle_verification" }, { criterion: "B works", met: false, status: "deferred_to_cycle_verification" }] } as any, { "acceptance criteria": "A works; B works" });
+    check("C-14 deferring the split criteria to cycle verification stays the existing, explicit route (never met)", deferred === null, String(deferred));
+    const table = (cells: Record<string, string>) => `| id | description | platform | files touched | depends-on | size | acceptance criteria |\n|---|---|---|---|---|---|---|\n${Object.entries(cells).map(([id, c]) => `| ${id} | d | android | \`a/b/c.kt\` | — | S | ${c} |`).join("\n")}\n`;
+    const amb = ambiguousCriteria(table({ T1: "A works; B works", T2: "A works<br>B works; C", T3: `${REPRO_ENUM}`, T4: "Works (fast; cached)", T5: "One criterion" }), ["T1", "T2", "T3", "T4", "T5"]);
+    check("C-15 /analyze-bug's check warns about a criteria cell with a top-level `;` and no <br> (CRITERIA_SEMICOLON_AMBIGUOUS), naming how it is read", amb.length === 1 && amb[0].task === "T1" && amb[0].code === "CRITERIA_SEMICOLON_AMBIGUOUS" && JSON.stringify(amb[0].criteria) === '["A works","B works"]' && /separate criteria with <br>/.test(amb[0].message), JSON.stringify(amb));
+    check("C-16 no warning for a <br>-separated cell, a `;` inside parentheses or an enumeration, or one criterion (previous formats unchanged)", !amb.some((w) => w.task !== "T1"));
   }
 
   /* ── DEV-26: the non-goals block ─────────────────────────────────── */
@@ -125,6 +136,41 @@ try {
     check("D-4 deferred, but the passed verification is another cycle's or another bug's → not verified yet", /not verified yet/.test(L({ met: false, status: "deferred_to_cycle_verification" }, cyc("passed", W, 2))) && /not verified yet/.test(L({ met: false, status: "deferred_to_cycle_verification" }, cyc("passed", "bug:OTHER"))));
     check("D-5 genuinely unmet → not met", L({ met: false }, cyc("passed")) === "not met" && L({ met: false, status: "failed" }, cyc("passed")) === "not met");
     check("D-6 anything else is unresolved — never met", /^unresolved/.test(L({ met: "yes" }, cyc("passed"))) && /^unresolved/.test(L({ met: true, status: "deferred_to_cycle_verification" }, cyc("passed"))) && /^unresolved/.test(L({}, cyc("passed"))));
+  }
+
+  /* ── DEV-27.1 representative regression (owner decision 2026-12-16) ─────────────────────────
+   * The original field plan was never obtained. This reproduces the REPORTED behaviour with a
+   * representative criterion — a person-verified UI condition written as one prose sentence joined by
+   * a plain ";" — not the field case itself; no exact reproduction is claimed. */
+  {
+    const SENTENCE = "The About screen lists the system details; the list items keep their spacing and alignment";
+    const PARTS = ["The About screen lists the system details", "the list items keep their spacing and alignment"];
+    const root = join(TMP, "repo-dev-27-1");
+    const p = join(root, "docs/bugs/BUG-43/bug-work-plan.md");
+    mkdirSync(dirname(p), { recursive: true });
+    mkdirSync(join(root, dirname(TEST)), { recursive: true });
+    mkdirSync(join(root, dirname(MAIN)), { recursive: true });
+    writeFileSync(join(root, MAIN), "fun total() = 0\n");
+    writeFileSync(join(root, TEST), "// tests\n");
+    const plan = PLAN.replace("| S | The test fails on the current code for the documented reproduction |", `| S | ${SENTENCE} |`);
+    writeFileSync(p, plan);
+    approveThroughHistory(p);
+    git(root, "init", "-q", "-b", "fix/bug");
+    git(root, "config", "user.email", "t@t");
+    git(root, "config", "user.name", "t");
+    git(root, "add", "-A");
+    git(root, "commit", "-qm", "plan");
+    const warn = ambiguousCriteria(readFileSync(p, "utf-8"), ["T1", "T2"]);
+    check("R27-1 representative: /analyze-bug's check warns that T1's prose sentence is read as two criteria, before anything is implemented", warn.some((w) => w.task === "T1" && JSON.stringify(w.criteria) === JSON.stringify(PARTS)), JSON.stringify(warn));
+    writeFileSync(join(root, TEST), "// tests\n@Test fun aboutScreen() {}\n");
+    const dt = { framework: "junit", required: true, testsChanged: [TEST], justification: null, runs: [{ command: CMD, result: "pass" }], notRunReason: null };
+    writeTaskState(root, W, "T1", "in-progress", { platform: "android" } as any, p, { mode: "start" });
+    const base = { platform: "android", filesChanged: [TEST], standardIds: [], validation: [{ command: CMD, result: "pass" }], developerTesting: dt, deviations: [], blockers: [] };
+    const whole = writeTaskState(root, W, "T1", "complete", { ...base, acceptanceCriteria: [{ criterion: SENTENCE, met: true }] } as any, p);
+    check("R27-2 representative: the sentence recorded whole is refused (no silent reinterpretation, no completion without evidence)", whole.status !== "written", JSON.stringify(whole).slice(0, 300));
+    check("R27-2 …and the refusal names both criteria exactly as split, so recovery needs no re-read of the plan", PARTS.every((c, i) => String(whole.summary ?? whole.reason ?? JSON.stringify(whole)).includes(`${i + 1}. "${c}"`)), String(whole.summary ?? "").slice(0, 400));
+    const deferred = writeTaskState(root, W, "T1", "complete", { ...base, acceptanceCriteria: PARTS.map((criterion) => ({ criterion, met: false, status: "deferred_to_cycle_verification" })) } as any, p);
+    check("R27-3 representative: deferring both parts to cycle verification is accepted only as explicit deferral (never met) — whether that is legitimate stays a person's judgement at /verify-fix-cycle", deferred.status === "written", JSON.stringify(deferred).slice(0, 300));
   }
 
   /* ── end to end: a deferred reproduction criterion, nested non-goals, the QA-side owner ── */

@@ -14,7 +14,9 @@ design_reference: # the non-Figma design reference (URL, file path, document loc
 figma_link: # the Figma URL when design_reference_type is `figma`, otherwise null — carried over from the DD / Dev Plan
 platform: # react-native | ios | android | react — exactly one confirmed platform, carried over from the DD, not re-detected. Never mixed; every row carries this same platform.
 device_type: # mobile | tv — carried over from the DD, not re-detected. No "mixed". Applies to the whole breakdown; a task-level device-type split is out of scope here (handle later as an explicit task-level requirement).
-status: draft # draft | approved — mirrors the Dev Plan's approval; /implement-task refuses to run against a breakdown still in draft
+status: draft # draft | approved — approved together with the Dev Plan, as one set, only by the approval helper (0.9.6); /implement-task refuses to run against a breakdown that is not approved
+approved_by: null # written only by the approval helper (work-approval.ts approve), from the developer's answer to the Feature Flow's approval question — never by hand. docs/feature-approval-contract.md
+approved_fingerprint: null # the content fingerprint the developer approved; written with approved_by — never by hand. Any change to the approved content makes it stale
 date: # YYYY-MM-DD
 ```
 
