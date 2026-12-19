@@ -277,6 +277,12 @@ for (const [name, cmd, exp] of cases) check(name, got(cmd, rootFor(name)) === ex
   for (const b of ["main", "master"]) check(`F7 git push origin ${b}: never allowed, even when ready names it`, decide(`git push origin ${b}`, R, { cwd: "/t", readyState: () => ({ ...onMain(), branch: b }) })?.decision !== "allow");
 }
 
+// R4: the feature's ready decision says what it authorises (a live run showed "Approve the plan").
+{
+  const r = decide('node --no-warnings "/X/plug/scripts/work-approval.ts" approve "/t/docs/qa/f-qa-handoff.md" --kind feature-qa-handoff --by "A B a@b.c" --fingerprint sha256:aa', R, {});
+  check("F8 the feature QA handoff prompt names the ready decision and the delivery it authorises", r?.decision === "ask" && r.reason.includes("Hand the feature to QA (ready for PR)") && r.reason.includes("draft PR") && !r.reason.includes("Approve the plan"), r?.reason);
+}
+
 // R4 (R1-F6): no prompt, no decision — bypassPermissions and dontAsk deny a decision call; default,
 // auto, plan and an absent mode ask. Routine calls and delivery are unaffected.
 {

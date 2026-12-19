@@ -204,12 +204,16 @@ function summary(call, extra = []) {
   const lines = [];
   const both = call.script === "edit-approval" && call.verb === "approve" && f["plan-fingerprint"];
   const planning = call.script === "work-approval" && call.verb === "approve" && one("kind") === "feature-planning";
+  // 0.9.7 R4: the feature's ready decision names what it authorises (R3 delivery), as the bug's does.
+  const featureReady = call.script === "work-approval" && call.verb === "approve" && one("kind") === "feature-qa-handoff";
   const what = both
     ? "Approve the plan and its fix cycle: code edits inside the plan's scope, then tests, review, and at ready one commit, a push and a draft PR"
-    : planning
+    : featureReady
+      ? "Hand the feature to QA (ready for PR): then one commit, a push of the feature branch and a draft PR"
+      : planning
       ? "Approve the feature's planning as one decision (Feature Analysis, Detailed Design, Dev Plan and Task Breakdown): implementing every task, with code edits inside each task's files, then tests and review"
       : WHAT[`${call.script} ${call.verb}`] ?? `Record a decision (${call.script} ${call.verb})`;
-  const kind = planning ? "" : one("kind");
+  const kind = planning || featureReady ? "" : one("kind");
   lines.push(`ONO DECISION — ${what}${kind ? ` (${kind})` : ""}${pos[0] ? ` for ${pos[0]}` : ""}`);
   const fp = one("plan-fingerprint") || one("fingerprint") || one("expect");
   if (fp) lines.push(`Bound to exactly the content shown to you (${fp.slice(0, 19)}…): if it changes, nothing is recorded.`);

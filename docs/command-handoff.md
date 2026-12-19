@@ -73,7 +73,7 @@ Recovery inside a task follows `skills/platform-implementation`: continue while 
 
 **No needless prompts.** Each plugin helper call is its own Bash command, in the simple form (the `confirm-decision-calls` hook lets routine ones through without a prompt), never joined to another command. Repository files are read with the Read, Grep and Glob tools.
 
-**Tool discipline in subagents.** Every Bug Flow subagent prompt (planning, implementation, review) carries the same rule, so delegated work stays free of prompts too: read and search files with the Read, Grep and Glob tools, never shell `cat`, `grep`, `ls` or `cd … &&`; run each shell command as its own Bash call, never joined with `;`, `&&` or `|`; never evaluate inline code (`node -e`, `python -c`) or create scratch files outside the repository; prove behaviour with the repository's own test command instead. The shared agents themselves are unchanged.
+**Tool discipline in subagents.** Every Bug Flow subagent prompt (planning, implementation, review) carries the same rule, so delegated work stays free of prompts too: read and search files with the Read, Grep and Glob tools, never shell `cat`, `grep`, `ls` or `cd … &&`; run each shell command as its own Bash call, never joined with `;`, `&&` or `|`; change files with the Write and Edit tools; never evaluate inline code (`node -e`, `python -c`, or an interpreter heredoc such as `python3 - <<EOF`) or create scratch files outside the repository; prove behaviour with the repository's own test command instead. The shared agents themselves are unchanged.
 
 **Output.** One line per finished step; a final summary of at most 8 lines (status, what changed, tests, review, the decision needed or the PR). Detail stays in the files the helpers write.
 

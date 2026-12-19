@@ -5,7 +5,8 @@
 # Fail closed: when the guard can't run, a command that names a decision helper is asked.
 set -uo pipefail
 payload="$(cat)"
-case "${BASH_SOURCE[0]}" in */*) hook_dir="${BASH_SOURCE[0]%/*}" ;; *) hook_dir="." ;; esac
+# A Windows path may use backslashes only (0.9.7 R4): split at the last / or \.
+case "${BASH_SOURCE[0]}" in */*|*\\*) hook_dir="${BASH_SOURCE[0]%[/\\]*}" ;; *) hook_dir="." ;; esac
 root="${CLAUDE_PLUGIN_ROOT:-$hook_dir/..}"
 if out="$(printf '%s' "$payload" | node "$hook_dir/lib/decision-call-guard.mjs" hook "$root" 2>/dev/null)" && [ -n "$out" ]; then
   printf '%s\n' "$out"

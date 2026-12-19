@@ -381,7 +381,8 @@ try {
       // 2026-12-07, 0.9.5 DEV-23 — re-pinned on purpose: one added paragraph says a validation checkpoint's `evidence` is an existing file, never a description, with `summary` for text and the immediate retry; nothing else in §7a moved.
       "7a. Record `in-progress` before handing off": "026286d63924b20aa00f3872fbd21b18c0a13d51bb04cd6b344c40db218322b4",
       // 2026-12-19, 0.9.7 R2 — re-pinned on purpose: the feature implementer's resolved inputs also carry the tool discipline of § Autonomous Feature Flow (no needless prompts); nothing else changed.
-      "8. Pass explicit resolved context to the selected agent + skill": "813f40fea9cb062c69bbb5c98f9487149e381bed88720fdeeea6eaed63ca5c9c",
+      // 2026-12-19, 0.9.7 R4 — re-pinned on purpose (owner-authorised final validation): the tool discipline in the implementer's inputs also names Write/Edit for changes and forbids an interpreter heredoc (python3 - <<EOF), after a live run raised two inline-code prompts; nothing else changed.
+      "8. Pass explicit resolved context to the selected agent + skill": "8775ab5d236a8894b1f6af3243eb76b1cfeaed1491176d5860eb92256735329d",
       "9. Scope: exactly one task": "ca5739ca52f37ea85acdef8b7f742eed9cf8baedca10adebdef0981ac764e1e6",
       // 0.8.0 Feature Flow continuity: §10 ends with the feature next step from feature-flow.ts — re-pinned on purpose.
       // 2026-12-07, 0.9.5 DEV-23 — re-pinned on purpose: one sentence on evidence-related reruns and legacy warnings, and one line saying the accessibility check's free-text `evidence` is a different, unchanged field.

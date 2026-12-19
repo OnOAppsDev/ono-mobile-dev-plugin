@@ -380,14 +380,16 @@ try {
     // pinned byte for byte to its pre-B4b content (372a4625…, = body.slice(12510) of the previous pin).
     // 2026-12-19, 0.9.7 R3 — re-pinned on purpose (owner decision REQ-097-DEL): §2a `done` goes on to delivery, §10 is the ready decision as one native confirmation (no typed name), and §11 delivers (one commit, push, draft PR) exactly as the bug section does; the bug section is unchanged.
     const split = body.indexOf("\n## Bug handoff");
-    check("1 the feature command body is byte-identical, first", sha(body.slice(0, split)) === "46f4eff9cb343d214560159e2651f217cc293a944949d44426e6faf200e88641");
+    // 2026-12-19, 0.9.7 R4 — re-pinned on purpose (owner-authorised final validation, R1-F3): the 8-line report gets a fixed line template (PR, Changed, Tests, Review, Not verified, Next) after a live run ended with ~25 lines; nothing else changed.
+    check("1 the feature command body is byte-identical, first", sha(body.slice(0, split)) === "e493fea3155492ad8b1680197f3dfe5f26e98c3be3f062dd5f996e2bbf8b304a");
     const bug = body.slice(split);
     // 2026-12-16, 0.9.6 DEV-44 — the bug section gains exactly one paragraph, the decision-call rule (bug-decision-calls.test.ts RULE,
     // pinned there verbatim); without it the section is still its pre-B4b content byte for byte.
+    // 2026-12-19, 0.9.7 R4 — re-pinned on purpose (R1-F3): step 7's 8-line report gets the same fixed line template; nothing else changed.
     // 2026-12-18, 0.9.7 R1 — re-pinned on purpose (owner-approved: one native confirmation per decision, autonomous Bug Flow):
     // steps 4–7 present the ready decision, make the decision call at once (no chat question, --by the git identity), then deliver
     // (one commit, push, draft PR) as authorised in advance. Pinned below by "R1 …" checks; the DEV-44 rule is unchanged.
-    check("1 the bug section is byte-identical to its 0.9.7 R1 content, apart from the DEV-44 decision-call rule", bug.includes(`\n${DECISION_RULE}\n`) && sha(bug.replace(`\n${DECISION_RULE}\n`, "")) === "febc9ff1a32353e2d552274757302ece4bc135f5207063ceffddb8c7ca6fda5e", sha(bug.replace(`\n${DECISION_RULE}\n`, "")));
+    check("1 the bug section is byte-identical to its 0.9.7 R1 content, apart from the DEV-44 decision-call rule", bug.includes(`\n${DECISION_RULE}\n`) && sha(bug.replace(`\n${DECISION_RULE}\n`, "")) === "3a679c59610bc478996845fd236831ca8666b502397c9db7b3c4ae17a1bcd3d4", sha(bug.replace(`\n${DECISION_RULE}\n`, "")));
     check("1 the bug section applies only to bug:<bug_key>", /^\n## Bug handoff \(`bug:<bug_key>`\)\n/.test(bug) && /Without a `bug:` prefix, nothing in this section applies/.test(bug));
     check("argument-hint documents the bug form", /^argument-hint: .*bug:<bug_key>/m.test(cmd));
     for (const s of ['scripts/qa-handoff-gate.ts" check bug:<bug_key>', 'scripts/qa-handoff-gate.ts" generate bug:<bug_key>', 'scripts/qa-handoff-gate.ts" approve bug:<bug_key>']) check(`the bug section runs ${s.split('" ')[1].split(" ")[0]}`, bug.includes(s));

@@ -285,7 +285,7 @@ Then fill the six `repo_knowledge_*` frontmatter fields exactly as the `repo-kno
 
 ## 7. Analyze: root cause, fix design, verification, tasks
 
-The analysis runs in the planning subagent, the existing `feature-architect` agent. Run it through the Agent tool with `subagent_type` set to `start`'s `planner.subagent_type`, verbatim. Never analyse or plan in this conversation. Every Bug Flow subagent prompt carries the **tool discipline** of `docs/command-handoff.md` § Autonomous Bug Flow (Read/Grep/Glob for files, one shell command per Bash call, no inline `node -e`, no scratch files outside the repository). It applies the shared `platform-planning` methodology against exactly one planning lane, resolved from the confirmed platform and never re-detected:
+The analysis runs in the planning subagent, the existing `feature-architect` agent. Run it through the Agent tool with `subagent_type` set to `start`'s `planner.subagent_type`, verbatim. Never analyse or plan in this conversation. Every Bug Flow subagent prompt carries the **tool discipline** of `docs/command-handoff.md` § Autonomous Bug Flow (Read/Grep/Glob to read files and Write/Edit to change them, one shell command per Bash call, no inline code — `node -e`, `python -c` or an interpreter heredoc such as `python3 - <<EOF` — and no scratch files outside the repository). It applies the shared `platform-planning` methodology against exactly one planning lane, resolved from the confirmed platform and never re-detected:
 
 | Confirmed `platform` | Agent | Shared methodology | Planning lane | Status |
 |---|---|---|---|---|

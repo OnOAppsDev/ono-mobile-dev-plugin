@@ -145,7 +145,7 @@ Never edit `status` or any `approved_*` field by hand: a hand-set `ready-for-qa`
 
 With the Platform Guardian installed, its own confirmations on the commit and the push still apply (one prompt each). That is its enforcement, unchanged. The plugin's `confirm-decision-calls` hook lets exactly these forms through without another prompt only after a current ready decision: the feature QA handoff `ready-for-qa` and current (`feature-qa-handoff.ts check` → `done`). The push and the draft PR also need `ready_for_pr: true`.
 
-**Report, in at most 8 lines:** the PR (or its compare link), the handoff path and status, tests, review, and `qa_next_action`. QA runs it with the QA team's own plugin (`qa_next_action_owner: "qa"`); this plugin never registers a build, never merges and never releases.
+**Report, in at most 8 lines:** the PR (or its compare link), the handoff path and status, tests, review, and `qa_next_action`. Use exactly these lines and nothing else — no headings, no sub-bullets, no list of uncommitted files: `PR:` the link · `Changed:` one sentence · `Tests:` the runs and results · `Review:` the counts · `Not verified:` one line, the detail stays in the handoff · `Next:` the QA next action (R1-F3). QA runs it with the QA team's own plugin (`qa_next_action_owner: "qa"`); this plugin never registers a build, never merges and never releases.
 
 ## Bug handoff (`bug:<bug_key>`)
 
@@ -197,6 +197,6 @@ Without a `bug:` prefix, nothing in this section applies: the feature handoff ab
    5. **Draft PR:** write `pr_metadata.description_markdown` to a file outside the repository, then `gh pr create --draft --base "<base>" --title "fix(<bug_key>): <summary>" --body-file "<file>"`. When `gh` is unavailable, show the description and the compare link instead; the developer opens it.
 
    With the Platform Guardian installed, its own confirmations on the commit and the push still apply (one prompt each). That is its enforcement, unchanged. The plugin's `confirm-decision-calls` hook lets exactly these forms through without another prompt only after a current ready decision: QA handoff `ready-for-qa` and current. The push and the draft PR also need `ready_for_pr: true`.
-7. **Report, in at most 8 lines:** the PR (or its compare link), the handoff path and status, tests, review, and the QA next action: for example `/register-build <build-id> --fixes bug:<qa_bug_id> --surfaces …`, run by QA with the QA team's own plugin once CI produces the build.
+7. **Report, in at most 8 lines:** the PR (or its compare link), the handoff path and status, tests, review, and the QA next action: for example `/register-build <build-id> --fixes bug:<qa_bug_id> --surfaces …`, run by QA with the QA team's own plugin once CI produces the build. Use exactly these lines and nothing else — no headings, no sub-bullets, no list of uncommitted files: `PR:` the link · `Changed:` one sentence · `Tests:` the runs and results · `Review:` the counts · `Not verified:` one line, the detail stays in the handoff · `Next:` the QA next action (R1-F3).
 
    Never edit `status` or any `approved_*` field by hand. This command never registers a build, never writes task state, the plan or the review record, never merges and never releases.
