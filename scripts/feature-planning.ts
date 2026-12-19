@@ -17,8 +17,12 @@
 import { fingerprintBody } from "./migrate-planning-doc.ts";
 import { matchesSomeLineEndingForm } from "./line-endings.ts";
 import { chainStatus } from "./task-resume.ts";
-import { type FeatureDoc, type ResolvedFeatureDocs } from "./feature-docs.ts";
-import { type FeatureApprovalKind } from "./feature-approval.ts";
+import { resolveFeatureDocs, type FeatureDoc, type ResolvedFeatureDocs } from "./feature-docs.ts";
+import { approvalRequest, approveFeature, contentFingerprint, resolveRoot, WORK_APPROVAL_SCRIPT, type ApprovalRequest, type FeatureApprovalKind } from "./feature-approval.ts";
+import { FEATURE_SLUG, withFeatureLock } from "./lifecycle-lock.ts";
+import { readFrontmatter } from "./task-resume.ts";
+import { existsSync, readFileSync, realpathSync } from "fs";
+import { relative, resolve, sep } from "path";
 
 export type PlanningStep =
   | { state: "analysis-missing" }
@@ -51,4 +55,111 @@ export function planningStep(r: ResolvedFeatureDocs): PlanningStep {
     return { state: "waiting", kind: "feature-plan", primary: r.tb, docs: [r.tb, r.devPlan].filter((d): d is FeatureDoc => d !== null) };
   }
   return { state: "complete" };
+}
+
+/* ------------------------------------------------------- 0.9.7 R2: one planning approval */
+
+/**
+ * One planning approval (0.9.7 R2; reassessment row 3). The Feature Analysis, the Detailed Design and the
+ * Dev Plan + Task Breakdown are written as drafts first and approved together, by one decision of the
+ * developer — one native confirmation. Nothing about each document's approval changes: each is still
+ * approved by approveFeature, bound to its own content fingerprint, upstream first. The decision is bound
+ * to the plan set's content fingerprint, which already binds the Design's content, which binds the
+ * Analysis's (contentFingerprint's `upstream`), so a change to any of them after it was presented
+ * approves nothing.
+ *
+ * The set is offered only when it is clean: every document present and current against its upstream,
+ * at least two of them waiting for a first approval (mode "approve" — never a reconfirmation, a stale
+ * re-approval, a partial set, a migration or a consistency assessment), and no open question gating
+ * any of them. Anything else keeps the 0.9.6 one-document-at-a-time path, unchanged.
+ */
+export interface PlanningSet {
+  feature: string;
+  fingerprint: string;
+  pending: Array<{ kind: FeatureApprovalKind; doc: FeatureDoc; request: ApprovalRequest }>;
+}
+
+export function planningSet(r: ResolvedFeatureDocs): PlanningSet | null {
+  if (r.fa === null || r.dd === null || r.tb === null) return null;
+  const ddSrc = r.dd.fm.source_fingerprint ?? null;
+  if (ddSrc !== null && ddSrc !== fingerprintBody(r.fa.buf) && !matchesSomeLineEndingForm(ddSrc, r.fa.buf, fingerprintBody)) return null;
+  if (chainStatus(r.root, r.tb.abs).earliestStale !== null) return null;
+  const wanted: Array<{ kind: FeatureApprovalKind; doc: FeatureDoc; pending: boolean }> = [
+    { kind: "feature-analysis", doc: r.fa, pending: !r.fa.approved },
+    { kind: "dd", doc: r.dd, pending: !r.dd.approved },
+    { kind: "feature-plan", doc: r.tb, pending: !r.tb.approved || (r.devPlan !== null && !r.devPlan.approved) },
+  ];
+  const pending: PlanningSet["pending"] = [];
+  for (const w of wanted.filter((x) => x.pending)) {
+    let request: ApprovalRequest | null = null;
+    try {
+      request = approvalRequest(r.root, w.kind, w.doc.abs);
+    } catch {
+      return null;
+    }
+    if (request === null || request.command === null || request.mode !== "approve" || request.migrate_first?.length || !request.consistency.ok || !request.questions_gate.ok) return null;
+    pending.push({ kind: w.kind, doc: w.doc, request });
+  }
+  if (pending.length < 2 || pending[pending.length - 1].kind !== "feature-plan") return null;
+  const c = contentFingerprint(r.root, "feature-plan", r.tb.abs);
+  if (!c.ok) return null;
+  return { feature: r.feature, fingerprint: c.fingerprint, pending };
+}
+
+const NAMES: Record<string, string> = { "feature-analysis": "Feature Analysis", dd: "Detailed Design", "feature-plan": "Dev Plan and Task Breakdown" };
+
+/** The approval request for a clean planning set — the same shape as a single document's, kind `feature-planning`. */
+export function planningSetRequest(set: PlanningSet): Record<string, any> {
+  const tb = set.pending[set.pending.length - 1].doc.abs.split(sep).join("/");
+  const documents = set.pending.flatMap((p) => p.request.documents);
+  const names = set.pending.map((p) => NAMES[p.kind]).join(", the ");
+  const questions = set.pending.flatMap((p) => p.request.questions ?? []);
+  return {
+    kind: "feature-planning",
+    feature: set.feature,
+    mode: "approve",
+    approval_status: "draft",
+    approval_fingerprint: set.fingerprint,
+    documents,
+    question: `The planning for "${set.feature}" is ready for your review — the ${names}: ${documents.map((d) => d.path).join(", ")}. Do you approve them, as they stand, as one decision? It also authorises implementing every task in the plan, with code edits inside each task's files allowed without asking again.`,
+    answer: "Approve",
+    command: /["$`\\\r\n%!]/.test(WORK_APPROVAL_SCRIPT + tb) ? null : `node --no-warnings "${WORK_APPROVAL_SCRIPT}" approve "${tb}" --kind feature-planning --by "<your name>" --fingerprint ${set.fingerprint}`,
+    questions,
+    questions_gate: { ok: true, file: null, reasons: [] },
+    consistency: { ok: true },
+  };
+}
+
+/**
+ * `work-approval.ts approve <task breakdown> --kind feature-planning --by <label> --fingerprint <plan set>`:
+ * the developer's one planning decision. Under the feature's lock: the set is resolved again, must still be
+ * clean, and its fingerprint must be the one presented; then each pending document is approved in flow
+ * order by approveFeature (its own checks, its own fingerprint). Nothing is approved on any refusal before
+ * the first write; a refusal after it names what was approved — all of it inside the developer's decision.
+ */
+export function approvePlanningSet(path: string, options: { by?: string; fingerprint?: string; root?: string }): Record<string, any> {
+  const refuse = (code: string, reason: string, extra: Record<string, unknown> = {}) => ({ ok: false, outcome: "REFUSED", code, reason, ...extra });
+  const abs = resolve(path);
+  if (!existsSync(abs)) return refuse("UNREADABLE", `file not found: ${path}`);
+  const root = resolveRoot(abs, options.root);
+  if (root === null) return refuse("ROOT_UNRESOLVED", `${path} is not inside a Git repository and no --root was given`);
+  const slug = readFrontmatter(readFileSync(abs))?.feature ?? null;
+  if (slug === null || !FEATURE_SLUG.test(slug)) return refuse("FEATURE_INVALID", "the Task Breakdown names no feature — nothing was approved");
+  const r = withFeatureLock(root, slug, "work-approval approve", () => {
+    const docs = resolveFeatureDocs(root, slug, relative(realpathSync.native(root), realpathSync.native(abs)).split(sep).join("/"));
+    if (!docs.ok) return refuse(docs.outcome, `${docs.reason} — nothing was approved`);
+    if (docs.tb === null || realpathSync.native(docs.tb.abs) !== realpathSync.native(abs)) return refuse("NOT_THE_BREAKDOWN", `${path} is not the Task Breakdown feature "${slug}" resolves to — nothing was approved`);
+    const set = planningSet(docs);
+    if (set === null) return refuse("PLANNING_SET_UNAVAILABLE", "the planning documents are not a clean set waiting for one approval (one is missing, stale, already approved alone, or needs a migration, an assessment or an answer first) — run feature-flow.ts status and follow it; nothing was approved");
+    if (options.fingerprint !== set.fingerprint) return refuse("FINGERPRINT_MISMATCH", `the planning documents are not the content that was presented: their fingerprint is ${set.fingerprint}, not ${options.fingerprint ?? "(none)"} — present them again and ask again; nothing was approved`, { approval_fingerprint: set.fingerprint });
+    const approved: string[] = [];
+    for (const p of set.pending) {
+      const fp = p.kind === "feature-plan" ? set.fingerprint : p.request.approval_fingerprint;
+      const one = approveFeature(root, p.kind, p.doc.abs, { by: options.by, fingerprint: fp, feature: slug });
+      if (one.ok !== true) return { ...refuse(String(one.code ?? one.outcome ?? "REFUSED"), `${one.reason ?? "refused"} — ${approved.length ? `approved before the refusal: ${approved.join(", ")}` : "nothing was approved"}`), approved };
+      approved.push(p.doc.rel);
+    }
+    return { ok: true, outcome: "PLANNING_APPROVED", feature: slug, approval_fingerprint: set.fingerprint, approved, approved_by: options.by };
+  });
+  return r as Record<string, any>;
 }

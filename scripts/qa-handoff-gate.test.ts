@@ -378,19 +378,29 @@ try {
     // 2026-12-16, 0.9.6 DEV-16 B4b — re-pinned on purpose: §2a becomes the handoff readiness check (feature-qa-handoff.ts check),
     // §5/§9 no longer tell a human to flip the status, §10 asks for the approval. Split at the bug heading; the bug section is
     // pinned byte for byte to its pre-B4b content (372a4625…, = body.slice(12510) of the previous pin).
+    // 2026-12-19, 0.9.7 R3 — re-pinned on purpose (owner decision REQ-097-DEL): §2a `done` goes on to delivery, §10 is the ready decision as one native confirmation (no typed name), and §11 delivers (one commit, push, draft PR) exactly as the bug section does; the bug section is unchanged.
     const split = body.indexOf("\n## Bug handoff");
-    check("1 the feature command body is byte-identical, first", sha(body.slice(0, split)) === "d0fb7d52c75152e5f378138c67d33380719fdb725f5cec13eabad73b99243409");
+    // 2026-12-19, 0.9.7 R4 — re-pinned on purpose (owner-authorised final validation, R1-F3): the 8-line report gets a fixed line template (PR, Changed, Tests, Review, Not verified, Next) after a live run ended with ~25 lines; nothing else changed.
+    check("1 the feature command body is byte-identical, first", sha(body.slice(0, split)) === "e493fea3155492ad8b1680197f3dfe5f26e98c3be3f062dd5f996e2bbf8b304a");
     const bug = body.slice(split);
     // 2026-12-16, 0.9.6 DEV-44 — the bug section gains exactly one paragraph, the decision-call rule (bug-decision-calls.test.ts RULE,
     // pinned there verbatim); without it the section is still its pre-B4b content byte for byte.
-    check("1 the bug section is byte-identical to its pre-B4b content, apart from the DEV-44 decision-call rule", bug.includes(`\n${DECISION_RULE}\n`) && sha(bug.replace(`\n${DECISION_RULE}\n`, "")) === "372a4625e13d10165607d3293091ac1f19e7c20e9234e9873925467678f3242e");
+    // 2026-12-19, 0.9.7 R4 — re-pinned on purpose (R1-F3): step 7's 8-line report gets the same fixed line template; nothing else changed.
+    // 2026-12-18, 0.9.7 R1 — re-pinned on purpose (owner-approved: one native confirmation per decision, autonomous Bug Flow):
+    // steps 4–7 present the ready decision, make the decision call at once (no chat question, --by the git identity), then deliver
+    // (one commit, push, draft PR) as authorised in advance. Pinned below by "R1 …" checks; the DEV-44 rule is unchanged.
+    check("1 the bug section is byte-identical to its 0.9.7 R1 content, apart from the DEV-44 decision-call rule", bug.includes(`\n${DECISION_RULE}\n`) && sha(bug.replace(`\n${DECISION_RULE}\n`, "")) === "3a679c59610bc478996845fd236831ca8666b502397c9db7b3c4ae17a1bcd3d4", sha(bug.replace(`\n${DECISION_RULE}\n`, "")));
     check("1 the bug section applies only to bug:<bug_key>", /^\n## Bug handoff \(`bug:<bug_key>`\)\n/.test(bug) && /Without a `bug:` prefix, nothing in this section applies/.test(bug));
     check("argument-hint documents the bug form", /^argument-hint: .*bug:<bug_key>/m.test(cmd));
     for (const s of ['scripts/qa-handoff-gate.ts" check bug:<bug_key>', 'scripts/qa-handoff-gate.ts" generate bug:<bug_key>', 'scripts/qa-handoff-gate.ts" approve bug:<bug_key>']) check(`the bug section runs ${s.split('" ')[1].split(" ")[0]}`, bug.includes(s));
-    check("the bug section asks once: Hand this bug fix to QA?", bug.includes("Hand this bug fix to QA?"));
+    check("R1 the ready decision is one native confirmation: the decision call is made at once, never preceded by a chat question", /\*\*Make the decision call at once\*\*/.test(bug) && /the developer's Yes is the ready decision/i.test(bug) && !bug.includes("Hand this bug fix to QA?") && !/Yes — as/.test(bug));
+    check("R1 --by is the git identity, never asked", bug.includes('--by "<user.name> <user.email>"') && /never asked/.test(bug));
     check("40 the bug section requires acknowledging each Major finding explicitly", /--ack-major <id>/.test(bug) && /each Major finding/i.test(bug) && /never implicitly/i.test(bug));
     check("41 no manual status edit", /never edit `status`/i.test(bug));
-    check("42 no automatic commit", /never creates? a git commit/i.test(bug));
+    // 0.9.7 R1: the one commit, the push and the draft PR happen only in § Deliver, after the ready decision — never a merge or release.
+    const deliver = bug.slice(bug.indexOf("6. **Deliver**"), bug.indexOf("7. **Report"));
+    check("42 R1 the only commit is in Deliver, after the ready decision, guarded by readiness", bug.indexOf("6. **Deliver**") > bug.indexOf("5. **Make the decision call at once**") && /git commit -m/.test(deliver) && /Never use `--amend`, `--no-verify` or `-a`/.test(deliver) && /Push only on `ready_for_pr: true`/.test(deliver) && /gh pr create --draft/.test(deliver));
+    check("42 R1 never a merge or a release", /never merges and never releases/i.test(bug) && /Merge and release are never done here/.test(deliver));
     check("the bug section never registers a build from Dev", /never registers? a build/i.test(bug));
     const tpl = read("templates/qa-bug-handoff-template.md");
     check("the bug handoff template has the eight sections in order", JSON.stringify([...tpl.matchAll(/^## (.+)$/gm)].map((m) => m[1])) === JSON.stringify(["Bug Summary", "Fix Claim", "Reproduction Scenario", "Build / Install / Testing Instructions", "Developer Verification", "Regression Scope", "Known Limitations", "Pending Verification (owed to QA)"]));

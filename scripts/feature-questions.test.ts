@@ -14,6 +14,7 @@
  */
 
 import { spawnSync, execFileSync } from "child_process";
+import { createHash } from "crypto";
 import { readFileSync, writeFileSync, rmSync, unlinkSync, existsSync, readdirSync } from "fs";
 import { join, dirname } from "path";
 import { pathToFileURL } from "url";
@@ -291,7 +292,8 @@ try {
     const req2 = approvalRequest(r.root, "feature-analysis", join(r.root, FA));
     check("A4 with the token in the analysis: the request lists Q1 (answer, author, token present) and its question names the answer", req2 !== null && req2.questions_gate.ok && req2.questions.length === 1 && req2.questions[0].token_state === "present" && req2.question.includes(' Do you approve it as it stands? The Feature Analysis incorporates the answer to one open question, marked in the document by its token: Q1 (answered by Dana, via stakeholder): "Both apps." Approving covers this document with that answer in it; it does not accept a risk, clear a mandatory question or decide any other question. To approve, reply: Approve, as <your name>.'), show(req2));
     const st2 = featureStatus({ root: r.root, feature: FEATURE });
-    check("A4 …the flow offers the approval again (awaiting-approval)", st2.stage === "awaiting-approval" && st2.approval_request?.questions?.length === 1, show(st2.stage));
+    // 0.9.7 R2: with its question resolved the first-time draft no longer stops the flow — it is approved with the plan, as one decision.
+    check("A4 …the flow goes on (R2: the draft analysis is approved with the plan; design-missing, deferred)", st2.stage === "design-missing" && st2.planning_approval === "deferred", show(st2.stage));
     const ok = approve(r.root, "feature-analysis", FA);
     check("A5 the analysis approves; the questions file is not part of its fingerprint", ok.ok === true && verifyFeatureApproval(r.root, "feature-analysis", join(r.root, FA)).status === "approved", show(ok));
     Q.addNote({ ...base(r.root), by: "Boris", text: "operational" });
@@ -312,7 +314,7 @@ try {
     // A legacy feature, with no questions file, is unchanged.
     const l = repo({ fa: "proposed", only: ["fa"] });
     const lr = approvalRequest(l.root, "feature-analysis", join(l.root, FA));
-    check("A9 no questions file: the request has no questions and an ok gate; its question is the B2 wording, unchanged", lr !== null && lr.questions.length === 0 && lr.questions_gate.ok && lr.questions_gate.file === "none" && !/open questions/.test(lr.question) && featureStatus({ root: l.root, feature: FEATURE }).stage === "awaiting-approval");
+    check("A9 no questions file: the request has no questions and an ok gate; its question is the B2 wording, unchanged", lr !== null && lr.questions.length === 0 && lr.questions_gate.ok && lr.questions_gate.file === "none" && !/open questions/.test(lr.question) && featureStatus({ root: l.root, feature: FEATURE }).stage === "design-missing");
     // Unmanaged and unfiled content block the approval.
     put(l.root, QP, "Blocker: vendor SDK version unknown\n");
     check("A10 an unmanaged file → the approval is refused (QUESTIONS_UNMANAGED) and the flow says import first", approve(l.root, "feature-analysis", FA).code === "QUESTIONS_UNMANAGED" && /import --propose/.test(featureStatus({ root: l.root, feature: FEATURE }).message));
@@ -487,6 +489,42 @@ try {
     check("C5 boundary: the helper imports no bug module and never writes a planning document", !/from "\.\/(bug-|work-approval|analyze-bug)/.test(src) && !/writeAtomic\([^)]*(FA|DD|TB|dd|fa)\b/.test(src));
     check("C6 boundary: the code-edit hook is unchanged — no question parsing on Write or Edit (D-q4)", !readFileSync(join(REPO_ROOT, "scripts/edit-approval.ts"), "utf-8").includes("feature-questions") && !readFileSync(join(REPO_ROOT, "hooks/require-approval-before-code.sh"), "utf-8").includes("questions"));
     check("C7 the suite is registered", readFileSync(join(HERE, "check.ts"), "utf-8").includes('"feature-questions"'));
+  }
+  /* ── R3-F1 (0.9.7, owner-approved 2026-12-19): several answers under one decision ── */
+  {
+    const r = repo();
+    add(r.root); add(r.root, { question: "Which SDK version?", group: "vendor" }); add(r.root, { question: "Debug key separate?", group: "vendor" });
+    const sha = (t: string) => "sha256:" + createHash("sha256").update(t).digest("hex");
+    const file = join(TMP, "answers.json");
+    const write = (items: unknown) => { const t = JSON.stringify(items); writeFileSync(file, t); return sha(t); };
+    const run = (args: string[]) => JSON.parse(spawnSync(process.execPath, ["--no-warnings", join(HERE, "feature-questions.ts"), "answer", "--feature", FEATURE, "--root", r.root, "--by", "Dana", "--via", "decision", "--date", D, ...args], { encoding: "utf-8" }).stdout);
+    const h = (id: string) => hashOf(r.root, id);
+    const before = qtext(r.root);
+    const good = [{ id: "Q1", expect: h("Q1"), answer: "Yes, offline too", impact: "none" }, { id: "Q2", expect: h("Q2"), answer: "Pin 4.2.0", impact: "dd" }];
+    let fp = write(good);
+    check("F1-1 the batch needs --expect of the answers file", run(["--items", file]).code === "EXPECT_REQUIRED" && qtext(r.root) === before);
+    check("F1-2 a file changed after it was shown is refused (ITEMS_CHANGED)", run(["--items", file, "--expect", sha("x")]).code === "ITEMS_CHANGED" && qtext(r.root) === before);
+    const stale = [good[0], { ...good[1], expect: h("Q3") }];
+    fp = write(stale);
+    const st = run(["--items", file, "--expect", fp]);
+    check("F1-3 one stale question hash refuses the whole batch and names the item; nothing written", st.code === "QUESTION_CHANGED" && st.item === "Q2" && qtext(r.root) === before, show(st));
+    fp = write([good[0], good[0]]);
+    check("F1-4 a question twice is refused", run(["--items", file, "--expect", fp]).code === "ITEMS_INVALID");
+    fp = write([{ ...good[0], via: "stakeholder" }]);
+    check("F1-5 an unknown field (a per-item via) is refused", run(["--items", file, "--expect", fp]).code === "ITEMS_INVALID");
+    fp = write([{ id: "Q9", expect: h("Q1"), answer: "a", impact: "none" }]);
+    check("F1-6 an unknown question refuses the batch", run(["--items", file, "--expect", fp]).code === "QUESTION_UNKNOWN" && qtext(r.root) === before);
+    fp = write(good);
+    check("F1-7 --items with --id is refused", run(["--items", file, "--expect", fp, "--id", "Q1"]).code === "ARGUMENT_INVALID");
+    const ok = run(["--items", file, "--expect", fp]);
+    const list = (Q.listQuestions(r.root, FEATURE) as any).questions;
+    const q1 = list.find((q: any) => q.id === "Q1"), q2 = list.find((q: any) => q.id === "Q2"), q3 = list.find((q: any) => q.id === "Q3");
+    check("F1-8 one call answers each item, each bound to its own question; the others untouched", ok.ok === true && ok.outcome === "QUESTIONS_ANSWERED" && ok.answered.length === 2 && q1.status === "answered" && q1.answer === "Yes, offline too" && q1.answered_by === "Dana" && q1.via === "decision" && q2.status === "answered" && q3.status === "open", show(ok));
+    check("F1-9 a changing answer returns its own token, exactly as the single answer does", ok.answered[1].token === q2.token && !("token" in ok.answered[0]));
+    check("F1-10 the history names the batch it came from (audit)", qtext(r.root).includes(`batch ${fp.slice(0, 19)}`));
+    check("F1-11 a replay is refused: the questions are no longer open", run(["--items", file, "--expect", fp]).code === "TRANSITION_REFUSED");
+    fp = write(Array.from({ length: Q.BATCH_MAX + 1 }, (_, i) => ({ id: `Q${i + 1}`, expect: "x", answer: "a", impact: "none" })));
+    check("F1-12 more than BATCH_MAX items is refused", run(["--items", file, "--expect", fp]).code === "ITEMS_INVALID");
   }
 } finally {
   rmSync(TMP, { recursive: true, force: true });

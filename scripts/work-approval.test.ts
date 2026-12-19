@@ -332,7 +332,10 @@ try {
     // Step 4 added /analyze-bug, which approves through this helper; no other command calls it.
     // Step 5: /implement-task verifies (never writes) approval through its bug gate; only /analyze-bug approves.
     const others = readdirSync(join(REPO_ROOT, "commands")).filter((f) => f !== "analyze-bug.md" && f !== "implement-task.md").map((f) => read(`commands/${f}`)).join("\n");
-    check("30 only /analyze-bug approves; /implement-task only verifies", !/work-approval/.test(others) && /scripts\/work-approval\.ts" approve/.test(read("commands/analyze-bug.md")) && !/work-approval\.ts" approve/.test(read("commands/implement-task.md")));
+    // 0.9.7 R1 (owner-approved: one confirmation per decision): /analyze-bug approves the plan together with its
+    // cycle — edit-approval.ts approve --plan-fingerprint, which approves through approveWorkPackage — after reading
+    // the fingerprint with work-approval.ts verify. Still no other command approves a plan.
+    check("30 only /analyze-bug approves the plan (with its cycle, bound to the presented fingerprint); /implement-task never does", !/work-approval/.test(others) && /scripts\/edit-approval\.ts" approve bug:<bug_key> [^\n]*--plan-fingerprint "<approval_fingerprint>"/.test(read("commands/analyze-bug.md")) && /scripts\/work-approval\.ts" verify/.test(read("commands/analyze-bug.md")) && !/--plan-fingerprint|work-approval\.ts" approve/.test(read("commands/implement-task.md")));
     for (const f of ["scripts/task-state.ts", "scripts/task-resume.ts"]) check(`31 ${f} does not reference work-approval`, !/work-approval/.test(read(f)));
     check("the suite is registered with the check harness", read("scripts/check.ts").includes('"work-approval"'));
     const contract = read("docs/bug-work-plan-contract.md");

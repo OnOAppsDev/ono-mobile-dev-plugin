@@ -5,7 +5,7 @@ argument-hint: [feature | bug:<bug_key>] [task-id] [--restart | --abandon] [--qa
 
 **Node.js preflight — first, before any plugin script.** Run `node "${CLAUDE_PLUGIN_ROOT}/scripts/node-preflight.mjs"`. If it exits non-zero, stop: show the developer its `message` verbatim and run nothing else — this command's helper scripts cannot run on that Node.js (README § Requirements).
 
-**Pre-PR dependency notice — once, right after the Node.js preflight; never a stop.** Run `node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/pre-pr.ts" deps`. It is read-only and bounded: it runs `--version` on the Python candidates and looks for a browser file — it installs, writes and launches nothing. On `PRE_PR_DEPENDENCIES_DISCOVERED` say nothing. On `PRE_PR_DEPENDENCIES_MISSING` show one short warning per entry of `notices` (the `dependency`, what was `found`, `why` and `fix`), then: "This command continues. `/pre-pr` needs this to build its mandatory PDF, so resolve it before then; recheck with `<recheck>`." On any other result, or if the command fails, warn in one line that the Pre-PR dependencies could not be checked and that `/pre-pr` checks them again. In every case continue with this command — nothing below depends on the result.
+**Pre-PR dependency notice — once, right after the Node.js preflight; never a stop.** Run `node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/pre-pr.ts" deps`. It is read-only and bounded: it runs `--version` on the Python candidates and looks for a browser file — it installs, writes and launches nothing. On `PRE_PR_DEPENDENCIES_DISCOVERED` say nothing. On `PRE_PR_DEPENDENCIES_MISSING` show one short warning per entry of `notices` (the `dependency`, what was `found`, `why` and `fix`), then: "This command continues. `/pre-pr` uses this only for its optional PDF; without it the checklist is still recorded. Recheck with `<recheck>`." On any other result, or if the command fails, warn in one line that the Pre-PR dependencies could not be checked and that `/pre-pr` checks them again. In every case continue with this command — nothing below depends on the result.
 
 Orchestrate the implementation of **exactly one** approved task. This command is an orchestrator only: it resolves and verifies the full implementation context, enforces the approval/readiness gates, routes to the correct platform, and hands the resolved context to that platform's feature-implementation skill. It contains **no platform coding methodology** — the platform skill owns how the code is written; the `require-approval-before-code`, `block-main-branch-changes`, and `protect-secrets` hooks gate the writes.
 
@@ -72,46 +72,31 @@ node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/edit-approval.ts" status bug:<
   node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/edit-approval.ts" scope bug:<bug_key> --root "<TARGET_ROOT>"
   ```
 
-  Then ask once — the bug, the cycle, its tasks, the planned scope (`scope[].path`) and the non-goals:
+  Then present it in a few lines — the cycle, its tasks, the planned scope (`scope[].path`), the non-goals — and make the decision call at once (`docs/command-handoff.md` § Bug Flow decision calls). `--by` is the git identity, never asked:
 
   ```
-  Fix Cycle <n> of <bug_key>:
-  - T1 — <description>
-  - T2 — <description>
-  Planned implementation scope:
-  - <path>
-  Non-goals: <non-goals>
-
-  Implement Fix Cycle <n>?
-  1. Yes — as: <your name>
-  2. Not now
+  node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/edit-approval.ts" approve bug:<bug_key> --root "<TARGET_ROOT>" --by "<user.name> <user.email>"
   ```
 
-  On an explicit yes, record it with the identity the developer gave (never inferred), and report a refusal verbatim:
+  Claude Code's prompt for this call is the developer's one confirmation. Report a refusal verbatim. If the developer chose No, stop before any edit.
 
-  ```
-  node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/edit-approval.ts" approve bug:<bug_key> --root "<TARGET_ROOT>" --by "<approver>"
-  ```
-
-  On "Not now", stop before any edit.
-
-  **A same-cycle correction** (0.9.5): when every task of the cycle is complete and a verification failure routed back to `implementation` names a task, `status` is `CYCLE_COMPLETE`. Ask the same question for that task (`Correct <task-id> in Fix Cycle <n>?`) and, on an explicit yes, record it with `--task <task-id>` — the approval then covers that task's new run only. Anything material is a replan, never a correction.
+  **A same-cycle correction** (0.9.5): when every task of the cycle is complete and a verification failure routed back to `implementation` names a task, `status` is `CYCLE_COMPLETE`. Present that task's correction (`Correct <task-id> in Fix Cycle <n>`) and make the same decision call with `--task <task-id>` (one native confirmation) — the approval then covers that task's new run only. Anything material is a replan, never a correction.
 
 From then on, the `require-approval-before-code` hook lets an in-scope code edit through without asking again, as long as `edit-approval.ts check` says so: same bug, same fix cycle, the same approved plan, the same branch, a task of the cycle in progress, the file inside the approved scope. Anything else asks, as before. The approval stops being valid by itself when the plan changes or its approval goes stale, the cycle moves, the branch changes, the work is abandoned, or the cycle is complete — nobody revokes it by hand. Never write `docs/tasks/bugs/<bug_key>.cycle-approval.json` yourself. **The cycle approval does not grant a commit, a push, a merge or a write on `main`/`master`:** it only spares the per-edit question for in-scope code files.
 
 **An out-of-scope file.** The subagent receives the approved scope and must stop **before** editing any code file outside it, returning a scope-expansion blocker instead: the requested file, why it is needed, the task that needs it, and whether it contradicts a non-goal. Show those four, then:
 - If it contradicts a non-goal or the approved Fix Design, do not offer an expansion — route back to `/analyze-bug` to re-plan.
-- Otherwise ask `Allow <file> for Fix Cycle <n>? 1. Yes — as: <your name> 2. No`. On an explicit yes, record it, then run the task again:
+- Otherwise make the expansion's decision call at once; Claude Code's prompt for it is the developer's one confirmation (No: stop, and report the blocker). Then run the task again:
 
   ```
-  node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/edit-approval.ts" expand bug:<bug_key> --root "<TARGET_ROOT>" --file "<path>" --task <task-id> --reason "<why>" --by "<approver>"
+  node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/edit-approval.ts" expand bug:<bug_key> --root "<TARGET_ROOT>" --file "<path>" --task <task-id> --reason "<why>" --by "<user.name> <user.email>"
   ```
 
   It refuses a path a non-goal names (`NON_GOAL_CONFLICT`, route `/analyze-bug`). It never rewrites the plan, and nothing widens the scope silently. If an out-of-scope edit reaches the hook anyway, the hook asks and says it is out of scope.
 
 **Direct helper enforcement (0.9.5).** `scripts/task-state.ts` itself re-checks bug work: a `write` that starts, resumes, restarts or completes a bug task is refused unless this same gate passes and the cycle's code-edit approval is valid, and every bug write runs under the bug's lifecycle lock. Stopping work — `failed`, `blocked`, `--abandon` — is never refused for lack of a current approval.
 
-**§8 for bug work — a subagent, never this conversation.** The implementer is the existing `feature-implementer` agent with the shared `platform-implementation` methodology and the row's platform lane — there is no bug agent and no bug lane. Run it through the Agent tool with `subagent_type` set to the gate's `delegate.subagent_type`, verbatim: the task is implemented in that subagent, and you never write code in this conversation. Its prompt carries `TARGET_ROOT`, the absolute plan path, the task id and row, `platform`, `device_type`, the dependency and approval status, the `runId`, any resume verdict, and from the gate: the bug identity, the reproduction evidence, Observed vs Expected, Root Cause, Fix Design, its **non-goals**, the Verification Strategy, the affected surfaces and capability, the Repo Knowledge Reference, the partial-context `warnings`, and `expectations`. The non-goals are **hard scope limits**, and there is no unrelated refactoring: if the fix cannot be made without crossing one, the subagent stops and recommends re-planning through `/analyze-bug` (§9). The prompt also carries the approved scope from `edit-approval.ts scope` (plus any recorded expansions) and the out-of-scope rule above. It tells it to work quietly and to return only the structured completion report of §10 — task id, outcome, files changed, validation and developer-testing runs with their results, acceptance criteria, deviations and blockers — with no narration and no code.
+**§8 for bug work — a subagent, never this conversation.** The implementer is the existing `feature-implementer` agent with the shared `platform-implementation` methodology and the row's platform lane — there is no bug agent and no bug lane. Run it through the Agent tool with `subagent_type` set to the gate's `delegate.subagent_type`, verbatim: the task is implemented in that subagent, and you never write code in this conversation. Its prompt carries `TARGET_ROOT`, the absolute plan path, the task id and row, `platform`, `device_type`, the dependency and approval status, the `runId`, any resume verdict, and from the gate: the bug identity, the reproduction evidence, Observed vs Expected, Root Cause, Fix Design, its **non-goals**, the Verification Strategy, the affected surfaces and capability, the Repo Knowledge Reference, the partial-context `warnings`, and `expectations`. The non-goals are **hard scope limits**, and there is no unrelated refactoring: if the fix cannot be made without crossing one, the subagent stops and recommends re-planning through `/analyze-bug` (§9). The prompt also carries the approved scope from `edit-approval.ts scope` (plus any recorded expansions) and the out-of-scope rule above. It tells it to work quietly and to return only the structured completion report of §10 — task id, outcome, files changed, validation and developer-testing runs with their results, acceptance criteria, deviations and blockers — with no narration and no code. Every Bug Flow subagent prompt carries the **tool discipline** of `docs/command-handoff.md` § Autonomous Bug Flow (Read/Grep/Glob to read files and Write/Edit to change them, one shell command per Bash call, no inline code — `node -e`, `python -c` or an interpreter heredoc such as `python3 - <<EOF` — and no scratch files outside the repository).
 
 ### Output policy (bug work)
 
@@ -151,15 +136,9 @@ node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/bug-implementation.ts" status 
 
 The final report's next action is the status's `next_command`: the cycle's next task; once `all_complete` is true, the cycle's consolidated verification (`/verify-fix-cycle bug:<bug_key>`) — or `/review-code --bug <bug_key>` if that already passed and is still fresh.
 
-**Continue.** While this cycle's approval holds (`edit-approval.ts status` → `reusable: true`) and `next_command` is the cycle's next task, continue to it without asking again — the cycle approval already covers every task of the cycle, and the next task still passes this whole gate. Otherwise — the cycle is complete, or no cycle approval holds — offer `next_command` in one short message — such as `✓ T1 complete. Next: T2. Continue?` — and chain only on an explicit yes. When the cycle is complete and `next_command` is its verification, the message is the verification question:
+**Continue without asking** (`docs/command-handoff.md` § Autonomous Bug Flow). While this cycle's approval holds (`edit-approval.ts status` → `reusable: true`), invoke `next_command` at once with one line on what finished (`✓ T1 complete — T2`). The cycle approval already covers every task of the cycle, and the next task still passes this whole gate. Once `all_complete` is true, the cycle's verification follows at once (`✓ Cycle <n> implemented — verifying`), with no question, even though the cycle's edit approval is now consumed: verification, review, Pre-PR and QA notes edit no code, and the developer's authorise decision already covered them up to the ready decision. Only when a task remains and no cycle approval holds is `next_command` offered and left to the developer. Invoke the Skill tool with `skill` set to `next_command.skill` and `args` set to `next_command.args`, verbatim; never a bare command name, and the developer never retypes it. If that invocation is unavailable or fails, show `next_command.display` as the command to run, and never guess another. The next command re-runs every one of its own gates, so chaining never replaces an approval (`docs/command-handoff.md`). A completed cycle's edit approval is consumed: later code edits ask again.
 
-```
-✓ Automated Developer Testing complete
-▸ Cycle <n> manual verification required
-Run Fix Cycle <n> verification now?
-``` Either way, invoke the Skill tool with `skill` set to `next_command.skill` and `args` set to `next_command.args`, verbatim; never a bare command name, and the developer never retypes it. If that invocation is unavailable or fails, show `next_command.display` as the command to run, and never guess another. The next command re-runs every one of its own gates, so chaining never replaces an approval (`docs/command-handoff.md`). A completed cycle's edit approval is consumed: later code edits ask again.
-
-**Commits.** This command never creates a git commit — for bug work exactly as for feature work. It changes code, task state and checkpoints, runs validation and developer tests, and prepares the work for a commit; then it stops. Any product-code commit waits for explicit developer approval, and the `require-approval-before-code`, `block-main-branch-changes` and `protect-secrets` hooks apply unchanged.
+**Commits.** This command never creates a git commit — for bug work exactly as for feature work. It changes code, task state and checkpoints, runs validation and developer tests, and prepares the work for a commit. A bug's one commit is made at ready, after the developer's ready decision (`commands/create-dev-qa-notes.md` § Deliver), and the `require-approval-before-code`, `block-main-branch-changes` and `protect-secrets` hooks apply unchanged.
 
 ## 2. Resolve one authoritative repository root (via the helper)
 
@@ -410,6 +389,7 @@ platform-independent; the lane resolved from the row's `platform` is the only so
 platform content, and no other platform's lane or standards may be loaded.
 
 - **Readiness gate (any platform):** before invoking, check the **resolved platform lane** for the placeholder marker — a frontmatter `description` ending "not yet authored, currently a structure-only placeholder" **and** a `## Status: Not yet authored` heading. Match on those markers only, never on the phrase appearing in ordinary prose (an authored skill may legitimately mention "structure-only placeholder" when telling an agent to stop if a *standards* file is one). If present, **stop with: "Platform implementation methodology for `<platform>` is not yet authored"** — do not pretend the route is production-ready and do not author it here. The gate is on the lane, not the agent: `feature-implementer` and `platform-implementation` are platform-independent and always authored, so a lane's readiness is the only thing that can gate a route. All four lanes currently pass it.
+- **A row's platform must be in the feature's scope (0.9.7 R3).** It is the breakdown's `platform` (the lead) or one listed in the analysis's `## Platforms in scope`. Any other platform: stop, and route the change through planning (`/dev-feature-start`). A platform is never added at implementation.
 - **Multiple platforms on one row:** the task model is single-platform-per-row. If a row lists more than one platform, **stop and require it to be split into one task per platform** at `/dev-feature-start`. Do not invent a cross-platform lead agent, and do not invoke unrelated platform agents.
 
 ## 7a. Record `in-progress` before handing off
@@ -474,6 +454,7 @@ Otherwise each code edit is still asked of the developer. The hook never allows 
 Invoke the `feature-implementer` agent with the shared `platform-implementation` methodology and the resolved platform lane, passing these resolved, verified values as authoritative inputs (the skill must not search ambiently or guess filenames):
 
 - absolute `TARGET_ROOT` (repository root)
+- the **tool discipline** of `docs/command-handoff.md` § Autonomous Feature Flow (Read/Grep/Glob to read files and Write/Edit to change them, one shell command per Bash call, no inline code — `node -e`, `python -c` or an interpreter heredoc such as `python3 - <<EOF` — and no scratch files outside the repository)
 - absolute **Feature Analysis** path
 - absolute **DD** path
 - absolute **Dev Plan** path
@@ -660,7 +641,7 @@ Do not report success if any acceptance criterion failed, required validation fa
 node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/feature-flow.ts" status --root "<TARGET_ROOT>" --feature "<feature>" --doc "<absolute Task Breakdown path>" --data "${CLAUDE_PLUGIN_DATA}"
 ```
 
-It is read-only and always exits 0. The final report's next action is its `next_command`: the next unfinished task whose dependencies are complete (an interrupted or failed one is offered again), then — once every task is complete — the internal review, `/review-code --feature <feature>`, then the Pre-PR regression checklist, `/pre-pr feature:<feature>`. Offer it in one short message — such as `✓ T1 complete. Next: T2. Continue?` — and chain only on an explicit yes, invoking the Skill tool with `next_command.skill` and `next_command.args` verbatim, or showing `next_command.display` when that is unavailable (`docs/command-handoff.md`). Every feature task asks again: there is no feature-wide approval, and continuing is never one. The next command re-runs every one of its own gates.
+It is read-only and always exits 0. The final report's next action is its `next_command`: the next unfinished task whose dependencies are complete (an interrupted or failed one is offered again), then — once every task is complete — the internal review, `/review-code --feature <feature>`, then the Pre-PR regression checklist, `/pre-pr feature:<feature>`. **Continue without asking** (0.9.7 R2, `docs/command-handoff.md` § Autonomous Feature Flow): the developer's planning approval covers every task of the approved plan, so run `next_command` at once with one line on what finished (`✓ T1 complete — T2`), invoking the Skill tool with `next_command.skill` and `next_command.args` verbatim, or showing `next_command.display` when that is unavailable. The same holds for the review and the Pre-PR checklist once every task is complete. Stop instead, and report one decision, on a task that failed twice the same way, an environment error, a blocker, or any stage that is not a next command (an approval, open questions). The per-task completion report goes into the task state; the chat gets that one line, and a summary of at most 8 lines at the end. Check the report's acceptance criteria against the repository's own test command and the files, never with inline code (`node -e`): inline code is asked, and the flow should raise no needless prompt. Continuing is never an approval: the next command re-runs every one of its own gates.
 
 ## Responsibility boundary
 

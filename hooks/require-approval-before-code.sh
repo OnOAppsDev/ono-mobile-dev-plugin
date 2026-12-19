@@ -9,9 +9,10 @@
 # asking again. Whether it is, is decided only by scripts/edit-approval.ts —
 # this script never reads a plan, task state or an approval itself. Anything
 # but the helper's exact "allow" (no helper, no node, an error, any other
-# outcome) asks, exactly as before. Feature work never has a cycle approval and is never allowed:
-# for an identified feature run whose planning is not approved and current the helper answers
-# "deny" (0.9.6 B3b, scripts/feature-edit-gate.ts), and this script refuses the edit.
+# outcome) asks, exactly as before. Feature work (0.9.7 R2): an edit inside the in-progress task's
+# approved scope, under approved and current planning, is allowed the same way; for an identified
+# feature run whose planning is not approved and current the helper answers "deny" (0.9.6 B3b,
+# scripts/feature-edit-gate.ts), and this script refuses the edit.
 # When no cycle approval applies, the helper's note names the Ono command that
 # starts or continues the work (shown with the ask; the decision is unchanged).
 # The extension list below is kept equal to CODE_EXTENSIONS in
@@ -128,7 +129,7 @@ case "$kind" in
     decision="$(json_get "$verdict" '.decision' 2>/dev/null || true)"
     note="$(json_get "$verdict" '.hook_note' 2>/dev/null || true)"
     if [ "$decision" = "allow" ]; then
-      hook_decision allow "Approved Bug Fix Cycle scope: ${note}"
+      hook_decision allow "Approved scope: ${note}"
       exit 0
     fi
     # B3b (0.9.6): an identified feature run whose planning is not approved and current — a hard

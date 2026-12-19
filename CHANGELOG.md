@@ -9,6 +9,87 @@ version below is the plugin's own `version` in
 
 ## [Unreleased]
 
+0.9.7 (in progress, not released):
+- **R1:** autonomous Bug Flow, one native confirmation per material decision.
+- **R2:** autonomous Feature Flow — one planning approval, in-scope edits without asking.
+- **R3:** security review and multi-platform integration; feature delivery under advance authorisation.
+- **R4:** final validation — fixes and hardening found by it, listed under R4 below.
+
+### Added
+- **`confirm-decision-calls` hook** (`hooks/confirm-decision-calls.sh`, `hooks/lib/decision-call-guard.mjs`; tests `scripts/decision-call-guard.test.ts`).
+  - **Decision calls:** a decision-helper call in its one simple form is **asked** in Claude Code's own prompt, showing what is decided, the content it is bound to and the label it is recorded under. The developer's Yes is the authorisation; No records nothing.
+  - **Indirect forms** of a decision call (a variable, a wrapper, eval, a pipe, a copy, a second command) are **denied**. Inline or decoded code is asked.
+  - **Routine helper calls** in the simple form, and reading the git identity, are **allowed**, so they raise no prompt.
+  - **Delivery:** after a current ready decision (QA handoff `ready-for-qa` and current), the exact forms of the one commit, the push of the fix branch and `gh pr create --draft` are allowed. The push and the draft PR also need `ready_for_pr: true`. A force push, a push to `main`/`master`, a tag, `--amend`, `--no-verify`, `gh pr ready`, a merge and a release are never allowed. Guardian's own `ask` on commit and push still applies.
+- **`edit-approval.ts approve --plan-fingerprint`:** the Bug Work Plan and its fix cycle approved as **one decision**, bound to the presented fingerprint. The cycle's preconditions are checked first, so a refusal approves neither.
+- **`bug-verification.ts automated`:** a cycle is verified by automated evidence alone, but only when the reported reproduction path is its only obligation, nothing was deferred to manual verification, there's no debt, and a regression test failed before the fix and passes after it. Results are recorded as `automated`, never as a person.
+
+### Changed
+- **Bug Flow decisions:** two decisions, authorise (the plan + cycle) and ready (the QA handoff), each one native confirmation. No chat approval question, no typed name: `--by` is the git identity, a label, never the proof. Every step between them runs without "Continue?", "Run verification now?" or "Review the fix?" (`docs/command-handoff.md` § Autonomous Bug Flow).
+- **`/create-dev-qa-notes bug:…`** delivers after the ready decision: one commit, push, and a draft PR from the PR-readiness description. Merge and release always need their own authorisation.
+- **Bug Flow subagents** (planning, implementation, review) carry a tool discipline in their prompts: Read/Grep/Glob for files, one shell command per Bash call, no inline code, no scratch files outside the repository. Delegated work therefore stays prompt-free. The shared agents are unchanged.
+- **Verification follows implementation without asking** once every task is complete, even though the cycle's edit approval is then consumed. Verification edits no code.
+
+### R2 — Feature Flow
+
+#### Added
+- **One planning approval** (`feature-planning.ts` `planningSet` / `approvePlanningSet`; `work-approval.ts approve <task breakdown> --kind feature-planning`).
+  - The Feature Analysis, the Detailed Design and the Dev Plan + Task Breakdown are written as drafts and approved **together, by one decision**, bound to the plan set's fingerprint. That fingerprint binds the Design's and the Analysis's content too.
+  - Each document is still approved by the 0.9.6 `approveFeature`, bound to its own content, upstream first.
+  - A changed or replayed decision approves nothing.
+  - Only a clean set is offered: anything needing a reconfirmation, a migration, an assessment or an answer keeps the one-document path.
+- **Feature scope authorisation** (`feature-edit-gate.ts` `taskScope`). Under approved and current planning, a code edit to a file the in-progress task's approved row names (or a conventional test of it) is **allowed** without a prompt. Anything else asks, as a scope expansion.
+  - A row whose HTML comments hide or add a path, a path escaping the repository, a directory shallower than three segments, or several runs in progress never allows.
+  - The deny for unapproved or stale planning (0.9.6 B3b) is unchanged.
+- **`/ono`:** a thin entry point that reads the existing status helpers and runs the command they name. It decides nothing itself.
+
+#### Changed
+- **Feature planning commands** run the next planning step without asking. The planning approval is a decision call answered in Claude Code's own prompt (no chat question, no typed name).
+- **`/implement-task`, `/review-code`, `/pre-pr` (features)** continue without "Continue?" inside the approved plan (`docs/command-handoff.md` § Autonomous Feature Flow). Per-task reports stay in the task state; the chat gets one line per step.
+- **Adaptive DD depth:** the planner chooses `Standard` or `Comprehensive` from the feature's signals and records why; the developer is no longer asked. A small feature gets a short DD, approved with the plan.
+- **Decision labels:** a decision call whose `--by` label the helper would refuse (for example `Name <email>`) is denied by the hook **before** the developer is asked, so no Yes is wasted. The rule is pinned equal to the helper's.
+- **Tool discipline** in the feature commands and in the feature implementer's prompt: Write/Read/Grep/Glob for files, one simple helper call per Bash command, no inline code.
+- **Review triage** (`platform-review` §9, from BMAD): every finding is verified at its line and routed `patch` / `bad_plan` / `intent_gap` / `defer`; the fix loop is capped at 2 rounds. Each pass loads only the standards families in scope.
+
+### R3 — Security review and multi-platform integration
+
+#### Added
+- **Security pass in the feature review** (`feature-review.ts` check `security`, `FEATURE-CHECK-SECURITY`).
+  - Required when the Task Breakdown marks the work `Security-sensitive: yes`, or when the pull request changes a security-sensitive file. The file list is fixed: manifests, entitlements, platform security configuration, dependency manifests, service configuration.
+  - `mobile-security-reviewer` runs as a third pass over the same scope. Its `SEC-*` findings are saved in the same review record, with the same binding, freshness and Blocking gate.
+  - A required security pass missing from the record makes the review stale (`SECURITY_REVIEW_REQUIRED`).
+- **Feature delivery under advance authorisation** (REQ-097-DEL). After the feature's ready decision (the QA handoff approval, a native confirmation), `/create-dev-qa-notes <feature>` delivers as the Bug Flow does: one commit, the push of the feature branch, and a draft PR.
+  - The `confirm-decision-calls` hook allows exactly those forms only while the feature QA handoff is `ready-for-qa` and current, plus `ready_for_pr` for the push and the PR.
+  - Guardian's own prompts on commit and push are unchanged. Merge and release are never done.
+
+#### Changed
+- **Multi-platform features.** `platform` stays exactly one, the lead. Other platforms the repository offers go into the analysis's `## Platforms in scope`, confirmed in the same single answer.
+  - The DD is written by one architect run per platform lane (always `Comprehensive`), names every sensitive file, and marks security-sensitive work.
+  - The breakdown groups rows by platform: one platform per row, cross-platform order in `depends-on`, sensitive files listed explicitly.
+  - `/implement-task` refuses a row whose platform is not in scope.
+- **Consolidated questions:** vendor, technical and product questions are gathered once and asked in one message, grouped, with recommended defaults.
+  - **The answers are recorded with one decision** (R3-F1): `feature-questions.ts answer --items <file> --expect <items_sha256>`. The native confirmation lists every answer, and each stays bound to its own `question_hash`. It is all or nothing, and the history names the batch. A single answer's confirmation now shows the answer text.
+- **Feature Pre-PR** goes on to the QA handoff (the ready decision) and delivery, instead of handing off to the session closer.
+
+### R4 — Final validation
+
+#### Changed
+- **The Pre-PR PDF is optional** (R1-F4, owner-agreed).
+  - The checklist is the result. The one-page PDF is built when Python and a Chromium browser are available; otherwise `/pre-pr` records the checklist without `--pdf` (`pdf: "unavailable"`, with its notices) and never stops.
+  - A lost PDF leaves the Pre-PR `fresh`. A PDF that is given must still be a valid one-page PDF.
+  - `PRE_PR_PDF_MISSING` is no longer produced; the code stays reserved for existing consumers.
+
+#### Fixed
+- **Windows: the one planning decision** (`approvePlanningSet`) resolves the repository with the native real path. An 8.3 short path such as `C:\Users\RUNNER~1\…` was refused as "not inside the repository". Found by the Windows CI job.
+- **Windows: the decision guard** recognises the plugin path in Git Bash form (`/c/Users/…`) and with a lower-case drive letter.
+
+#### Security
+- **No prompt, no decision** (R1-F6): in `bypassPermissions` and `dontAsk` modes, where Claude Code shows no confirmation prompt, a decision call is denied, as Platform Guardian does. The routine helpers and the delivery rule are unchanged. The permission modes are documented in `docs/command-handoff.md`.
+
+#### Tests
+- `decision-call-guard` now runs in the Windows CI job.
+- New checks close the two gaps found by mutation testing: a push to a protected branch with a ready state, and an approved row whose HTML comments disagree.
+
 ## [0.9.6] - 2026-12-17
 
 Stability and reliability: content-bound Feature Flow approvals (DEV-16: the planning approval chain, the implementation and code-edit gates, the feature review and the QA handoff approval), open questions enforced at the approvals, the QA handoff and the release (DEV-41), cross-platform Bug Flow plan parsing and enforcement integrity (DEV-46, DEV-47), 0.9.4 Windows approval compatibility (DEV-42), canonical Bug Flow decision calls (DEV-44) and the pre-release fixes from the independent review. Known limitations and the items moved to 0.9.7 are listed under Limits.

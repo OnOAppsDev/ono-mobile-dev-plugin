@@ -13,8 +13,9 @@
  *   record  validates the checklist the skill wrote (outside the repository; at most 8 checks;
  *           the template's shape) and its PDF (exactly one page), copies both into the plugin's
  *           persistent data directory, and writes the completion record there. Refuses — and
- *           records nothing — without a one-page PDF: the PDF is mandatory.
- *   verify  read-only. `fresh` | `pdf-missing` | `stale` | `missing` | `invalid`, with reasons.
+ *           records nothing without a valid checklist. The one-page PDF is optional (0.9.7 R1-F4): built
+ *           when Python and a browser are available, otherwise the checklist alone is recorded.
+ *   verify  read-only. `fresh` | `stale` | `missing` | `invalid`, with reasons (a missing PDF never blocks).
  *
  * Everything lives outside the target repository, under the plugin's persistent data directory
  * (${CLAUDE_PLUGIN_DATA}, which survives plugin updates):
@@ -30,7 +31,7 @@
  * Always exits 0 and prints one JSON object.
  *
  *   node --no-warnings scripts/pre-pr.ts gate   <bug:<key>|feature:<f>> --root <TARGET_ROOT> --data <plugin data dir> [--base <branch>] [--doc <Task Breakdown>]
- *   node --no-warnings scripts/pre-pr.ts record <bug:<key>|feature:<f>> --root <TARGET_ROOT> --data <plugin data dir> --checklist <md> --pdf <pdf> [--base <branch>]
+ *   node --no-warnings scripts/pre-pr.ts record <bug:<key>|feature:<f>> --root <TARGET_ROOT> --data <plugin data dir> --checklist <md> [--pdf <pdf>] [--base <branch>]
  *   node --no-warnings scripts/pre-pr.ts verify <bug:<key>|feature:<f>> --root <TARGET_ROOT> --data <plugin data dir> [--base <branch>]
  */
 
@@ -382,7 +383,7 @@ export interface DependencyNotice {
 
 /**
  * The one dependency inspection behind both `deps` (early, informational) and the gate
- * (mandatory). Read-only: it runs `--version` on Python candidates, checks that browser files
+ * (whether the optional PDF is built, 0.9.7 R1-F4). Read-only: it runs `--version` on Python candidates, checks that browser files
  * exist, writes nothing, launches no browser and caches nothing.
  */
 export function inspectDependencies(probes: Probes = REAL_PROBES): {
@@ -419,7 +420,7 @@ export const DEPENDENCY_STEP =
   "**Pre-PR dependency notice — once, right after the Node.js preflight; never a stop.** Run `node --no-warnings \"${CLAUDE_PLUGIN_ROOT}/scripts/pre-pr.ts\" deps`. " +
   "It is read-only and bounded: it runs `--version` on the Python candidates and looks for a browser file — it installs, writes and launches nothing. " +
   "On `PRE_PR_DEPENDENCIES_DISCOVERED` say nothing. On `PRE_PR_DEPENDENCIES_MISSING` show one short warning per entry of `notices` (the `dependency`, what was `found`, `why` and `fix`), then: " +
-  "\"This command continues. `/pre-pr` needs this to build its mandatory PDF, so resolve it before then; recheck with `<recheck>`.\" " +
+  "\"This command continues. `/pre-pr` uses this only for its optional PDF; without it the checklist is still recorded. Recheck with `<recheck>`.\" " +
   "On any other result, or if the command fails, warn in one line that the Pre-PR dependencies could not be checked and that `/pre-pr` checks them again. " +
   "In every case continue with this command — nothing below depends on the result.";
 
@@ -450,7 +451,7 @@ export function prePrDependencies(probes: Probes = REAL_PROBES): Record<string, 
     outcome: "PRE_PR_DEPENDENCIES_MISSING",
     ...base,
     notices: d.notices,
-    reason: `/pre-pr will not be able to build its mandatory PDF: ${d.notices.map((n) => `${n.dependency} ${n.status}`).join(", ")}. This command continues; resolve it before /pre-pr, then recheck with \`${RECHECK}\`.`,
+    reason: `/pre-pr will not be able to build its optional PDF: ${d.notices.map((n) => `${n.dependency} ${n.status}`).join(", ")}. This command continues, and /pre-pr records the checklist without it; recheck with \`${RECHECK}\`.`,
   };
 }
 
@@ -616,7 +617,8 @@ interface PrePrRecord {
   counts: { must: number; should: number; watch: number; critical: number };
   title: string;
   checklist_path: string;
-  pdf_path: string;
+  /** null: recorded without the optional PDF (0.9.7 R1-F4). */
+  pdf_path: string | null;
   result: "completed";
 }
 
@@ -650,25 +652,23 @@ export function verifyPrePr(req: { root: string; work: string; data?: string | n
   // The checklist is for the pull request from this branch: another branch is another pull request.
   if (w.scope.branch !== rec.branch) reasons.push({ code: "PRE_PR_BRANCH_CHANGED", message: `this Pre-PR was recorded on ${rec.branch ?? "a detached HEAD"}; the current branch is ${w.scope.branch ?? "a detached HEAD"}` });
 
+  // 0.9.7 R1-F4 (owner-agreed): the PDF is optional. It is a convenience copy of the checklist; the
+  // checklist, the review and the code binding decide freshness. A missing PDF never blocks.
   const pdfOk = existsSync(pdf) && pdfPageCount(readFileSync(pdf)) === 1;
-  // DEV-24: the interpreter is not chosen here — verify is read by readiness and must not probe.
-  // The gate adds the runnable command with the Python it resolved.
-  const regenerate = { script: PDF_SCRIPT, script_args: [md, "--no-open"], then: `node --no-warnings "${join(PLUGIN_ROOT, "scripts", "pre-pr.ts")}" verify ${w.work} --root "${w.root}" --data "${data.dir}"` };
-  const status = reasons.length > 0 ? "stale" : pdfOk ? "fresh" : "pdf-missing";
+  const status = reasons.length > 0 ? "stale" : "fresh";
   return {
     ok: status === "fresh",
     status,
     dir,
-    reasons: status === "pdf-missing" ? [{ code: "PRE_PR_PDF_MISSING", message: "the checklist is still valid but its PDF is missing — regenerate it (no new analysis)" }] : reasons,
+    reasons,
     checklist_path: md,
-    pdf_path: pdf,
+    pdf_path: pdfOk ? pdf : null,
     pdf_available: pdfOk,
     counts: rec.counts,
     title: rec.title,
     review: rec.review,
     code_map: rec.code_map,
     skill_current: rec.skill_fingerprint === skillFingerprint(),
-    ...(status === "pdf-missing" ? { regenerate } : {}),
   };
 }
 
@@ -684,29 +684,15 @@ export function prePrGate(req: { root: string; work: string; data?: string | nul
   if (inside(resolve(data.dir), w.root) || gitTopOf(data.dir) !== null) return { ok: false, outcome: "PRE_PR_DATA_DIR_IN_REPOSITORY", reason: `${data.dir} is inside a git repository — the checklist and PDF must stay outside every repository` };
 
   const existing = verifyPrePr(req, w);
-  if (existing.status === "fresh") return { ok: true, outcome: "PRE_PR_FRESH", reason: "an unchanged Pre-PR is already recorded for exactly this code and review — nothing to rerun", pdf_path: existing.pdf_path, checklist_path: existing.checklist_path, counts: existing.counts, next: readyNext(w), pre_pr_line: prePrLine({ work: w.work, head: w.scope.head, counts: existing.counts, pdf: existing.pdf_path, checklist: existing.checklist_path }) };
+  if (existing.status === "fresh") return { ok: true, outcome: "PRE_PR_FRESH", reason: "an unchanged Pre-PR is already recorded for exactly this code and review — nothing to rerun", pdf_path: existing.pdf_path, checklist_path: existing.checklist_path, counts: existing.counts, next: readyNext(w), pre_pr_line: prePrLine({ work: w.work, head: w.scope.head, counts: existing.counts, pdf: existing.pdf_path ?? "none", checklist: existing.checklist_path }) };
 
   // DEV-24: probed once per gate, never cached — a dependency that vanished since an early
   // notice still stops here, and one installed since is found.
+  // 0.9.7 R1-F4: without Python or a browser the checklist is still written and recorded — only the
+  // optional PDF is skipped (`pdf: "unavailable"`, with the notices). Never a stop.
   const deps = inspectDependencies(probes);
-  if (!deps.discovery_ready) {
-    return {
-      ok: false,
-      outcome: "PRE_PR_DEPENDENCY_MISSING",
-      reason: `the Pre-PR PDF is mandatory and cannot be built without ${deps.missing.join(" and ")}${existing.status === "pdf-missing" ? " (the recorded checklist is still valid — only its PDF must be rebuilt, once these are available)" : ""}`,
-      missing: deps.missing,
-      notices: deps.notices,
-      ...(existing.status === "pdf-missing" ? { pdf_missing: true } : {}),
-      recheck: RECHECK,
-    };
-  }
-  const interp = deps.python.interpreter as PythonInterpreter;
-  const pyArgv = [interp.command, ...interp.args];
-  const python = { command: interp.command, args: interp.args, version: interp.version, command_line: shellQuote(pyArgv) };
-  if (existing.status === "pdf-missing") {
-    const argv = [...pyArgv, existing.regenerate.script, ...existing.regenerate.script_args];
-    return { ok: true, outcome: "PRE_PR_PDF_MISSING", reason: existing.reasons[0].message, regenerate: { argv, command: shellQuote(argv), then: existing.regenerate.then }, python, browser: deps.browser, checklist_path: existing.checklist_path, pdf_path: existing.pdf_path };
-  }
+  const interp = deps.discovery_ready ? (deps.python.interpreter as PythonInterpreter) : null;
+  const python = interp ? { command: interp.command, args: interp.args, version: interp.version, command_line: shellQuote([interp.command, ...interp.args]) } : null;
 
   const code = w.scope.files.filter((f) => f.class === "code");
   return {
@@ -717,6 +703,8 @@ export function prePrGate(req: { root: string; work: string; data?: string | nul
     // 0.9.5 (DEV-24): structured — { command, args, version, command_line }. Before, a bare command string.
     python,
     browser: deps.browser,
+    pdf: deps.discovery_ready ? "build" : "unavailable",
+    ...(deps.discovery_ready ? {} : { pdf_notices: deps.notices, missing: deps.missing }),
     skill: { name: "regression-checklist", qualified: `${PLUGIN_NAME}:regression-checklist`, script: PDF_SCRIPT },
     scope: {
       branch: w.scope.branch,
@@ -733,14 +721,15 @@ export function prePrGate(req: { root: string; work: string; data?: string | nul
 }
 
 function readyNext(w: WorkState) {
-  return w.type === "bug" ? nextCommand("create-dev-qa-notes", w.work) : null;
+  // 0.9.7 R3 (REQ-097-DEL): feature work goes on to its QA handoff and ready decision too, then delivery.
+  return w.type === "bug" ? nextCommand("create-dev-qa-notes", w.work) : nextCommand("create-dev-qa-notes", w.work.replace(/^feature:/, ""));
 }
 
 /* ------------------------------------------------------------------- record */
 
 const refuse = (code: string, reason: string) => ({ ok: false, outcome: "PRE_PR_REFUSED", code, reason });
 
-export function recordPrePr(req: { root: string; work: string; data?: string | null; base?: string | null; doc?: string | null; checklist: string; pdf: string }): Record<string, any> {
+export function recordPrePr(req: { root: string; work: string; data?: string | null; base?: string | null; doc?: string | null; checklist: string; pdf?: string | null }): Record<string, any> {
   const w = workState(req);
   if (!w.ok) return w;
   const blocked = readiness(w);
@@ -749,17 +738,21 @@ export function recordPrePr(req: { root: string; work: string; data?: string | n
   if (data === null) return refuse("PRE_PR_DATA_UNRESOLVED", "the plugin's persistent data directory could not be located — pass --data");
   if (inside(resolve(data.dir), w.root) || gitTopOf(data.dir) !== null) return refuse("PRE_PR_DATA_DIR_IN_REPOSITORY", `${data.dir} is inside a git repository`);
 
-  for (const [what, p] of [["checklist", req.checklist], ["PDF", req.pdf]] as const) {
+  const withPdf = typeof req.pdf === "string" && req.pdf !== "";
+  for (const [what, p] of ([["checklist", req.checklist], ...(withPdf ? [["PDF", req.pdf]] : [])] as Array<readonly ["checklist" | "PDF", string]>)) {
     if (!p || !isAbsolute(p) || !existsSync(p) || !statSync(p).isFile()) return refuse("INVALID_ARGUMENT", `--${what === "PDF" ? "pdf" : "checklist"} must be the absolute path of the ${what} the skill wrote`);
     if (inside(realpathSync(p), w.root) || gitTopOf(p) !== null) return refuse("PRE_PR_INSIDE_REPOSITORY", `the ${what} ${p} is inside a git repository — it must never be part of a repository or a PR`);
   }
   const mdBuf = readFileSync(req.checklist);
   const parsed = parseChecklist(mdBuf.toString("utf-8"));
   if (!parsed.ok) return refuse("PRE_PR_CHECKLIST_INVALID", parsed.reason);
-  const pdfBuf = readFileSync(req.pdf);
-  if (pdfBuf.subarray(0, 5).toString("latin1") !== "%PDF-") return refuse("PRE_PR_PDF_INVALID", `${req.pdf} is not a PDF — the PDF is mandatory`);
-  const pages = pdfPageCount(pdfBuf);
-  if (pages !== 1) return refuse("PRE_PR_PDF_NOT_ONE_PAGE", `the PDF has ${pages} pages — it must be exactly one; shorten the checklist and build it again`);
+  if (withPdf) {
+    // Optional (R1-F4), but a PDF that is given is the one-page rendering of this checklist or nothing.
+    const pdfBuf = readFileSync(req.pdf as string);
+    if (pdfBuf.subarray(0, 5).toString("latin1") !== "%PDF-") return refuse("PRE_PR_PDF_INVALID", `${req.pdf} is not a PDF — pass a valid PDF or leave --pdf out (the PDF is optional)`);
+    const pages = pdfPageCount(pdfBuf);
+    if (pages !== 1) return refuse("PRE_PR_PDF_NOT_ONE_PAGE", `the PDF has ${pages} pages — it must be exactly one; shorten the checklist and build it again, or leave --pdf out`);
+  }
   if (w.review.findings_fingerprint === null || w.review.record_path === null) return refuse("PRE_PR_REVIEW_MISSING", "the internal review record could not be read");
 
   const dir = prePrDir(data.dir, w.root, w.work);
@@ -779,7 +772,7 @@ export function recordPrePr(req: { root: string; work: string; data?: string | n
     counts: { must: parsed.must, should: parsed.should, watch: parsed.watch, critical: parsed.critical },
     title: parsed.title,
     checklist_path: join(dir, CHECKLIST),
-    pdf_path: join(dir, PDF),
+    pdf_path: withPdf ? join(dir, PDF) : null,
     result: "completed",
   };
   try {
@@ -790,7 +783,8 @@ export function recordPrePr(req: { root: string; work: string; data?: string | n
       renameSync(tmp, target);
     };
     put(record.checklist_path, (t) => copyFileSync(req.checklist, t));
-    put(record.pdf_path, (t) => copyFileSync(req.pdf, t));
+    if (record.pdf_path) put(record.pdf_path, (t) => copyFileSync(req.pdf as string, t));
+    else if (existsSync(join(dir, PDF))) unlinkSync(join(dir, PDF)); // an older PDF is not this checklist's
     put(join(dir, "record.json"), (t) => writeFileSync(t, JSON.stringify(record, null, 2) + "\n"));
   } catch (e) {
     for (const f of [CHECKLIST, PDF, "record.json"]) {
@@ -810,7 +804,7 @@ export function recordPrePr(req: { root: string; work: string; data?: string | n
     checklist_path: record.checklist_path,
     counts: record.counts,
     next_command: readyNext(w),
-    pre_pr_line: prePrLine({ work: w.work, head: w.scope.head, counts: record.counts, pdf: record.pdf_path, checklist: record.checklist_path }),
+    pre_pr_line: prePrLine({ work: w.work, head: w.scope.head, counts: record.counts, pdf: record.pdf_path ?? "none", checklist: record.checklist_path }),
   };
 }
 
@@ -833,7 +827,7 @@ function main(): void {
   const req = { root: flags.root ?? "", work: work ?? "", data: flags.data || null, base: flags.base || null, doc: flags.doc || null };
   if (cmd === "deps") print(positional.length === 1 ? prePrDependencies() : { ok: false, outcome: "USAGE", blocking: false, reason: "usage: pre-pr.ts deps (no other arguments) — this is not a dependency result" });
   if (cmd === "gate") print(prePrGate(req));
-  if (cmd === "record") print(recordPrePr({ ...req, checklist: flags.checklist ?? "", pdf: flags.pdf ?? "" }));
+  if (cmd === "record") print(recordPrePr({ ...req, checklist: flags.checklist ?? "", pdf: flags.pdf ?? null }));
   if (cmd === "verify") print(verifyPrePr(req));
   print({ ok: false, outcome: "UNKNOWN_COMMAND", reason: "usage: pre-pr.ts deps | gate|record|verify <bug:<key>|feature:<feature>> --root <dir> --data <plugin data dir> [--checklist <md> --pdf <pdf>] [--base <branch>]" });
 }

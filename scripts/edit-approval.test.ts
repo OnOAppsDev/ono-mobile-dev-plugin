@@ -415,11 +415,12 @@ try {
     const featurePart = it.slice(it.indexOf("\n## 2. "));
     check("29 /implement-task's feature sections never mention the cycle approval", !/edit-approval|cycle approval/i.test(featurePart));
     const bug = it.slice(it.indexOf("## 1a. Bug work")).split("\n## 2. ")[0];
-    check("UX: /implement-task asks once per cycle — Implement Fix Cycle <n>?", /Implement Fix Cycle <n>\?/.test(bug) && /scripts\/edit-approval\.ts" approve bug:<bug_key>/.test(bug));
+    // 0.9.7 R1: once per cycle, as one native confirmation of the decision call (no chat question, no typed name).
+    check("UX: /implement-task approves once per cycle — one decision call, one native confirmation", /scripts\/edit-approval\.ts" approve bug:<bug_key> --root "<TARGET_ROOT>" --by "<user\.name> <user\.email>"/.test(bug) && /the developer's one confirmation/.test(bug) && !/Implement Fix Cycle <n>\?/.test(bug));
     check("UX: no re-approval between tasks of an approved cycle", /without asking again/i.test(bug));
     check("UX: an out-of-scope file stops before the edit, with file, why, task and non-goal", /scripts\/edit-approval\.ts" expand/.test(bug) && ["requested file", "why", "task", "non-goal"].every((w) => bug.toLowerCase().includes(w)));
     const ab = read("commands/analyze-bug.md");
-    check("UX: /analyze-bug's continue offer is the cycle approval", /Implement Fix Cycle <n>\?/.test(ab) && /Planned implementation scope/.test(ab) && /scripts\/edit-approval\.ts" approve/.test(ab));
+    check("UX: /analyze-bug's one decision is the plan and its cycle together", /scripts\/edit-approval\.ts" approve bug:<bug_key> [^\n]*--plan-fingerprint/.test(ab) && /the planned scope \(files\)/.test(ab) && !/Implement Fix Cycle <n>\?/.test(ab));
     check("the suite is registered", read("scripts/check.ts").includes('"edit-approval"'));
   }
 
@@ -585,6 +586,54 @@ try {
     check("CT-7 a recorded expansion covers exactly its file", e?.ok === true && hook(HOOK, edit(r, OUTSIDE)).decision === "allow", JSON.stringify(e));
     check("CT-7 …never the expanded file's conventional test", hook(HOOK, edit(r, "app/src/test/java/com/acme/checkout/CheckoutScreenTest.kt")).decision === "ask");
     check("CT-8 a conventional test file outside the repository is never allowed", api.checkEdit({ file: join(TMP, `elsewhere-ct-${n}`, VM_TEST), cwd: r.root }).decision === "ask");
+  }
+
+  // 0.9.7 R1 (PF): the plan and its fix cycle approved as one decision, with --plan-fingerprint.
+  {
+    const draft = (o: { branch?: string } = {}) => {
+      const r = repo(o);
+      writeFileSync(r.plan, PLAN1); // back to the unapproved draft, as /analyze-bug presents it
+      return r;
+    };
+    const RECORD = (r: Repo) => join(r.root, "docs/tasks/bugs/BUG-43.cycle-approval.json");
+    const planStatus = (r: Repo) => /^status: (\S+)/m.exec(readFileSync(r.plan, "utf-8"))?.[1];
+    const fp = (r: Repo) => approvalFingerprint(readFileSync(r.plan)) as string;
+    const BOTH = (r: Repo, f: string, extra: Record<string, unknown> = {}) => api.approveCycle?.({ root: r.root, work: W, by: "dana", planFingerprint: f, ...extra });
+
+    let r = draft();
+    check("PF-0 the fixture plan starts as a draft", planStatus(r) === "draft", String(planStatus(r)));
+    const ok = BOTH(r, fp(r));
+    check("PF-1 one call approves the plan and its cycle", ok?.ok === true && ok.outcome === "CYCLE_APPROVED" && ok.plan_approval?.approval_fingerprint === fp(r) && planStatus(r) === "approved" && existsSync(RECORD(r)), JSON.stringify(ok));
+    start(r, "T1");
+    check("PF-1 …and an in-scope edit is then allowed without asking", hook(HOOK, edit(r, MAIN)).decision === "allow");
+    check("PF-1 …an out-of-scope edit still asks", hook(HOOK, edit(r, OUTSIDE)).decision === "ask");
+
+    r = draft();
+    const wrong = BOTH(r, "sha256:" + "0".repeat(64));
+    check("PF-2 a fingerprint of other content approves neither", wrong?.ok === false && wrong.code === "FINGERPRINT_MISMATCH" && planStatus(r) === "draft" && !existsSync(RECORD(r)), JSON.stringify(wrong));
+
+    r = draft();
+    const shown = fp(r);
+    writeFileSync(r.plan, readFileSync(r.plan, "utf-8").replace("cart badge", "cart badge, receipts"));
+    const moved = BOTH(r, shown);
+    check("PF-3 content changed after it was shown approves neither", moved?.ok === false && moved.code === "FINGERPRINT_MISMATCH" && planStatus(r) === "draft" && !existsSync(RECORD(r)), JSON.stringify(moved));
+
+    r = draft({ branch: "main" });
+    const onMain = BOTH(r, fp(r));
+    check("PF-4 on a protected branch neither is approved (cycle preconditions first)", onMain?.ok === false && onMain.code === "BRANCH_PROTECTED" && planStatus(r) === "draft" && !existsSync(RECORD(r)), JSON.stringify(onMain));
+
+    r = draft();
+    const corr = BOTH(r, fp(r), { task: "T1" });
+    check("PF-5 a same-cycle correction is never combined with the plan", corr?.ok === false && corr.code === "CORRECTION_NOT_COMBINED" && planStatus(r) === "draft", JSON.stringify(corr));
+
+    r = draft();
+    const noName = api.approveCycle?.({ root: r.root, work: W, by: "", planFingerprint: fp(r) });
+    check("PF-6 an empty label approves neither", noName?.ok === false && planStatus(r) === "draft" && !existsSync(RECORD(r)), JSON.stringify(noName));
+
+    r = draft();
+    const cli = spawnSync(process.execPath, ["--no-warnings", join(HERE, "edit-approval.ts"), "approve", W, "--root", r.root, "--by", "dana", "--plan-fingerprint", fp(r)], { encoding: "utf-8" });
+    const out = JSON.parse(cli.stdout || "{}");
+    check("PF-7 the CLI takes --plan-fingerprint under the bug's lock", out.ok === true && out.outcome === "CYCLE_APPROVED" && planStatus(r) === "approved", cli.stdout.slice(0, 300));
   }
 } finally {
   rmSync(TMP, { recursive: true, force: true });

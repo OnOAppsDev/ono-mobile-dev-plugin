@@ -1,0 +1,16 @@
+{
+  "description": "One native confirmation per material decision: asks before a Dev Plugin decision helper records a decision (showing what is decided), denies indirect forms of a decision call, and lets the plugin's routine helper calls through without a prompt.",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/confirm-decision-calls.sh\""
+          }
+        ]
+      }
+    ]
+  }
+}

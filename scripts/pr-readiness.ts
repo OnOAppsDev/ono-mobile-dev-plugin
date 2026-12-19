@@ -13,7 +13,7 @@
  * the pull request description; and `ready_for_pr`.
  *
  *   An active Ono workflow is ready only when its internal review is fresh with no Blocking
- *   finding, its Pre-PR is fresh with its PDF, every required document is committed, and the
+ *   finding, its Pre-PR is fresh (its PDF is optional since 0.9.7), every required document is committed, and the
  *   committed code is exactly the reviewed code.
  *   A branch with no identifiable Ono work is not blocked: it carries the warning NO_ONO_WORK.
  *   An unsupported or missing contract version is never ready: `compatible: false`.

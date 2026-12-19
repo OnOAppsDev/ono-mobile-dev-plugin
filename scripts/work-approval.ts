@@ -456,6 +456,12 @@ function main(): void {
   const kind = flag("kind") ?? "bug-work-plan";
   // 0.9.6 (DEV-16 B1): the feature kinds live in feature-approval.ts (no bug module on their path);
   // loaded only for them, so the bug path is unchanged.
+  // 0.9.7 R2: the Feature Flow's one planning decision (feature-planning.ts approvePlanningSet).
+  if (kind === "feature-planning") {
+    if (cmd !== "approve" || !path || path.startsWith("--")) print(refuse("UNKNOWN_COMMAND", "usage: work-approval.ts approve <task breakdown> --kind feature-planning --by <identity> --fingerprint <plan set fingerprint> [--root <dir>]"));
+    import("./feature-planning.ts").then((m) => print(m.approvePlanningSet(path, { by: flag("by"), fingerprint: flag("fingerprint"), root: flag("root") })));
+    return;
+  }
   if (FEATURE_KINDS_CLI.has(kind)) {
     // B4b: through feature-qa-handoff.ts, which registers the QA handoff kind's evidence and preconditions.
     import("./feature-qa-handoff.ts").then((m) => print(m.featureCli(args)));

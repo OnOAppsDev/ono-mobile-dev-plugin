@@ -5,11 +5,11 @@ argument-hint: <BUG-27 | qa=BUG-27 [--qa-repo=<path>] | --external=<key> --repor
 
 **Node.js preflight — first, before any plugin script.** Run `node "${CLAUDE_PLUGIN_ROOT}/scripts/node-preflight.mjs"`. If it exits non-zero, stop: show the developer its `message` verbatim and run nothing else — this command's helper scripts cannot run on that Node.js (README § Requirements).
 
-**Pre-PR dependency notice — once, right after the Node.js preflight; never a stop.** Run `node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/pre-pr.ts" deps`. It is read-only and bounded: it runs `--version` on the Python candidates and looks for a browser file — it installs, writes and launches nothing. On `PRE_PR_DEPENDENCIES_DISCOVERED` say nothing. On `PRE_PR_DEPENDENCIES_MISSING` show one short warning per entry of `notices` (the `dependency`, what was `found`, `why` and `fix`), then: "This command continues. `/pre-pr` needs this to build its mandatory PDF, so resolve it before then; recheck with `<recheck>`." On any other result, or if the command fails, warn in one line that the Pre-PR dependencies could not be checked and that `/pre-pr` checks them again. In every case continue with this command — nothing below depends on the result.
+**Pre-PR dependency notice — once, right after the Node.js preflight; never a stop.** Run `node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/pre-pr.ts" deps`. It is read-only and bounded: it runs `--version` on the Python candidates and looks for a browser file — it installs, writes and launches nothing. On `PRE_PR_DEPENDENCIES_DISCOVERED` say nothing. On `PRE_PR_DEPENDENCIES_MISSING` show one short warning per entry of `notices` (the `dependency`, what was `found`, `why` and `fix`), then: "This command continues. `/pre-pr` uses this only for its optional PDF; without it the checklist is still recorded. Recheck with `<recheck>`." On any other result, or if the command fails, warn in one line that the Pre-PR dependencies could not be checked and that `/pre-pr` checks them again. In every case continue with this command — nothing below depends on the result.
 
 Prepare the bug named in `$ARGUMENTS` for implementation. This is the single entry point for first-time bug preparation. It produces **one** artifact, `docs/bugs/<bug_key>/bug-work-plan.md` (`docs/bug-work-plan-contract.md`), and ends with **one** human approval. It plans; it never implements, never creates task state, and never writes anywhere but that plan.
 
-The deterministic decisions all come from `scripts/analyze-bug.ts` (`start` · `scaffold` · `check`), which runs bug intake through `scripts/bug-intake.ts`. Never re-derive in prose what a helper decided. All three helpers always exit 0 and print one JSON object, so branch on its `outcome` / `ok`.
+The deterministic decisions all come from `scripts/analyze-bug.ts` (`start` · `scaffold` · `check`), which runs bug intake through `scripts/bug-intake.ts`. Never re-derive in prose what a helper decided. All three helpers always exit 0 and print one JSON object, so branch on its `outcome` / `ok`. Run each helper call as its own Bash command, never joined to another command (`;`, `|`, a second `&&`). Read repository files with the Read, Grep and Glob tools, not with shell `cat`, `ls` or `grep`. Then neither raises a permission prompt (`docs/command-handoff.md` § Autonomous Bug Flow).
 
 ### Output policy
 
@@ -173,12 +173,12 @@ node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/bug-transition.ts" apply   <tr
 
    ```
    <Transition> bug:<bug_key>?
-   1. Yes — as: <your name>, because: <your reason>
+   1. Yes, because: <your reason>
    2. No
    ```
 
-3. Only an explicit choice of option 1, with the developer's own name and reason, authorises it. **"Continue", "yes" to a continuation question, silence, or an answer to any other question is not a decision.** Never infer the name; never write the reason for them.
-4. Run `apply` with the preview's `token` as `--expect`. `STATE_CHANGED` means the state moved after it was shown: nothing was written — preview again and ask again; never retry automatically. `LOCK_BUSY` means another helper is changing this bug: wait and preview again. `ALREADY_APPLIED` means the same decision was already applied (an interrupted run is completed).
+3. Only an explicit choice of option 1, with the developer's own reason, starts it. **"Continue", "yes" to a continuation question, silence, or an answer to any other question is not a decision.** Never write the reason for them. The name is never asked: `--by` is the git identity (`docs/command-handoff.md` § Bug Flow decision calls).
+4. Run `apply` with the preview's `token` as `--expect`. Claude Code's prompt for this call is the developer's confirmation; No records nothing. `STATE_CHANGED` means the state moved after it was shown: nothing was written — preview again and ask again; never retry automatically. `LOCK_BUSY` means another helper is changing this bug: wait and preview again. `ALREADY_APPLIED` means the same decision was already applied (an interrupted run is completed).
 5. Nothing here reverts code, stages or unstages files, or deletes artifacts. After `close`, report the claimed files that still differ (`claims`): reverting them is the developer's separate action.
 
 After `replan`, the appended cycle is unfinished: rerun `start` — it is `BUG_CYCLE_INCOMPLETE` — and continue at step 3a, item 3 (the developer cycle's judgement labels and its `C<n>-T<m>` tasks), then steps 8 and 9. After `reactivate`, rerun `start`: a bug whose plan had been approved is `BUG_REPLAN_REQUIRED` (`reactivation`) — every gate refuses its old cycle; a never-approved draft continues as a draft. After `restore-approved` or `accept-unverified-history`, rerun `start`.
@@ -285,7 +285,7 @@ Then fill the six `repo_knowledge_*` frontmatter fields exactly as the `repo-kno
 
 ## 7. Analyze: root cause, fix design, verification, tasks
 
-The analysis runs in the planning subagent, the existing `feature-architect` agent. Run it through the Agent tool with `subagent_type` set to `start`'s `planner.subagent_type`, verbatim. Never analyse or plan in this conversation. It applies the shared `platform-planning` methodology against exactly one planning lane, resolved from the confirmed platform and never re-detected:
+The analysis runs in the planning subagent, the existing `feature-architect` agent. Run it through the Agent tool with `subagent_type` set to `start`'s `planner.subagent_type`, verbatim. Never analyse or plan in this conversation. Every Bug Flow subagent prompt carries the **tool discipline** of `docs/command-handoff.md` § Autonomous Bug Flow (Read/Grep/Glob to read files and Write/Edit to change them, one shell command per Bash call, no inline code — `node -e`, `python -c` or an interpreter heredoc such as `python3 - <<EOF` — and no scratch files outside the repository). It applies the shared `platform-planning` methodology against exactly one planning lane, resolved from the confirmed platform and never re-detected:
 
 | Confirmed `platform` | Agent | Shared methodology | Planning lane | Status |
 |---|---|---|---|---|
@@ -296,7 +296,7 @@ The analysis runs in the planning subagent, the existing `feature-architect` age
 
 **Exactly one planning lane is ever loaded.**
 
-- **Readiness gate (any platform).** Before invoking, check the resolved planning lane for the placeholder marker. The marker is a frontmatter `description` ending "not yet authored, currently a structure-only placeholder" **and** a `## Status: Not yet authored` heading; match on those markers only. If present, **stop with: "Platform architecture methodology for `<platform>` is not yet authored"**. Do not fall back to another platform's lane. **No lane is gated today.**
+- **Readiness gate (any platform).** Before invoking, check the resolved planning lane for the placeholder marker. The marker is a frontmatter `description` ending "not yet authored, currently a structure-only placeholder" **and** a `## Status: Not yet authored` heading; match on those markers only, reading the lane's `SKILL.md` with the Read tool (never a `cd` into the plugin and a shell `grep`, which Claude Code has to ask about). If present, **stop with: "Platform architecture methodology for `<platform>` is not yet authored"**. Do not fall back to another platform's lane. **No lane is gated today.**
 
 Give the agent:
 - `TARGET_ROOT` and the absolute plan path;
@@ -351,81 +351,61 @@ node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/analyze-bug.ts" check <ref-arg
 
 Both must report `ok: true`. The planning subagent fixes every reported problem in the plan and runs both again; this conversation runs both once more before step 9. Never present a plan that fails either. `check` may also return `warnings` that do not block. `NON_GOAL_SCOPE_CONFLICT` means a backticked path a non-goal names — in its lead-in or any nested bullet — is also listed for editing (a task's files touched or the affected files): the non-goal wins and the path is never in the approved edit scope. Resolve it in the plan (remove one of the two) before presenting it, or state it plainly in step 9.
 
-## 9. One human approval
+## 9. One human decision: authorise the plan and its fix cycle
 
-Present a concise summary:
-- the bug (key, origin, context level);
-- the routing — platform, device type and its source (`routing.recorded`: confirmed by the developer, inherited from the related feature, or resolved from Project Knowledge with its surfaces and knowledge commit);
-- the root cause or hypothesis, with its labels;
-- the fix surface;
-- the risks;
-- the tasks;
-- the verification strategy;
-- any `refreshRecommendation`.
+0.9.7 R1 (`docs/command-handoff.md` § Autonomous Bug Flow). The plan and its fix cycle are **one decision**, confirmed once in Claude Code's own prompt. No chat question is asked, and no name is typed.
 
-**When intake was partial, say first that QA ownership state is unverified, and list the warnings.**
+1. **Branch.** The cycle approval is bound to a fix branch, never `main` or `master`. If `git branch --show-current` names either, create the fix branch now: `git switch -c fix/<bug_key in lower case>`. Say so in one line.
+2. **Read the fingerprint** of the plan exactly as you will present it:
 
-First read the approval fingerprint of the plan exactly as you will present it:
+   ```
+   node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/work-approval.ts" verify "<absolute plan path>"
+   ```
+
+   Keep its `approval_fingerprint`. Read the cycle's scope:
+
+   ```
+   node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/edit-approval.ts" scope bug:<bug_key> --root "<TARGET_ROOT>"
+   ```
+
+3. **Present the decision in at most 12 lines:**
+   - the bug (key, origin). **When intake was partial, say first that QA ownership state is unverified, and list the warnings;**
+   - the root cause or hypothesis, with its label;
+   - the fix and the cycle's tasks;
+   - the planned scope (files) and non-goals;
+   - the verification (the regression test that fails first; manual checks only if any);
+   - the routing — platform, device type and its source (`routing.recorded`: confirmed by the developer, inherited from the related feature, or resolved from Project Knowledge); any `refreshRecommendation`;
+   - and, last, **Delivery when ready: one commit, push of `<branch>`, draft PR to `<base>`. Merge and release are not included.**
+4. **Make the decision call at once.** `--by` is the git identity (`git config user.name`, `git config user.email`), never asked:
+
+   ```
+   node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/edit-approval.ts" approve bug:<bug_key> --root "<TARGET_ROOT>" --by "<user.name> <user.email>" --plan-fingerprint "<approval_fingerprint>"
+   ```
+
+   Claude Code asks the developer to confirm this call, and shows what it decides. **That confirmation is the authorisation.**
+   - **`CYCLE_APPROVED`** (`plan_approval` shows the plan's approval): go to §10.
+   - **Not run** (the developer declined, choosing No): nothing was approved. Say in one line that the plan stays a draft and that rerunning `/analyze-bug <ref>` resumes at approval without regenerating it. Stop.
+   - **A refusal, verbatim.** Nothing is approved on any refusal:
+     - `FINGERPRINT_MISMATCH`: the plan changed after it was shown; present it again and make the call again.
+     - `BRANCH_PROTECTED`: step 1 was missed.
+     - From fix cycle 2 on: `HISTORY_CHANGED`, `HISTORY_UNVERIFIABLE`, `BUG_CLOSED`, `BUG_REPLAN_REQUIRED`, ….
+   - Never write `status` or any `approved_*` field yourself.
+
+## 10. Continue without asking
+
+Only after `CYCLE_APPROVED`, or when `start` reports `BUG_PLAN_APPROVED` and `edit-approval.ts status` says `reusable: true`:
+1. Run `start` again. It returns `next_command`: the cycle's first unfinished task (`/implement-task bug:<bug_key> T1`, or `C<n>-T1` for fix cycle n).
+2. Report the plan path and its approval in one line, then **invoke it at once**, with no "Continue?". Invoke the Skill tool with `skill` set to `next_command.skill` and `args` set to `next_command.args`, verbatim; never a bare command name.
+3. **Fallback.** If that invocation is unavailable or fails, show `next_command.display` as the command to run. Never guess another skill name or form.
+
+When the plan is approved but its cycle isn't (a 0.9.6 plan approved before this version), make only the cycle's decision call, without `--plan-fingerprint`:
 
 ```
-node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/work-approval.ts" verify "<absolute plan path>"
+node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/edit-approval.ts" approve bug:<bug_key> --root "<TARGET_ROOT>" --by "<user.name> <user.email>"
 ```
 
-Keep its `approval_fingerprint`. Then ask once, for the plan as written and for the approver's identity:
+Then continue as above.
 
-```
-Approve this Bug Work Plan for <bug_key>?
-1. Approve — as: <your name>
-2. Not now — leave it as a draft
-```
+`/implement-task` needs no evidence source. It resolves the canonical evidence snapshot and re-runs every one of its own gates: it re-reads the bug evidence and re-verifies the approval before every task (`commands/implement-task.md` §1a). Continuing never replaces an approval (`docs/command-handoff.md`). The cycle approval covers code edits, and the delivery at ready announced in §9; **never a merge or a release**.
 
-- **Approved.** Run:
-
-  ```
-  node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/work-approval.ts" approve "<absolute plan path>" --by "<approver>" --fingerprint "<approval_fingerprint>"
-  ```
-
-  - The identity is the one the human gave. It is never inferred.
-  - The helper binds the approval to the plan's content, identity and cycle, and approves only the content whose fingerprint was presented: `FINGERPRINT_MISMATCH` means the plan changed after it was shown — present it again and ask again. `FINGERPRINT_REQUIRED` means the fingerprint was omitted.
-  - From fix cycle 2 on, it refuses earlier cycles that differ from their approved content (`HISTORY_CHANGED`, `HISTORY_UNVERIFIABLE`) and a closed or not-yet-replanned bug (`BUG_CLOSED`, `BUG_REPLAN_REQUIRED`, …). Report the refusal verbatim.
-  - Never write `status` or any `approved_*` field yourself.
-  - Report a refusal verbatim.
-- **Declined.** Leave the plan as a draft. Say that rerunning `/analyze-bug <ref>` resumes at approval without regenerating it. There is no next command.
-
-## 10. Report and continue
-
-Only after `work-approval.ts approve` succeeds — or on `BUG_PLAN_APPROVED` — run `start` again; it returns `next_command`, the cycle's first unfinished task: `/implement-task bug:<bug_key> T1`, or `C<n>-T1` for fix cycle n. Report the plan path, its approval status, the context level and any warnings.
-
-When `next_command` is a task, the offer to continue is the fix cycle's one implementation approval (`commands/implement-task.md` §1a). Read `edit-approval.ts status bug:<bug_key> --root "<TARGET_ROOT>"`:
-- `reusable: true` — the cycle is already approved: say so, then ask `Continue?`.
-- Otherwise read `edit-approval.ts scope bug:<bug_key> --root "<TARGET_ROOT>"` and ask:
-
-  ```
-  Bug Work Plan approved.
-
-  Cycle <n>:
-  - T1 — <description>
-  - T2 — <description>
-
-  Planned implementation scope:
-  - <path>
-  Non-goals: <non-goals>
-
-  Implement Fix Cycle <n>?
-  1. Yes — as: <your name>
-  2. Not now
-  ```
-
-  On an explicit yes, record it with the identity the developer gave:
-
-  ```
-  node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/edit-approval.ts" approve bug:<bug_key> --root "<TARGET_ROOT>" --by "<approver>"
-  ```
-
-When `next_command` is the bug review, ask `Continue?` in one short message.
-
-- **Continue only on an explicit yes.** Then invoke the Skill tool with `skill` set to `next_command.skill` and `args` set to `next_command.args`, verbatim — never a bare command name, and the developer never retypes it.
-- **Fallback.** If that invocation is unavailable or fails, show `next_command.display` as the command to run. Never guess another skill name or form.
-- `/implement-task` needs no evidence source: it resolves the canonical evidence snapshot, and re-runs every one of its own gates: it re-reads the bug evidence and re-verifies the approval before every task (`commands/implement-task.md` §1a). Continuing never replaces an approval (`docs/command-handoff.md`). The cycle approval covers code edits only — never a commit, a push or a merge.
-
-This command does not run implementation itself, and it never creates task state.
+This command does not run implementation itself (the next command does, with its own gates), and it never creates task state.
