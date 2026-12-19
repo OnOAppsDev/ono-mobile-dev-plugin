@@ -45,6 +45,7 @@ const WHAT = {
   "bug-verification record": "Record the fix cycle's verification results",
   "qa-handoff-gate approve": "Hand the bug fix to QA (ready for PR)",
   "lifecycle-lock recover": "Recover a stuck lifecycle lock",
+  "feature-questions answer": "Record the answer(s) to the feature's open questions",
 };
 
 /** Shell words of a command, or null when it holds anything but plain words, quotes and one `&&`. */
@@ -166,7 +167,34 @@ function flagsOf(args) {
   return { f, pos };
 }
 
-function summary(call) {
+/**
+ * 0.9.7 R3-F1: a batch of question answers (feature-questions answer --items <file>). The developer
+ * sees every answer it records: the file is read here, and its sha256 must equal --expect — the helper
+ * refuses any other bytes, so what is shown is what is applied. Unreadable, invalid, too long or a
+ * hash mismatch → deny (fail closed).
+ */
+export function answersBatch(call, cwd) {
+  try {
+    const { readFileSync } = process.getBuiltinModule("fs");
+    const { resolve } = process.getBuiltinModule("path");
+    const { createHash } = process.getBuiltinModule("crypto");
+    const { f } = flagsOf(call.args);
+    const rel = f.items[f.items.length - 1];
+    const buf = readFileSync(resolve(call.cwd ?? cwd ?? process.cwd(), rel));
+    const sha = `sha256:${createHash("sha256").update(buf).digest("hex")}`;
+    const expect = f.expect ? f.expect[f.expect.length - 1] : "";
+    if (expect !== sha) return { ok: false, why: `The answers file ${rel} is not the one named by --expect (its sha256 is ${sha})` };
+    const items = JSON.parse(buf.toString("utf-8"));
+    if (!Array.isArray(items) || items.length === 0 || items.length > 30) return { ok: false, why: `The answers file ${rel} must hold 1–30 answers` };
+    const flat = (v) => String(v ?? "").replace(/\s+/g, " ").trim();
+    const lines = items.map((x) => `- ${flat(x?.id)} (changes: ${flat(Array.isArray(x?.impact) ? x.impact.join(",") : x?.impact) || "?"}): ${flat(x?.answer)}`);
+    return { ok: true, lines: [`${items.length} answer(s), each bound to its question as shown:`, ...lines] };
+  } catch {
+    return { ok: false, why: "The answers file could not be read as JSON" };
+  }
+}
+
+function summary(call, extra = []) {
   const { f, pos } = flagsOf(call.args);
   const one = (k) => (f[k] ? f[k][f[k].length - 1] : "");
   const lines = [];
@@ -184,6 +212,8 @@ function summary(call) {
   for (const [k, label] of [["file", "file"], ["task", "task"], ["reason", "reason"], ["id", "question"], ["ack-major", "Major findings accepted"]]) {
     if (f[k]) lines.push(`${label}: ${f[k].join(", ")}`);
   }
+  if (call.script === "feature-questions" && call.verb === "answer" && f.answer) lines.push(`answer: ${one("answer")}`);
+  lines.push(...extra);
   lines.push(`Recorded as: ${one("by") || "(no name given)"} — a label for the record; your Yes is the approval.`);
   lines.push("Yes = approve exactly this. No = nothing is recorded and the work stops here.");
   return lines.join("\n");
@@ -238,11 +268,27 @@ export function readyState(dir, root, needReadiness) {
     const branch = git("branch", "--show-current");
     if (!branch || PROTECTED.has(branch)) return { ok: false, why: "not on a fix branch" };
     const store = join(top, "docs", "tasks", "bugs");
-    const keys = readdirSync(store).filter((f) => f.endsWith(".cycle-approval.json")).map((f) => {
+    let entries = [];
+    try { entries = readdirSync(store); } catch { entries = []; }
+    const keys = entries.filter((f) => f.endsWith(".cycle-approval.json")).map((f) => {
       try { const r = JSON.parse(readFileSync(join(store, f), "utf-8")); return r.branch === branch ? r.bug_key : null; } catch { return null; }
     }).filter(Boolean);
-    if (keys.length !== 1) return { ok: false, why: "no single bug is authorised on this branch" };
     const helper = (script, args) => JSON.parse(execFileSync(process.execPath, ["--no-warnings", join(root, "scripts", script), ...args], { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"], timeout: 45000 }));
+    if (keys.length === 0) {
+      // 0.9.7 R3 (REQ-097-DEL): feature work — the one feature whose run began on this branch, after its ready decision.
+      const tasks = join(top, "docs", "tasks");
+      let names = [];
+      try { names = readdirSync(tasks).filter((f) => f.endsWith("-task-state.json")); } catch { names = []; }
+      const features = names.filter((f) => {
+        try { return Object.values(JSON.parse(readFileSync(join(tasks, f), "utf-8"))?.tasks ?? {}).some((t) => t?.execution?.baseline?.branch === branch); } catch { return false; }
+      }).map((f) => f.slice(0, -"-task-state.json".length));
+      if (features.length !== 1) return { ok: false, why: "no single bug or feature is authorised on this branch" };
+      const work = `feature:${features[0]}`;
+      if (helper("feature-qa-handoff.ts", ["check", "--root", top, "--feature", features[0]]).next !== "done") return { ok: false, why: "the ready decision (the feature QA handoff) is not recorded and current" };
+      if (needReadiness && helper("pr-readiness.ts", ["check", "--root", top, "--contract", "1", "--work", work]).ready_for_pr !== true) return { ok: false, why: "pr-readiness is not ready_for_pr" };
+      return { ok: true, work, branch };
+    }
+    if (keys.length !== 1) return { ok: false, why: "no single bug is authorised on this branch" };
     const work = `bug:${keys[0]}`;
     if (helper("qa-handoff-gate.ts", ["check", work, "--root", top]).next !== "done") return { ok: false, why: "the ready decision (QA handoff) is not recorded and current" };
     if (needReadiness && helper("pr-readiness.ts", ["check", "--root", top, "--contract", "1", "--work", work]).ready_for_pr !== true) return { ok: false, why: "pr-readiness is not ready_for_pr" };
@@ -276,6 +322,15 @@ export function decide(cmd, root, ctx = {}) {
     const by = flagsOf(call.args).f.by;
     if (by && by.length && (!APPROVER.test(by[by.length - 1]) || PLACEHOLDERS.has(by[by.length - 1].toLowerCase()))) {
       return { decision: "deny", reason: `The decision's label --by ${JSON.stringify(by[by.length - 1])} is not one the helper accepts (letters, digits, spaces, . _ @ + -; no < >). Use the git identity as "<user.name> <user.email>" separated by a space, and make the call again — nothing was asked or recorded.` };
+    }
+    if (call.script === "feature-questions" && call.verb === "answer" && flagsOf(call.args).f.items && !flagsOf(call.args).f.expect) {
+      // Without --expect the helper writes nothing (EXPECT_REQUIRED) and returns the file's sha256: a read, no decision.
+      return { decision: "allow", reason: "Reads the answers file's hash (feature-questions answer --items without --expect records nothing)." };
+    }
+    if (call.script === "feature-questions" && call.verb === "answer" && flagsOf(call.args).f.items) {
+      const b = answersBatch(call, ctx.cwd);
+      if (!b.ok) return { decision: "deny", reason: `${b.why} — nothing was asked or recorded. Write the answers file again (a JSON array of { id, expect, answer, impact }), pass --expect with its sha256, and make the call again.` };
+      return { decision: "ask", reason: summary(call, b.lines) };
     }
     return { decision: "ask", reason: summary(call) };
   }

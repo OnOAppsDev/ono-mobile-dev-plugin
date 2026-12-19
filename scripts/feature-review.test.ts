@@ -200,6 +200,19 @@ try {
     check("figma: not-applicable is refused when the feature has a design reference", na.ok === false && /not-applicable is only/.test(na.reason));
     const concern = record(r.root, reviewInput(c.binding, { checks: { "acceptance-criteria": "concern" } }));
     check("checks: a concern without a finding citing its rule is refused", concern.ok === false && concern.code === "INVALID_CHECKS");
+    // 0.9.7 R3: the security pass is a check of the same record.
+    const secF = { severity: "major", platform: "react", path: CODE1, line: 3, rule: "SEC-NET-1", description: "token sent over plain HTTP", remediation: "use HTTPS and pinning per SEC-NET" };
+    const secPass = record(r.root, reviewInput(c.binding, { findings: [secF], checks: { security: "pass" } }));
+    check("R3 security: a security finding (SEC-*) with the check passed is refused — concern exactly when one is filed", secPass.ok === false && secPass.code === "INVALID_CHECKS" && /check security/.test(secPass.reason), show(secPass));
+    const secNoF = record(r.root, reviewInput(c.binding, { checks: { security: "concern" } }));
+    check("R3 security: a security concern without a security finding is refused", secNoF.ok === false && secNoF.code === "INVALID_CHECKS", show(secNoF));
+    check("R3 security: not required here (no marker, no sensitive file) — the context says so", c.security?.required === false, JSON.stringify(c.security));
+    const req1 = FR.securityRequired("| id |\n**Security-sensitive:** yes\n", ["src/a.ts"]);
+    const req2 = FR.securityRequired("", ["android/app/src/main/AndroidManifest.xml", "src/a.ts"]);
+    const req3 = FR.securityRequired("<!-- Security-sensitive: yes -->", ["ios/App/App.entitlements"]);
+    const secNone = FR.securityRequired("Security-sensitive: no", ["src/a.ts", "docs/x.md", "src/package.json.bak"]);
+    check("R3 security: required by the plan's marker, or by a sensitive file in the PR (manifest, entitlements, dependency manifest)", req1.required && req2.required && /AndroidManifest/.test(req2.reasons[0]) && req3.required && req3.reasons.length === 1 && /entitlements/.test(req3.reasons[0]), JSON.stringify([req1, req2, req3]));
+    check("R3 security: a marker inside an HTML comment, 'no', or an unlisted name never requires it", !secNone.required && !FR.securityRequired("<!-- Security-sensitive: yes -->", []).required, JSON.stringify(secNone));
     const moved = record(r.root, reviewInput({ ...c.binding, scope_fingerprint: "sha256:0" }));
     check("record: a binding that moved since the context is refused (review again)", moved.ok === false && moved.code === "REVIEW_STATE_MOVED");
     const blocking = record(r.root, reviewInput(c.binding, { checks: { "acceptance-criteria": "concern" }, findings: [{ severity: "blocking", platform: "react", path: CODE2, line: 1, rule: "FEATURE-CHECK-ACCEPTANCE", description: "the session is never stored", remediation: "persist it" }] }));

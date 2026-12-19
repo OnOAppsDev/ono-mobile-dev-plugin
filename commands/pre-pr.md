@@ -46,13 +46,7 @@ Nothing this command produces is ever inside the repository: the checklist and i
    It refuses — and records nothing — a checklist or PDF inside any git repository, a checklist with more than eight checks or without the template's shape, and a PDF that is not exactly one page. On `PRE_PR_RECORDED` it has copied both into the plugin's persistent data directory: report `pdf_path` (the developer can reopen it there later — the copy the skill opened in its temporary folder may be removed by the system), the 🔴/🟠 `counts`, and the skill's fixed line. On a refusal, report `reason` verbatim, say `✗ Pre-PR not complete`, and never repeat the skill's closing line as if it were.
 5. **Next.**
    - **Bug work:** invoke `next_command` — the QA handoff (`/create-dev-qa-notes bug:<bug_key>`, which ends with the developer's ready decision) — at once, without asking (`docs/command-handoff.md` § Autonomous Bug Flow), after one line: `✓ Pre-PR checklist ready (<must> 🔴 / <should> 🟠) — preparing the QA handoff`.
-   - **Feature work:** the work is ready for a pull request. Show the pull request description this plugin generates, for the developer to use as is:
-
-     ```
-     node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/pr-readiness.ts" describe --root "<TARGET_ROOT>" --work <work> --data "${CLAUDE_PLUGIN_DATA}" [--base "<target branch>"]
-     ```
-
-     Print its `description_markdown` verbatim and list its `warnings` (missing or inaccessible references, planning documents not yet in the pull request). Then: `Ready for PR. Commit, push and the pull request are done by the Platform Guardian's session closer — say "close the session".`
+   - **Feature work** (0.9.7 R3): exactly as for bug work. Invoke `next_command`, the QA handoff (`/create-dev-qa-notes <feature>`, which ends with the developer's ready decision and then the delivery), at once, without asking (`docs/command-handoff.md` § Autonomous Feature Flow), after one line: `✓ Pre-PR checklist ready (<must> 🔴 / <should> 🟠) — preparing the QA handoff`.
    - Either way, add one line while the Platform Guardian still carries its own pre-PR step: `If the session closer offers its own pre-PR check, answer "skip" — this Pre-PR is done.`
    - **Always end with the result line**, verbatim and alone on the last line: the `pre_pr_line` that `record` (or the gate's `PRE_PR_FRESH`) returned — `PRE_PR {"contract":1,"work":…,"head":…,"must":…,"should":…,"watch":…,"topRisk":…,"pdf":…}`. It is derived from the recorded Pre-PR, for a consumer that reads command output; the authoritative, machine-readable answer stays the readiness contract (`pr-readiness.ts check --contract 1`, its `pre_pr`). Never print it for a Pre-PR that was not recorded.
 

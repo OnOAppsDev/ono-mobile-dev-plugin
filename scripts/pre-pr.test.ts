@@ -174,7 +174,8 @@ try {
     const w = rec(r.root, out);
     check("record: completed, copied into the plugin's data directory", w.ok === true && w.outcome === "PRE_PR_RECORDED" && w.pdf_path.startsWith(DATA) && existsSync(w.pdf_path) && existsSync(w.checklist_path), show(w));
     check("record: counts read from the checklist", w.counts.must === 3 && w.counts.should === 0);
-    check("record: a feature is then ready for PR (no next command)", w.next_command === null);
+    // 0.9.7 R3 (REQ-097-DEL, owner decision): feature work goes on to its QA handoff and ready decision, then delivery — as bug work does.
+    check("record: a feature then goes on to its QA handoff (the ready decision), like a bug", w.next_command?.skill?.endsWith(":create-dev-qa-notes") && !String(w.next_command.args).startsWith("feature:"), JSON.stringify(w.next_command));
     const before = git(r.root, "status", "--porcelain", "--untracked-files=all", "--ignored");
     check("isolation: nothing of the Pre-PR is in the repository", !/regression-checklist|pre-pr/.test(before));
     check("verify: fresh", ver(r.root).status === "fresh", show(ver(r.root)));
@@ -191,7 +192,7 @@ try {
     const grep = spawnSync("git", ["-C", r.root, "grep", "-I", "-l", "--untracked", "-e", "PRE_PR", "-e", "prePr", "-e", "regression-checklist"], { encoding: "utf-8" });
     check("A3: nothing about the Pre-PR is written into the repository's task state or plans", grep.status === 1 && grep.stdout === "", grep.stdout);
     const st = featureStatus({ root: r.root, feature: FEATURE, data: DATA });
-    check("flow: review and Pre-PR fresh → ready for PR, handed to the Guardian", st.stage === "ready-for-pr" && st.next_command === null && /Platform Guardian/.test(st.message), st.stage);
+    check("flow: review and Pre-PR fresh → ready for PR; next the QA handoff, the ready decision and delivery (R3)", st.stage === "ready-for-pr" && st.next_command?.skill?.endsWith(":create-dev-qa-notes") && /ready decision/.test(st.message), st.stage);
 
     git(r.root, "add", "-A");
     git(r.root, "commit", "-qm", "login");

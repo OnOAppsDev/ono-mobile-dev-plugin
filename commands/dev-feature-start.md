@@ -49,6 +49,8 @@ Break an approved Detailed Design (DD) into a development task breakdown and a t
    | `android` | `feature-architect` | `platform-planning` | `android-dev-planning` | active |
    | `react` | `feature-architect` | `platform-planning` | `react-dev-planning` | active |
 
+   **Several platforms in scope (0.9.7 R3).** The breakdown groups its rows by platform. Every row still carries exactly one `platform`, the lead platform's or one listed in the analysis's `## Platforms in scope`, and the row is decomposed by an architect run with that platform's lane. Cross-platform order goes in `depends-on`. Every sensitive file the DD names appears explicitly in the `files touched` of the task that changes it, never as a directory. When the DD marks the work security-sensitive, the breakdown carries the line `Security-sensitive: yes` above its task table; the feature review then requires the security pass.
+
    **Exactly one planning lane is ever loaded.** The agent and the shared methodology are
    platform-independent; the lane resolved from the confirmed platform is the only source of
    platform content, and no other platform's lane or standards may be loaded.

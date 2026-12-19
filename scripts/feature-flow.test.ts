@@ -329,6 +329,14 @@ try {
     const pr = read("skills/platform-review/SKILL.md");
     check("R2 review triage: verify at the line, route patch/bad_plan/intent_gap/defer, at most 2 fix rounds", /## 9\. Triage before filing/.test(pr) && /`patch`/.test(pr) && /`bad_plan`/.test(pr) && /`intent_gap`/.test(pr) && /`defer`/.test(pr) && /at most 2 rounds/.test(pr));
     check("R2 command-handoff: the Autonomous Feature Flow names exactly two material decisions", /## Autonomous Feature Flow/.test(handoff) && /\*\*the planning\*\*/.test(handoff) && /\*\*ready\*\*/.test(handoff));
+    // 0.9.7 R3: multi-platform integration, consolidated questions, feature delivery — prose contracts.
+    const af = read("commands/analyze-feature.md"), dds = read("commands/dev-design-start.md"), dfs = read("commands/dev-feature-start.md");
+    check("R3 multi-platform: platform stays exactly one (the lead); others in `## Platforms in scope`, confirmed in the same answer", /\*\*lead platform\*\*/.test(af) && /`## Platforms in scope`/.test(af) && /in that one answer/.test(af) && /exactly \*\*exactly one\*\* platform|resolve to \*\*exactly one\*\* platform/.test(af));
+    check("R3 multi-platform: one architect run per platform lane; Comprehensive; sensitive files; Security-sensitive marker", /once per platform/.test(dds) && /exactly that platform's planning lane/.test(dds) && /always `Comprehensive`/.test(dds) && /Security-sensitive: yes/.test(dds) && /Security-sensitive: yes/.test(dfs) && /never as a directory/.test(dfs));
+    check("R3 /implement-task refuses a row whose platform is not in the feature's scope", /A row's platform must be in the feature's scope/.test(read("commands/implement-task.md")));
+    check("R3 consolidated questions: gathered once, asked in one message, grouped, with recommended defaults", /Consolidated questions/.test(handoff) && /\*\*one message\*\* lists every blocking question/.test(handoff) && /recommended default/.test(handoff));
+    const qa = read("commands/create-dev-qa-notes.md");
+    check("R3 feature delivery: the ready decision is one native confirmation, then one commit, push and a draft PR — never merge or release", /## 11\. Deliver \(feature\)/.test(qa) && /the developer's Yes is the ready decision/.test(qa) && /git commit -m "feat\(<feature>\)/.test(qa) && /gh pr create --draft/.test(qa) && /never merges and never releases/.test(qa));
     check("the suite is registered", read("scripts/check.ts").includes('"feature-flow"'));
   }
 } finally {

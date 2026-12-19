@@ -376,7 +376,8 @@ try {
       "5b. Accessibility applicability (decide once, from the confirmed context)": "dc940ea9472aafb271c37e2bde34a3f0d289c5d353b79767ac32a439e9f0bee0",
       "6. Task state and dependency completeness (read the store, then decide)": "1b5557e69e6c0d15e7e7f8c98bc4df73c5ef9105a7adabe5f5b8171deb97a3e5",
       "6a. Feature-wide impact report (always printed, blocks only what it must)": "db635a018cc1252cbeda06cc0a77ddb6016401e4b5715c8f9969ea30f4eed26d",
-      "7. Platform routing (read from the task row; never re-detect)": "b98a78404b69d00e1f20a05a3fcf4d953cafa723d6e8feaeef0c7c70b78eb0c1",
+      // 2026-12-19, 0.9.7 R3 — re-pinned on purpose (owner-authorised multi-platform integration): one added bullet refuses a row whose platform is not the lead or listed in the analysis's `## Platforms in scope`; routing itself is unchanged.
+      "7. Platform routing (read from the task row; never re-detect)": "7a37e7bc6b986ea738f728858ae1883a2a8e4f48c5f791a1351fe174f837515f",
       // 2026-12-07, 0.9.5 DEV-23 — re-pinned on purpose: one added paragraph says a validation checkpoint's `evidence` is an existing file, never a description, with `summary` for text and the immediate retry; nothing else in §7a moved.
       "7a. Record `in-progress` before handing off": "026286d63924b20aa00f3872fbd21b18c0a13d51bb04cd6b344c40db218322b4",
       // 2026-12-19, 0.9.7 R2 — re-pinned on purpose: the feature implementer's resolved inputs also carry the tool discipline of § Autonomous Feature Flow (no needless prompts); nothing else changed.
@@ -442,9 +443,10 @@ try {
       // Re-pinned for 0.9.6 DEV-16 B2 (2026-12-09): the feature planning commands ask for approval in the chat and record it through the helper, on purpose; planning-approval.test.ts (D3/D4) pins the new steps.
       // Re-pinned for 0.9.6 DEV-41 B2q (2026-12-13), owner-authorised: the three feature planning commands record open questions, read their stage's answers (analyze-feature 6a, dev-design-start 1/2c/5, dev-feature-start 1/3a) and handle questions-blocking, pointing to docs/command-handoff.md § Feature open questions; no Bug Flow step changed. feature-questions.test.ts (K1–K12) pins the new steps.
       // Re-pinned for 0.9.7 R2 (2026-12-19), owner-approved Feature Flow: one planning decision (native confirmation, no typed name) and the next planning step without asking; no Bug Flow step changed. feature-flow.test.ts and planning-approval.test.ts pin the new steps.
-      "commands/analyze-feature.md": "c0d05b4980f035502cf9a0e6c80b25978873c45f1b3193027a0e3843f24afc73",
-      "commands/dev-design-start.md": "c266aec844b39dbfcf88501ef706389f159ba2fcf1641efa9950018889efab81",
-      "commands/dev-feature-start.md": "b2e072173a9d03198d137e02c1942e1b2ebdc1456c3dd08c29cbcb455c5f860c",
+      // Re-pinned for 0.9.7 R3 (2026-12-19), owner-authorised: multi-platform features (the lead platform plus `## Platforms in scope`, one architect run per lane, sensitive files, the Security-sensitive marker) and consolidated questions; no Bug Flow step changed. feature-review.test.ts and the R3 prose checks pin them.
+      "commands/analyze-feature.md": "d14f9d38f361e5070bcd2252d988c894ca6d893cd2684fd5e4ceb10eae1b7345",
+      "commands/dev-design-start.md": "f10bbc8655ac9b5ace54fca4e4b34e25eb3036e37d00b16c79f91c4e512beeff",
+      "commands/dev-feature-start.md": "2238a5baa781fe10c9c93691032c8a9408427bd4c5ff5e257916e3b2ab04a441",
       // Re-pinned for 0.9.6 DEV-41 with DEV-16 B4b (2026-12-16), owner condition: /prepare-mobile-release step 5 now runs the release open-questions gate (feature-release-gate.ts); nothing else moved. feature-qa-handoff.test.ts (B4b-39) pins the step.
       "commands/prepare-mobile-release.md": "d8ea0619f3a100992d8c55cc058ad235ccc5ddb0b7ba0b0c7f5c981592a2bddd",
     };

@@ -733,7 +733,8 @@ export function prePrGate(req: { root: string; work: string; data?: string | nul
 }
 
 function readyNext(w: WorkState) {
-  return w.type === "bug" ? nextCommand("create-dev-qa-notes", w.work) : null;
+  // 0.9.7 R3 (REQ-097-DEL): feature work goes on to its QA handoff and ready decision too, then delivery.
+  return w.type === "bug" ? nextCommand("create-dev-qa-notes", w.work) : nextCommand("create-dev-qa-notes", w.work.replace(/^feature:/, ""));
 }
 
 /* ------------------------------------------------------------------- record */

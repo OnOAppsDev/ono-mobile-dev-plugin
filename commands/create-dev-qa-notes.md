@@ -41,7 +41,7 @@ It is read-only, always exits 0, and needs no QA Plugin. It checks the approved 
 | `blocked` | **Stop.** Report each blocker in one line with its `route`. When the result carries `next_command`, offer it under the Continue rule (`docs/command-handoff.md`) and chain only on an explicit yes. With several Task Breakdowns, pass the one meant as `--doc`. |
 | `write` | No handoff yet: continue with step 3. |
 | `approve` | The handoff exists and can be approved: go to step 10. When its approval is `approval_stale` (the plan set, the review, the task state or the accepted risks changed), first update the handoff from the current records (steps 3–7, strategy `Update`), then go to step 10. |
-| `done` | The handoff is `ready-for-qa` and current. Report it and `qa_next_action`, then stop. |
+| `done` | The handoff is `ready-for-qa` and current. Go to step 11 (deliver): it is idempotent, so a delivered branch is only reported. |
 
 List the review's Major findings (`majors`, each with its `id`) and every accepted question risk (`accepted_questions`, with its assumption) under the handoff's Known Limitations. The Majors are acknowledged one by one in the approval (step 10); the accepted risks are named so QA knows them.
 
@@ -126,13 +126,26 @@ Add the field after `dev_plan_link` if it is absent; update its value in place i
 
 Report the absolute path written, the existing-file strategy applied, and whether `qa_handoff_link` was recorded in the Task Breakdown. The handoff is `status: draft`; continue with step 10.
 
-## 10. Approve the handoff (feature)
+## 10. Approve the handoff (feature) — the ready decision
 
-Run the readiness check of step 2a again. If `next` is `blocked`, stop and report as there. If it is `approve`, show the handoff path and `approval_request.question` **verbatim** — it names each Major finding the approval acknowledges, one by one, and the accepted question risks QA is told of — and wait for the developer's answer.
+Run the readiness check of step 2a again. If `next` is `blocked`, stop and report as there. If it is `approve`, present the ready decision in a few lines: the handoff path, the review counts, each Major finding the approval acknowledges, one by one, and the accepted question risks QA is told of. Add the line: `Delivery on approval: one commit, push of <branch>, draft PR to <base>. Merge and release are not included.`
 
-Only the answer `approval_request.answer` ("Approve, as <name>", or "Reconfirm, as <name>" for a handoff marked ready-for-qa before 0.9.6) approves. On it, run `approval_request.command` exactly as given, with `<your name>` replaced by the name from the answer — one simple command, every path literal, one `--ack-major` per Major finding. It takes the feature lock, re-checks every precondition, and writes `status: ready-for-qa`, `approved_by`, `approved_fingerprint`, `approved_upstream` and `acknowledged_majors`. Report a refusal verbatim, with its route. Any other answer leaves the handoff a draft; rerunning `/create-dev-qa-notes <feature>` returns here without rewriting it.
+**Then make the decision call at once** (0.9.7 R3, `docs/command-handoff.md` § Approving a feature planning document): run `approval_request.command` exactly as given, as its own Bash command, with `<your name>` replaced by the git identity `<user.name> <user.email>` — one simple command, every path literal, one `--ack-major` per Major finding. No chat question, no typed name: the developer answers Claude Code's own permission prompt, and **the developer's Yes is the ready decision**. **No** records nothing: stop and say the flow resumes here. The helper takes the feature lock, re-checks every precondition, and writes `status: ready-for-qa`, `approved_by`, `approved_fingerprint`, `approved_upstream` and `acknowledged_majors`. Report a refusal verbatim, with its route.
 
-Then report the handoff path, its status, and `qa_next_action` — run by QA with the QA team's own plugin (`qa_next_action_owner: "qa"`); the developer runs nothing there and this plugin never registers a build. Never edit `status` or any `approved_*` field by hand: a hand-set `ready-for-qa` verifies as not approved. Any later change to the handoff, the plan set, the review, the task state or the accepted risks makes the approval stale (`feature-qa-handoff.ts verify`).
+Never edit `status` or any `approved_*` field by hand: a hand-set `ready-for-qa` verifies as not approved. Any later change to the handoff, the plan set, the review, the task state or the accepted risks makes the approval stale (`feature-qa-handoff.ts verify`).
+
+## 11. Deliver (feature) — as authorised in advance
+
+0.9.7 R3 (REQ-097-DEL). After a current ready decision, the same delivery as bug work: one commit, the push, a draft PR. Merge and release are never done here.
+1. **Readiness before the commit.** Run `node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/pr-readiness.ts" check --root "<TARGET_ROOT>" --contract 1 --work feature:<feature> [--base "<base>"]`. Take the paths to commit from `documents.required` and the reviewed code it lists, and nothing else: no unrelated file, and never a secret.
+2. **One commit.** Run `git add -- <those paths>`, then `git commit -m "feat(<feature>): <one-line summary>"`. Never use `--amend`, `--no-verify` or `-a`. If the branch already carries that commit and nothing is left to commit, skip to step 3.
+3. **Readiness after the commit.** Run the same `check` again. Push only on `ready_for_pr: true`. Otherwise report each `blockers[].message` and stop (the commit stays local).
+4. **Push:** `git push -u origin <branch>`. Never force, never another branch, never a tag.
+5. **Draft PR:** write `pr_metadata.description_markdown` to a file outside the repository, then `gh pr create --draft --base "<base>" --title "feat(<feature>): <summary>" --body-file "<file>"`. When `gh` is unavailable, or the remote is not a GitHub repository, show the description and the compare link instead; the developer opens it. When a pull request already exists for the branch, report it.
+
+With the Platform Guardian installed, its own confirmations on the commit and the push still apply (one prompt each). That is its enforcement, unchanged. The plugin's `confirm-decision-calls` hook lets exactly these forms through without another prompt only after a current ready decision: the feature QA handoff `ready-for-qa` and current (`feature-qa-handoff.ts check` → `done`). The push and the draft PR also need `ready_for_pr: true`.
+
+**Report, in at most 8 lines:** the PR (or its compare link), the handoff path and status, tests, review, and `qa_next_action`. QA runs it with the QA team's own plugin (`qa_next_action_owner: "qa"`); this plugin never registers a build, never merges and never releases.
 
 ## Bug handoff (`bug:<bug_key>`)
 

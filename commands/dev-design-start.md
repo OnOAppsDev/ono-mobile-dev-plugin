@@ -49,6 +49,8 @@ Turn an approved feature analysis into a Detailed Design (DD).
    | `android` | `feature-architect` | `platform-planning` | `android-dev-planning` | active |
    | `react` | `feature-architect` | `platform-planning` | `react-dev-planning` | active |
 
+   **Several platforms in scope (0.9.7 R3).** When the analysis has a `## Platforms in scope` section, run the `feature-architect` once per platform — the lead platform first, then each listed one. Each run loads exactly that platform's planning lane and writes that platform's part of the DD's Technical Implementation Approach and Impacted Modules, under one subsection per platform. The cross-platform contract (the shared interface, data and error model, the order of delivery) is written once, by the lead run. Such a DD is always `Comprehensive` (`skills/dev-design-start/SKILL.md` Step 2). It names every **sensitive file** the integration touches (manifests, entitlements, permissions, native bridges, dependency manifests, SDK configuration and keys) and marks the work `Security-sensitive: yes` when it handles credentials, personal data, permissions or a native bridge.
+
    **Exactly one planning lane is ever loaded.** The agent and the shared methodology are
    platform-independent; the lane resolved from the confirmed platform is the only source of
    platform content, and no other platform's lane or standards may be loaded.

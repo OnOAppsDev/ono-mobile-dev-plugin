@@ -164,7 +164,7 @@ The approved feature analysis IS the specification for this DD: its Feature Requ
 ### Step 2 — Decide detail level and existing-file strategy
 
 **Adaptive depth (0.9.7 R2, reassessment row 2).** The detail level is the planner's judgement, never a question to the developer. Choose it from the feature's signals and record the choice, with the signals, in one line of §23 Assumptions:
-- **`Comprehensive`** when any of these holds: security-sensitive work; a new external integration or SDK; more than one platform; a data migration or a public API contract; a decision with a genuinely viable alternative.
+- **`Comprehensive`** when any of these holds: security-sensitive work; a new external integration or SDK; more than one platform (an analysis with `## Platforms in scope`); a data migration or a public API contract; a decision with a genuinely viable alternative.
 - **`Standard`** otherwise.
 - **A small feature** (one module, a few tasks, none of the signals above) still gets a `Standard` DD, but most sections are a single line or `N/A — [reason]`. It is written at once and approved with the plan, as one decision (`docs/command-handoff.md` § Approving a feature planning document), so it costs the developer no extra step. Expect roughly 80–200 lines.
 

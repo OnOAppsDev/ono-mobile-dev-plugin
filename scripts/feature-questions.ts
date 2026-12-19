@@ -33,6 +33,8 @@
  *     add --question <text> --group <g> --needed-before <stage[,stage]> --source <text> --by <identity> [--owner <text>] [--mandatory]
  *     asked --id Q<n> --to <text> --by <identity>
  *     answer --id Q<n> --answer <text> --by <identity> --via stakeholder|verified|decision --impact none|fa,dd,plan --expect <question_hash> [--evidence <text>]
+ *     answer --items <answers.json> --by <identity> --via stakeholder|verified|decision --expect sha256:<answers file hash>
+ *            (0.9.7 R3-F1: several answers, one decision; each item { id, expect: <question_hash>, answer, impact[, evidence] })
  *     accept --id Q<n> --by <identity> --reason <text> --assumption <text> [--scope <stage[,stage]>] --expect <question_hash>
  *     withdraw --id Q<n> --by <identity> --reason <text> --expect <question_hash> [--blocking]
  *     reopen --id Q<n> --by <identity> --reason <text> --expect <question_hash>
@@ -738,27 +740,68 @@ export function askedQuestion(req: WriteRequest & { id?: string; to?: string }):
   });
 }
 
+/** One answer applied to its question, or the refusal — shared by `answer` and its batch form (0.9.7 R3-F1). */
+function applyAnswer(q: Question, item: { answer?: unknown; via?: unknown; impact?: unknown; expect?: unknown; evidence?: unknown }, date: string, by: string, batch?: string): { next: Question; impact: string[]; token: string | null } | Out {
+  if (q.status !== "open" && q.status !== "accepted") return refuse("TRANSITION_REFUSED", `${q.id} is ${q.status}; only an open or accepted question is answered (a changed answer is reopen, then answer) — nothing was written`);
+  const e = expectMatches(q, item.expect);
+  if (e) return e;
+  const answer = requireText(item.answer, "answer");
+  if (isOut(answer)) return answer;
+  if (!(VIA as readonly string[]).includes(String(item.via))) return refuse("ARGUMENT_INVALID", `--via must be one of ${VIA.join(", ")} — who gave the answer is never left out; nothing was written`);
+  const impactList = Array.isArray(item.impact) ? item.impact.map(String) : listOf(typeof item.impact === "string" ? item.impact : null);
+  if (impactList.length === 0) return refuse("ARGUMENT_REQUIRED", "--impact is required: none, or the documents whose decisions change (fa, dd, plan) — nothing was written");
+  const impact = impactList.length === 1 && impactList[0] === "none" ? [] : impactList;
+  const badImpact = impact.find((k) => !(IMPACT_KINDS as readonly string[]).includes(k));
+  if (badImpact || (impactList.includes("none") && impactList.length > 1)) return refuse("ARGUMENT_INVALID", `--impact must be none or a list of ${IMPACT_KINDS.join(", ")} — nothing was written`);
+  if (item.via === "verified" && (typeof item.evidence !== "string" || item.evidence.trim() === "")) return refuse("ARGUMENT_REQUIRED", "--via verified needs --evidence <path or command> — a verified fact cites what verified it; nothing was written");
+  const draft: Question = { ...q, status: "answered", answer, answered_by: by, via: String(item.via), impact: sortedUnique(impact) as ImpactKind[], evidence: typeof item.evidence === "string" && item.evidence.trim() ? item.evidence.trim() : null, accepted_by: null, accepted_at: null, reason: null, assumption: null, scope: [], accepted_hash: null, withdrawn_reason: null, answer_hash: null };
+  const withHash = { ...draft, answer_hash: answerHash(draft) };
+  const next = withHistory(withHash, hist(date, by, "answer", `via ${item.via}; impact ${impact.length ? impact.join(", ") : "none"}${batch ? `; batch ${batch}` : ""}`));
+  const token = impact.length ? tokenFor({ id: q.id, answer_hash: next.answer_hash as string }) : null;
+  return { next, impact, token };
+}
+
 export function answerQuestion(req: WriteRequest & { id?: string; answer?: string; via?: string; impact?: string; expect?: string; evidence?: string }): Out {
   return mutate(req, "answer", (p, date, by) => {
     const q = find(p, req.id);
     if (isOut(q)) return q;
-    if (q.status !== "open" && q.status !== "accepted") return refuse("TRANSITION_REFUSED", `${q.id} is ${q.status}; only an open or accepted question is answered (a changed answer is reopen, then answer) — nothing was written`);
-    const e = expectMatches(q, req.expect);
-    if (e) return e;
-    const answer = requireText(req.answer, "answer");
-    if (isOut(answer)) return answer;
-    if (!(VIA as readonly string[]).includes(String(req.via))) return refuse("ARGUMENT_INVALID", `--via must be one of ${VIA.join(", ")} — who gave the answer is never left out; nothing was written`);
-    const impactList = listOf(req.impact);
-    if (impactList.length === 0) return refuse("ARGUMENT_REQUIRED", "--impact is required: none, or the documents whose decisions change (fa, dd, plan) — nothing was written");
-    const impact = impactList.length === 1 && impactList[0] === "none" ? [] : impactList;
-    const badImpact = impact.find((k) => !(IMPACT_KINDS as readonly string[]).includes(k));
-    if (badImpact || (impactList.includes("none") && impactList.length > 1)) return refuse("ARGUMENT_INVALID", `--impact must be none or a list of ${IMPACT_KINDS.join(", ")} — nothing was written`);
-    if (req.via === "verified" && (typeof req.evidence !== "string" || req.evidence.trim() === "")) return refuse("ARGUMENT_REQUIRED", "--via verified needs --evidence <path or command> — a verified fact cites what verified it; nothing was written");
-    const draft: Question = { ...q, status: "answered", answer, answered_by: by, via: String(req.via), impact: sortedUnique(impact) as ImpactKind[], evidence: typeof req.evidence === "string" && req.evidence.trim() ? req.evidence.trim() : null, accepted_by: null, accepted_at: null, reason: null, assumption: null, scope: [], accepted_hash: null, withdrawn_reason: null, answer_hash: null };
-    const withHash = { ...draft, answer_hash: answerHash(draft) };
-    const next = withHistory(withHash, hist(date, by, "answer", `via ${req.via}; impact ${impact.length ? impact.join(", ") : "none"}`));
-    const token = impact.length ? tokenFor({ id: q.id, answer_hash: next.answer_hash as string }) : null;
+    const a = applyAnswer(q, req, date, by);
+    if (isOut(a)) return a;
+    const { next, impact, token } = a;
     return { write: { next_id: p!.next_id, questions: replace(p!.questions, next), notes: p!.notes }, result: { outcome: "QUESTION_ANSWERED", id: q.id, answer_hash: next.answer_hash, impact, ...(token ? { token, incorporate: `add ${token} to the ${impact.join(", ")} document(s) where the decision is written; the document's approval then binds this answer` } : {}) } };
+  });
+}
+
+export const BATCH_MAX = 30;
+/**
+ * 0.9.7 R3-F1: several answers under ONE decision. `items` is the parsed answers file and `items_sha256`
+ * its bytes' hash, which must equal --expect (the file shown is the file applied). Each item is
+ * { id, expect: <its question_hash>, answer, impact[, evidence] } and goes through exactly the single
+ * answer's rules; one shared --via. All or nothing: any refusal writes nothing and names the item.
+ */
+export function answerBatch(req: WriteRequest & { items?: unknown; items_sha256?: string; expect?: string; via?: string }): Out {
+  if (typeof req.expect !== "string" || !/^sha256:[0-9a-f]{64}$/.test(req.expect)) return refuse("EXPECT_REQUIRED", `answer --items needs --expect sha256:<hex> — the hash of the answers file as shown (${req.items_sha256 ?? "unknown"}); nothing was written`, { items_sha256: req.items_sha256 });
+  if (req.expect !== req.items_sha256) return refuse("ITEMS_CHANGED", `the answers file is not the one shown: its hash is ${req.items_sha256}, not ${req.expect} — show it again and ask again; nothing was written`, { items_sha256: req.items_sha256 });
+  const items = req.items;
+  if (!Array.isArray(items) || items.length === 0 || items.length > BATCH_MAX || !items.every((x) => typeof x === "object" && x !== null && !Array.isArray(x))) return refuse("ITEMS_INVALID", `the answers file must be a JSON array of 1–${BATCH_MAX} objects { id, expect, answer, impact[, evidence] } — nothing was written`);
+  const ids = items.map((x: any) => x.id);
+  const dup = ids.find((id, i) => ids.indexOf(id) !== i);
+  if (dup !== undefined) return refuse("ITEMS_INVALID", `${JSON.stringify(dup)} appears twice in the answers file — one answer per question; nothing was written`);
+  const allowed = new Set(["id", "expect", "answer", "impact", "evidence"]);
+  const extra = items.flatMap((x: any) => Object.keys(x).filter((k) => !allowed.has(k)));
+  if (extra.length) return refuse("ITEMS_INVALID", `unknown field(s) in the answers file: ${[...new Set(extra)].join(", ")} — nothing was written`);
+  return mutate(req, "answer", (p, date, by) => {
+    let questions = p ? p.questions : [];
+    const results: Out[] = [];
+    for (const item of items as any[]) {
+      const q = find(p, item.id);
+      if (isOut(q)) return { ...q, item: item.id };
+      const a = applyAnswer(q, { ...item, via: req.via }, date, by, req.expect.slice(0, 19));
+      if (isOut(a)) return { ...a, item: q.id };
+      questions = replace(questions, a.next);
+      results.push({ id: q.id, answer_hash: a.next.answer_hash, impact: a.impact, ...(a.token ? { token: a.token } : {}) });
+    }
+    return { write: { next_id: p!.next_id, questions, notes: p!.notes }, result: { outcome: "QUESTIONS_ANSWERED", answered: results, items_sha256: req.items_sha256, incorporate: "add each returned token to the document(s) its impact names, where the decision is written; the document's approval then binds the answer" } };
   });
 }
 
@@ -961,7 +1004,18 @@ export function questionsCli(args: string[]): Out {
   switch (cmd) {
     case "add": return addQuestion({ ...base, question: flag("question"), group: flag("group"), needed_before: flag("needed-before"), source: flag("source"), owner: flag("owner"), mandatory: has("mandatory") });
     case "asked": return askedQuestion({ ...base, id: flag("id"), to: flag("to") });
-    case "answer": return answerQuestion({ ...base, id: flag("id"), answer: flag("answer"), via: flag("via"), impact: flag("impact"), expect: flag("expect"), evidence: flag("evidence") });
+    case "answer": {
+      const itemsPath = flag("items");
+      if (itemsPath !== undefined) {
+        if (has("id") || has("answer") || has("impact") || has("evidence")) return refuse("ARGUMENT_INVALID", "answer takes either --id/--answer/--impact or --items <file.json>, never both — nothing was written");
+        let buf: Buffer;
+        try { buf = readFileSync(resolve(itemsPath)); } catch { return refuse("ITEMS_INVALID", `${itemsPath} is not readable — nothing was written`); }
+        let items: unknown;
+        try { items = JSON.parse(buf.toString("utf-8")); } catch { return refuse("ITEMS_INVALID", `${itemsPath} is not valid JSON — nothing was written`); }
+        return answerBatch({ ...base, items, items_sha256: `sha256:${createHash("sha256").update(buf).digest("hex")}`, expect: flag("expect"), via: flag("via") });
+      }
+      return answerQuestion({ ...base, id: flag("id"), answer: flag("answer"), via: flag("via"), impact: flag("impact"), expect: flag("expect"), evidence: flag("evidence") });
+    }
     case "accept": return acceptQuestion({ ...base, id: flag("id"), reason: flag("reason"), assumption: flag("assumption"), scope: flag("scope"), expect: flag("expect") });
     case "withdraw": return withdrawQuestion({ ...base, id: flag("id"), reason: flag("reason"), expect: flag("expect"), blocking: has("blocking") });
     case "reopen": return reopenQuestion({ ...base, id: flag("id"), reason: flag("reason"), expect: flag("expect") });

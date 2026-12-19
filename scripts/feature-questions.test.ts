@@ -14,6 +14,7 @@
  */
 
 import { spawnSync, execFileSync } from "child_process";
+import { createHash } from "crypto";
 import { readFileSync, writeFileSync, rmSync, unlinkSync, existsSync, readdirSync } from "fs";
 import { join, dirname } from "path";
 import { pathToFileURL } from "url";
@@ -488,6 +489,42 @@ try {
     check("C5 boundary: the helper imports no bug module and never writes a planning document", !/from "\.\/(bug-|work-approval|analyze-bug)/.test(src) && !/writeAtomic\([^)]*(FA|DD|TB|dd|fa)\b/.test(src));
     check("C6 boundary: the code-edit hook is unchanged — no question parsing on Write or Edit (D-q4)", !readFileSync(join(REPO_ROOT, "scripts/edit-approval.ts"), "utf-8").includes("feature-questions") && !readFileSync(join(REPO_ROOT, "hooks/require-approval-before-code.sh"), "utf-8").includes("questions"));
     check("C7 the suite is registered", readFileSync(join(HERE, "check.ts"), "utf-8").includes('"feature-questions"'));
+  }
+  /* ── R3-F1 (0.9.7, owner-approved 2026-12-19): several answers under one decision ── */
+  {
+    const r = repo();
+    add(r.root); add(r.root, { question: "Which SDK version?", group: "vendor" }); add(r.root, { question: "Debug key separate?", group: "vendor" });
+    const sha = (t: string) => "sha256:" + createHash("sha256").update(t).digest("hex");
+    const file = join(TMP, "answers.json");
+    const write = (items: unknown) => { const t = JSON.stringify(items); writeFileSync(file, t); return sha(t); };
+    const run = (args: string[]) => JSON.parse(spawnSync(process.execPath, ["--no-warnings", join(HERE, "feature-questions.ts"), "answer", "--feature", FEATURE, "--root", r.root, "--by", "Dana", "--via", "decision", "--date", D, ...args], { encoding: "utf-8" }).stdout);
+    const h = (id: string) => hashOf(r.root, id);
+    const before = qtext(r.root);
+    const good = [{ id: "Q1", expect: h("Q1"), answer: "Yes, offline too", impact: "none" }, { id: "Q2", expect: h("Q2"), answer: "Pin 4.2.0", impact: "dd" }];
+    let fp = write(good);
+    check("F1-1 the batch needs --expect of the answers file", run(["--items", file]).code === "EXPECT_REQUIRED" && qtext(r.root) === before);
+    check("F1-2 a file changed after it was shown is refused (ITEMS_CHANGED)", run(["--items", file, "--expect", sha("x")]).code === "ITEMS_CHANGED" && qtext(r.root) === before);
+    const stale = [good[0], { ...good[1], expect: h("Q3") }];
+    fp = write(stale);
+    const st = run(["--items", file, "--expect", fp]);
+    check("F1-3 one stale question hash refuses the whole batch and names the item; nothing written", st.code === "QUESTION_CHANGED" && st.item === "Q2" && qtext(r.root) === before, show(st));
+    fp = write([good[0], good[0]]);
+    check("F1-4 a question twice is refused", run(["--items", file, "--expect", fp]).code === "ITEMS_INVALID");
+    fp = write([{ ...good[0], via: "stakeholder" }]);
+    check("F1-5 an unknown field (a per-item via) is refused", run(["--items", file, "--expect", fp]).code === "ITEMS_INVALID");
+    fp = write([{ id: "Q9", expect: h("Q1"), answer: "a", impact: "none" }]);
+    check("F1-6 an unknown question refuses the batch", run(["--items", file, "--expect", fp]).code === "QUESTION_UNKNOWN" && qtext(r.root) === before);
+    fp = write(good);
+    check("F1-7 --items with --id is refused", run(["--items", file, "--expect", fp, "--id", "Q1"]).code === "ARGUMENT_INVALID");
+    const ok = run(["--items", file, "--expect", fp]);
+    const list = (Q.listQuestions(r.root, FEATURE) as any).questions;
+    const q1 = list.find((q: any) => q.id === "Q1"), q2 = list.find((q: any) => q.id === "Q2"), q3 = list.find((q: any) => q.id === "Q3");
+    check("F1-8 one call answers each item, each bound to its own question; the others untouched", ok.ok === true && ok.outcome === "QUESTIONS_ANSWERED" && ok.answered.length === 2 && q1.status === "answered" && q1.answer === "Yes, offline too" && q1.answered_by === "Dana" && q1.via === "decision" && q2.status === "answered" && q3.status === "open", show(ok));
+    check("F1-9 a changing answer returns its own token, exactly as the single answer does", ok.answered[1].token === q2.token && !("token" in ok.answered[0]));
+    check("F1-10 the history names the batch it came from (audit)", qtext(r.root).includes(`batch ${fp.slice(0, 19)}`));
+    check("F1-11 a replay is refused: the questions are no longer open", run(["--items", file, "--expect", fp]).code === "TRANSITION_REFUSED");
+    fp = write(Array.from({ length: Q.BATCH_MAX + 1 }, (_, i) => ({ id: `Q${i + 1}`, expect: "x", answer: "a", impact: "none" })));
+    check("F1-12 more than BATCH_MAX items is refused", run(["--items", file, "--expect", fp]).code === "ITEMS_INVALID");
   }
 } finally {
   rmSync(TMP, { recursive: true, force: true });

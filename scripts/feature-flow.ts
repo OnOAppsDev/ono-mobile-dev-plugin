@@ -154,7 +154,8 @@ export function featureStatus(req: { root: string; feature: string; doc?: string
     tasks,
     review: { status: "fresh", counts: review.counts },
     pre_pr: { status: "fresh", pdf: prePr.pdf_path, pdf_available: prePr.pdf_available },
-    message: "Ready for PR. Commit, push and the pull request are done by the Platform Guardian's session closer — say \"close the session\".",
+    next_command: nextCommand("create-dev-qa-notes", f),
+    message: "Pre-PR done. Next: the QA handoff and the developer's ready decision, then one commit, the push and a draft PR (0.9.7 R3).",
   });
 }
 

@@ -12,6 +12,7 @@ version below is the plugin's own `version` in
 0.9.7 (in progress, not released):
 - **R1:** autonomous Bug Flow, one native confirmation per material decision.
 - **R2:** autonomous Feature Flow — one planning approval, in-scope edits without asking.
+- **R3:** security review and multi-platform integration; feature delivery under advance authorisation.
 
 ### Added
 - **`confirm-decision-calls` hook** (`hooks/confirm-decision-calls.sh`, `hooks/lib/decision-call-guard.mjs`; tests `scripts/decision-call-guard.test.ts`).
@@ -48,6 +49,26 @@ version below is the plugin's own `version` in
 - **Decision labels:** a decision call whose `--by` label the helper would refuse (for example `Name <email>`) is denied by the hook **before** the developer is asked, so no Yes is wasted. The rule is pinned equal to the helper's.
 - **Tool discipline** in the feature commands and in the feature implementer's prompt: Write/Read/Grep/Glob for files, one simple helper call per Bash command, no inline code.
 - **Review triage** (`platform-review` §9, from BMAD): every finding is verified at its line and routed `patch` / `bad_plan` / `intent_gap` / `defer`; the fix loop is capped at 2 rounds. Each pass loads only the standards families in scope.
+
+### R3 — Security review and multi-platform integration
+
+#### Added
+- **Security pass in the feature review** (`feature-review.ts` check `security`, `FEATURE-CHECK-SECURITY`).
+  - Required when the Task Breakdown marks the work `Security-sensitive: yes`, or when the pull request changes a security-sensitive file. The file list is fixed: manifests, entitlements, platform security configuration, dependency manifests, service configuration.
+  - `mobile-security-reviewer` runs as a third pass over the same scope. Its `SEC-*` findings are saved in the same review record, with the same binding, freshness and Blocking gate.
+  - A required security pass missing from the record makes the review stale (`SECURITY_REVIEW_REQUIRED`).
+- **Feature delivery under advance authorisation** (REQ-097-DEL). After the feature's ready decision (the QA handoff approval, a native confirmation), `/create-dev-qa-notes <feature>` delivers as the Bug Flow does: one commit, the push of the feature branch, and a draft PR.
+  - The `confirm-decision-calls` hook allows exactly those forms only while the feature QA handoff is `ready-for-qa` and current, plus `ready_for_pr` for the push and the PR.
+  - Guardian's own prompts on commit and push are unchanged. Merge and release are never done.
+
+#### Changed
+- **Multi-platform features.** `platform` stays exactly one, the lead. Other platforms the repository offers go into the analysis's `## Platforms in scope`, confirmed in the same single answer.
+  - The DD is written by one architect run per platform lane (always `Comprehensive`), names every sensitive file, and marks security-sensitive work.
+  - The breakdown groups rows by platform: one platform per row, cross-platform order in `depends-on`, sensitive files listed explicitly.
+  - `/implement-task` refuses a row whose platform is not in scope.
+- **Consolidated questions:** vendor, technical and product questions are gathered once and asked in one message, grouped, with recommended defaults.
+  - **The answers are recorded with one decision** (R3-F1): `feature-questions.ts answer --items <file> --expect <items_sha256>`. The native confirmation lists every answer, and each stays bound to its own `question_hash`. It is all or nothing, and the history names the batch. A single answer's confirmation now shows the answer text.
+- **Feature Pre-PR** goes on to the QA handoff (the ready decision) and delivery, instead of handing off to the session closer.
 
 ## [0.9.6] - 2026-12-17
 

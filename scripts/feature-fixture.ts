@@ -152,7 +152,7 @@ export function implement(r: FeatureRepo, task: "T1" | "T2", state: "complete" |
 
 /** A review input for feature-review.ts record — clean by default. */
 export function reviewInput(binding: unknown, o: { findings?: unknown[]; checks?: Record<string, string>; access?: unknown[] } = {}): Record<string, unknown> {
-  const status = { "acceptance-criteria": "pass", "design-conformance": "pass", "ui-reference": "pass", "developer-testing": "pass", ...(o.checks ?? {}) };
+  const status = { "acceptance-criteria": "pass", "design-conformance": "pass", "ui-reference": "pass", "developer-testing": "pass", security: "not-applicable", ...(o.checks ?? {}) };
   return {
     binding,
     reviewed_by: "code-reviewer + performance-reviewer",

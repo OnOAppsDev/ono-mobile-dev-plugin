@@ -24,11 +24,12 @@
  */
 
 import { spawnSync } from "child_process";
-import { mkdtempSync, readFileSync, symlinkSync } from "fs";
+import { mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "fs";
+import { createHash } from "crypto";
 import { tmpdir } from "os";
 import { dirname, join } from "path";
 // @ts-ignore — plain ES module without types
-import { decide, DECISION_VERBS } from "../hooks/lib/decision-call-guard.mjs";
+import { decide, DECISION_VERBS, readyState } from "../hooks/lib/decision-call-guard.mjs";
 
 const HERE = import.meta.dirname ?? __dirname;
 const REPO_ROOT = dirname(HERE);
@@ -132,6 +133,37 @@ for (const [name, cmd, exp] of cases) check(name, got(cmd, rootFor(name)) === ex
   check("1 R2 the feature planning decision is asked, saying it covers the whole planning set and the task scope", set?.decision === "ask" && (set?.reason ?? "").includes("feature's planning as one decision") && (set?.reason ?? "").includes(FP.slice(0, 19)), set?.reason ?? "");
 }
 
+/* 8b: 0.9.7 R3 (REQ-097-DEL) — the ready state of feature work, through the real git checkout and stub helpers */
+{
+  const { mkdirSync, writeFileSync } = process.getBuiltinModule("fs");
+  const base = mkdtempSync(join(tmpdir(), "ready-feature-"));
+  const repo = join(base, "repo");
+  const g = (...a: string[]) => spawnSync("git", ["-C", repo, ...a], { encoding: "utf-8" });
+  mkdirSync(join(repo, "docs", "tasks"), { recursive: true });
+  g("init", "-q", "-b", "main"); g("config", "user.email", "t@t"); g("config", "user.name", "T");
+  writeFileSync(join(repo, "a.txt"), "a\n"); g("add", "-A"); g("commit", "-qm", "a"); g("switch", "-qc", "feature/cart");
+  const state = (branch: string) => writeFileSync(join(repo, "docs", "tasks", "cart-task-state.json"), JSON.stringify({ tasks: { T1: { state: "complete", execution: { baseline: { branch } } } } }));
+  const stubRoot = (next: string, ready: boolean) => {
+    const d = mkdtempSync(join(base, "plugin-"));
+    mkdirSync(join(d, "scripts"));
+    writeFileSync(join(d, "scripts", "feature-qa-handoff.ts"), `console.log(JSON.stringify({ next: ${JSON.stringify(next)} }));\n`);
+    writeFileSync(join(d, "scripts", "pr-readiness.ts"), `console.log(JSON.stringify({ ready_for_pr: ${ready} }));\n`);
+    return d;
+  };
+  state("feature/cart");
+  const ok = readyState(repo, stubRoot("done", true), true);
+  check("8b R3 feature work on its branch, ready decision current and ready_for_pr: delivery is authorised", ok.ok === true && ok.work === "feature:cart" && ok.branch === "feature/cart", JSON.stringify(ok));
+  check("8b R3 feature work without the ready decision (QA handoff not done): not authorised", readyState(repo, stubRoot("approve", true), false).ok === false);
+  check("8b R3 feature push without ready_for_pr: not authorised", readyState(repo, stubRoot("done", false), true).ok === false);
+  state("feature/other");
+  check("8b R3 no feature run began on this branch: not authorised", readyState(repo, stubRoot("done", true), true).ok === false);
+  state("feature/cart");
+  writeFileSync(join(repo, "docs", "tasks", "login-task-state.json"), JSON.stringify({ tasks: { T1: { execution: { baseline: { branch: "feature/cart" } } } } }));
+  check("8b R3 two features on the branch: ambiguous, not authorised", readyState(repo, stubRoot("done", true), true).ok === false);
+  g("switch", "-q", "main");
+  check("8b R3 on main: never authorised", readyState(repo, stubRoot("done", true), true).ok === false);
+}
+
 /* 8: delivery under advance authorisation — allowed only in its exact form and only when ready */
 {
   const READY = () => ({ ok: true, work: "bug:BUG-43", branch: "fix/bug-43" });
@@ -207,6 +239,29 @@ for (const [name, cmd, exp] of cases) check(name, got(cmd, rootFor(name)) === ex
   check("7 plugin.json registers confirm-decision-calls", manifest.hooks.includes("./hooks/confirm-decision-calls.json"));
   const cfg = JSON.parse(readFileSync(join(REPO_ROOT, "hooks", "confirm-decision-calls.json"), "utf-8"));
   check("7 it runs on Bash", cfg.hooks.PreToolUse[0].matcher === "Bash");
+}
+
+// R3-F1 (0.9.7, owner-approved 2026-12-19): several answers under one decision. The prompt shows every
+// answer; the file must hash to --expect (the helper applies only those bytes); anything else is denied.
+{
+  const dir = mkdtempSync(join(tmpdir(), "dcg-batch-"));
+  const items = [{ id: "Q1", expect: "sha256:aa", answer: "Pin 4.2.0", impact: "dd" }, { id: "Q2", expect: "sha256:bb", answer: "One key  for\n both", impact: "none" }];
+  const text = JSON.stringify(items);
+  writeFileSync(join(dir, "a.json"), text);
+  const sha = "sha256:" + createHash("sha256").update(text).digest("hex");
+  const cmd = (extra: string) => `node --no-warnings "/X/plug/scripts/feature-questions.ts" answer --items a.json --by "Dana Lee" --via decision --feature f --root /t ${extra}`;
+  const ok = decide(cmd(`--expect ${sha}`), R, { cwd: dir });
+  check("F1 a batch of answers is ASKED, once", ok?.decision === "ask", JSON.stringify(ok));
+  check("F1 the prompt shows every answer with its question and impact", ok?.reason.includes("2 answer(s)") && ok.reason.includes("- Q1 (changes: dd): Pin 4.2.0") && ok.reason.includes("- Q2 (changes: none): One key for both"), ok?.reason);
+  check("F1 a wrong --expect is DENIED before asking", decide(cmd("--expect sha256:00"), R, { cwd: dir })?.decision === "deny");
+  check("F1 no --expect is ALLOWED: the helper records nothing and returns the file's hash", decide(cmd(""), R, { cwd: dir })?.decision === "allow");
+  check("F1 an empty --expect is DENIED", decide(cmd("--expect="), R, { cwd: dir })?.decision === "deny");
+  check("F1 a missing file is DENIED", decide(cmd(`--expect ${sha}`).replace("a.json", "nope.json"), R, { cwd: dir })?.decision === "deny");
+  writeFileSync(join(dir, "b.json"), "not json");
+  const shaB = "sha256:" + createHash("sha256").update("not json").digest("hex");
+  check("F1 invalid JSON is DENIED", decide(cmd(`--expect ${shaB}`).replace("a.json", "b.json"), R, { cwd: dir })?.decision === "deny");
+  const single = decide('node --no-warnings "/X/plug/scripts/feature-questions.ts" answer --id Q1 --answer "Pin 4.2.0" --by x --feature f --root /t', R, {});
+  check("F1 a single answer's prompt now shows the answer text", single?.decision === "ask" && single.reason.includes("answer: Pin 4.2.0"), single?.reason);
 }
 
 console.log(failures === 0 ? "\nAll decision-call-guard checks passed." : `\n${failures} decision-call-guard check(s) FAILED.`);

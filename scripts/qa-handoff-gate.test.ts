@@ -378,8 +378,9 @@ try {
     // 2026-12-16, 0.9.6 DEV-16 B4b — re-pinned on purpose: §2a becomes the handoff readiness check (feature-qa-handoff.ts check),
     // §5/§9 no longer tell a human to flip the status, §10 asks for the approval. Split at the bug heading; the bug section is
     // pinned byte for byte to its pre-B4b content (372a4625…, = body.slice(12510) of the previous pin).
+    // 2026-12-19, 0.9.7 R3 — re-pinned on purpose (owner decision REQ-097-DEL): §2a `done` goes on to delivery, §10 is the ready decision as one native confirmation (no typed name), and §11 delivers (one commit, push, draft PR) exactly as the bug section does; the bug section is unchanged.
     const split = body.indexOf("\n## Bug handoff");
-    check("1 the feature command body is byte-identical, first", sha(body.slice(0, split)) === "d0fb7d52c75152e5f378138c67d33380719fdb725f5cec13eabad73b99243409");
+    check("1 the feature command body is byte-identical, first", sha(body.slice(0, split)) === "46f4eff9cb343d214560159e2651f217cc293a944949d44426e6faf200e88641");
     const bug = body.slice(split);
     // 2026-12-16, 0.9.6 DEV-44 — the bug section gains exactly one paragraph, the decision-call rule (bug-decision-calls.test.ts RULE,
     // pinned there verbatim); without it the section is still its pre-B4b content byte for byte.
