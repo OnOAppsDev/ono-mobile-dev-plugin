@@ -60,6 +60,8 @@ const cases: Array<[string, string, string]> = [
   ["1 question answer", 'node --no-warnings "/X/plug/scripts/feature-questions.ts" answer --id Q1 --by x --feature f --root /t', "ask"],
   ["1 question import --plan", 'node --no-warnings "/X/plug/scripts/feature-questions.ts" import --plan p.json --by x --expect y --feature f --root /t', "ask"],
   ["1 verb split by quotes is still read", 'node --no-warnings "/X/plug/scripts/work-approval.ts" "appr"ove a --by x', "ask"],
+  ["1 Windows plugin path, Git Bash form", 'node --no-warnings "/c/Users/a b/plug/scripts/work-approval.ts" approve x --by y --fingerprint z', "ask"],
+  ["1 Windows plugin path, forward slashes, lower-case drive", 'node --no-warnings "c:/Users/a b/plug/scripts/work-approval.ts" approve x --by y --fingerprint z', "ask"],
   ["1 Windows plugin path", 'node --no-warnings "C:\\Users\\a b\\plug\\scripts\\work-approval.ts" approve x --by y --fingerprint z', "ask"],
   ["2 variable", 'P=/X/plug; node --no-warnings "$P/scripts/work-approval.ts" approve a --by x --fingerprint y', "deny"],
   ["2 bash -c", `bash -c "${A.replace(/"/g, "")}"`, "deny"],
@@ -214,6 +216,9 @@ for (const [name, cmd, exp] of cases) check(name, got(cmd, rootFor(name)) === ex
   check("6 hook leaves other commands alone", decision(run(call("git status")).stdout) === "none");
   check("6 hook exits 0", run(call(own)).status === 0);
   // No Node.js on PATH: the guard can't run, so a decision helper's name is enough to ask.
+  // 0.9.7 R4: the PATH-without-Node simulation symlinks bash, which Windows runners can't do; the
+  // fail-closed case pattern itself is plain bash and is checked on Linux and macOS.
+  if (process.platform !== "win32") {
   const bin = mkdtempSync(join(tmpdir(), "dcg-nonode-"));
   for (const tool of ["bash", "cat"]) {
     const at = spawnSync("bash", ["-c", `command -v ${tool}`], { encoding: "utf-8" }).stdout.trim();
@@ -222,6 +227,7 @@ for (const [name, cmd, exp] of cases) check(name, got(cmd, rootFor(name)) === ex
   const run2 = (payload: string) => spawnSync(join(bin, "bash"), [hook], { input: payload, encoding: "utf-8", env: { ...process.env, PATH: bin, CLAUDE_PLUGIN_ROOT: REPO_ROOT } });
   check("6 without Node.js, a decision helper's name is asked (fail closed)", decision(run2(call(own)).stdout) === "ask", run2(call(own)).stdout);
   check("6 without Node.js, other commands get no decision", decision(run2(call("git status")).stdout) === "none");
+  }
   check("6 an unreadable payload naming a decision helper is asked", decision(run("not json edit-approval approve").stdout) === "ask");
 }
 
@@ -262,6 +268,22 @@ for (const [name, cmd, exp] of cases) check(name, got(cmd, rootFor(name)) === ex
   check("F1 invalid JSON is DENIED", decide(cmd(`--expect ${shaB}`).replace("a.json", "b.json"), R, { cwd: dir })?.decision === "deny");
   const single = decide('node --no-warnings "/X/plug/scripts/feature-questions.ts" answer --id Q1 --answer "Pin 4.2.0" --by x --feature f --root /t', R, {});
   check("F1 a single answer's prompt now shows the answer text", single?.decision === "ask" && single.reason.includes("answer: Pin 4.2.0"), single?.reason);
+}
+
+// R4 (mutation check): a push to a protected branch is never allowed, even with a ready state that
+// names it (defence in depth beside readyState's own refusal on main).
+{
+  const onMain = () => ({ ok: true, work: "bug:B", branch: "main" });
+  for (const b of ["main", "master"]) check(`F7 git push origin ${b}: never allowed, even when ready names it`, decide(`git push origin ${b}`, R, { cwd: "/t", readyState: () => ({ ...onMain(), branch: b }) })?.decision !== "allow");
+}
+
+// R4 (R1-F6): no prompt, no decision — bypassPermissions and dontAsk deny a decision call; default,
+// auto, plan and an absent mode ask. Routine calls and delivery are unaffected.
+{
+  const own = 'node --no-warnings "/X/plug/scripts/work-approval.ts" approve x --by y --fingerprint z';
+  for (const mode of ["bypassPermissions", "dontAsk"]) check(`F6 ${mode}: a decision call is DENIED (no prompt can reach the developer)`, decide(own, R, { mode })?.decision === "deny");
+  for (const mode of ["default", "auto", "acceptEdits", "plan", undefined]) check(`F6 ${mode ?? "no mode"}: a decision call is ASKED`, decide(own, R, { mode })?.decision === "ask");
+  check("F6 bypassPermissions: a routine helper call is still allowed", decide('node --no-warnings "/X/plug/scripts/task-state.ts" read bug:B --root /t', R, { mode: "bypassPermissions" })?.decision === "allow");
 }
 
 console.log(failures === 0 ? "\nAll decision-call-guard checks passed." : `\n${failures} decision-call-guard check(s) FAILED.`);

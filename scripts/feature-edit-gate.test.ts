@@ -307,6 +307,15 @@ try {
     check("F25 …and afterwards the task is no longer in progress (failed): the existing ask, nothing denied", state(r).tasks.T1.state === "failed" && after.decision === "ask" && /No Ono workflow is active/.test(after.reason), show(after));
   }
   {
+    // 0.9.7 R4 (mutation check): end to end, an approved breakdown whose T1 row reads differently with
+    // its HTML comments removed is never allowed on — even for the visible in-scope file — it asks.
+    const r = running();
+    put(r.root, TB, readText(r.root, TB).replace(`| \`${CODE2}\` |`, `| \`${CODE2}\` <!-- \`src/secret/c.ts\` --> |`));
+    node("work-approval.ts", ["approve", join(r.root, TB), "--kind", "feature-plan", "--by", "dana", "--fingerprint", fp(r, "feature-plan", TB)]);
+    const h = edit(r, CODE2);
+    check("R4-S6 an approved row with an HTML-comment disagreement: ask, never allow (the scope is not trusted)", h.decision === "ask" && /read differently/.test(h.reason), show(h));
+  }
+  {
     // 0.9.7 R2: the task scope's boundaries (taskScope, the reading the hook allows on).
     const row = (cell: string) => `| id | description | platform | files touched | depends-on | size | acceptance criteria |\n|---|---|---|---|---|---|---|\n| T1 | x | react | ${cell} | — | S | y |\n`;
     const a = taskScope(row("`src/a/b.ts`"), "T1");

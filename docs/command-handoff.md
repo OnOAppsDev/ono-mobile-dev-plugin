@@ -156,6 +156,11 @@ Nothing else satisfies this stage: no status field, no earlier approval, no stat
 - **`--by` is filled automatically**, never asked: the repository's git identity, `<user.name> <user.email>` separated by a space (no `<` `>`: the helpers accept letters, digits, spaces and `. _ @ + -`), read with `git config user.name` and `git config user.email`. It is a label on the record, never the proof.
 - Any other form that could run a decision helper (a variable, a wrapper, eval, a pipe, a copy, a second command) is **denied** by the hook.
 - The plugin's routine helper calls in the simple form below get no prompt at all.
+- **Permission modes (0.9.7 R4, R1-F6).**
+  - `default`, `acceptEdits`, `plan` and `auto`: the decision is asked in Claude Code's own prompt. In `auto` mode a hook's `ask` still reaches the developer, never the classifier.
+  - `bypassPermissions` and `dontAsk` show no prompt, so a decision call is **denied** and nothing is recorded, as Platform Guardian does. Switch mode (Shift+Tab) and run it again.
+  - In every mode the routine helpers stay allowed, and the R1 delivery forms are allowed only after a recorded, current ready decision.
+  - Base Claude Code prompts for other tools (a file outside the repository, an unknown command) follow the developer's mode and are not the plugin's.
 
 **How each call is written.** Every command, skill and agent writes each such call as **one simple command**:
 - `node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/<helper>.ts" <verb> …`, with the arguments the command shows. Claude Code may substitute the absolute path for `${CLAUDE_PLUGIN_ROOT}`; that is the same call.

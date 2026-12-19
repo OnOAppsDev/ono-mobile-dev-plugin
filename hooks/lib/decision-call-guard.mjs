@@ -48,6 +48,12 @@ const WHAT = {
   "feature-questions answer": "Record the answer(s) to the feature's open questions",
 };
 
+/**
+ * A path in one comparable form: forward slashes, and on Windows the drive as `C:/` (0.9.7 R4: Git
+ * Bash writes `/c/Users/…`, and a drive letter's case is not significant).
+ */
+const slash = (x) => x.replace(/\\/g, "/").replace(/^\/([A-Za-z])\//, "$1:/").replace(/^([a-z]):\//, (_, d) => `${d.toUpperCase()}:/`);
+
 /** Shell words of a command, or null when it holds anything but plain words, quotes and one `&&`. */
 export function words(cmd, tolerant = false) {
   // tolerant (routine calls only): also `;` and plain parameter expansions ($NAME, ${NAME}, $?).
@@ -100,7 +106,6 @@ export function simpleCall(cmd, root) {
   const rest = w.slice(k);
   if (rest.some((x) => typeof x !== "string")) return null;
   if (rest[0] !== "node" || rest[1] !== "--no-warnings" || rest.length < 4) return null;
-  const slash = (x) => x.replace(/\\/g, "/");
   const scriptPath = slash(rest[2]);
   const roots = [`${slash(root)}/scripts/`, "${CLAUDE_PLUGIN_ROOT}/scripts/"];
   const base = roots.find((r) => scriptPath.startsWith(r));
@@ -137,7 +142,6 @@ export function routineCall(cmd, root) {
   const rest = w.slice(k);
   if (rest.some((x) => typeof x !== "string") || rest[0] !== "node") return null;
   const at = rest[1] === "--no-warnings" ? 2 : 1;
-  const slash = (x) => x.replace(/\\/g, "/");
   const scriptPath = slash(rest[at] ?? "");
   if (scriptPath.replace("${CLAUDE_PLUGIN_ROOT}", "").includes("$")) return null;
   const base = [`${slash(root)}/scripts/`, "${CLAUDE_PLUGIN_ROOT}/scripts/"].find((r) => scriptPath.startsWith(r));
@@ -298,6 +302,7 @@ export function readyState(dir, root, needReadiness) {
   }
 }
 
+const NO_PROMPT_MODES = new Set(["bypassPermissions", "dontAsk"]);
 const APPROVER = /^[A-Za-z0-9][A-Za-z0-9 ._@+-]{0,99}$/;
 const PLACEHOLDERS = new Set(["null", "none", "n/a", "na", "tbd", "todo", "true", "false", "yes", "no"]);
 
@@ -317,6 +322,9 @@ export function decide(cmd, root, ctx = {}) {
   const call = simpleCall(cmd, root);
   const isDecision = (c) => DECISION_VERBS[c.script]?.includes(c.verb) && !(c.verb === "import" && !c.args.some((a) => a === "--plan" || a.startsWith("--plan=")));
   if (call && isDecision(call)) {
+    // 0.9.7 R4 (R1-F6): in a mode where Claude Code shows no permission prompt, an "ask" can't reach the
+    // developer — a decision is denied, never recorded without a click (as Guardian does).
+    if (NO_PROMPT_MODES.has(ctx.mode)) return { decision: "deny", reason: `This is a decision only the developer makes, and permission mode ${ctx.mode} shows no confirmation prompt — nothing was recorded. Switch to the default or auto mode (Shift+Tab) and run it again.` };
     // 0.9.7 R2: a label the helper will refuse is refused here, before the developer is asked — a Yes
     // on it would record nothing. The same rule as approval-core.ts plainIdentityProblem (pinned equal).
     const by = flagsOf(call.args).f.by;
@@ -355,7 +363,7 @@ async function main() {
   for await (const d of process.stdin) s += d;
   const p = JSON.parse(s);
   if (p.tool_name !== "Bash") { process.stdout.write("{}\n"); return; }
-  const d = decide(p.tool_input?.command, root.replace(/[\\/]+$/, ""), { cwd: p.cwd });
+  const d = decide(p.tool_input?.command, root.replace(/[\\/]+$/, ""), { cwd: p.cwd, mode: p.permission_mode });
   process.stdout.write(JSON.stringify(d ? { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: d.decision, permissionDecisionReason: d.reason } } : {}) + "\n");
 }
 if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith("decision-call-guard.mjs")) main().catch(() => process.exit(1));

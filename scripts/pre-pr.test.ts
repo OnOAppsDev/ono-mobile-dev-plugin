@@ -152,9 +152,10 @@ try {
     check("gate: an invalid work id is refused", gate(s.root, "login").outcome === "PRE_PR_WORK_INVALID");
     const ok = reviewedFeature("deps");
     const d = P.prePrGate({ root: ok.root, work: W, data: DATA }, { python: () => null, browser: () => null });
-    check("gate: no Python or browser → stop, naming both; the PDF is mandatory", d.ok === false && d.outcome === "PRE_PR_DEPENDENCY_MISSING" && /mandatory/.test(d.reason) && d.missing.length === 2, show(d));
+    // 2026-12-19, 0.9.7 R1-F4 (owner-agreed): the PDF is optional — missing Python or a browser skips only the PDF.
+    check("gate: no Python or browser → ready, the optional PDF skipped, naming both", d.ok === true && d.outcome === "PRE_PR_READY" && d.pdf === "unavailable" && d.python === null && d.missing.length === 2, show(d));
     const nb = P.prePrGate({ root: ok.root, work: W, data: DATA }, { python: () => "python3", browser: () => null });
-    check("gate: no browser alone → stop, naming the browser", nb.outcome === "PRE_PR_DEPENDENCY_MISSING" && nb.missing.length === 1 && /Chromium/.test(nb.missing[0]), show(nb));
+    check("gate: no browser alone → ready without the PDF, naming the browser", nb.outcome === "PRE_PR_READY" && nb.pdf === "unavailable" && nb.missing.length === 1 && /Chromium/.test(nb.missing[0]), show(nb));
     const savedBrowser = process.env.PRE_PR_BROWSER;
     process.env.PRE_PR_BROWSER = STUB;
     check("dependencies: PRE_PR_BROWSER is honoured, as by the script", P.findBrowser() === STUB);
@@ -200,9 +201,8 @@ try {
 
     unlinkSync(w.pdf_path);
     const lost = gate(r.root);
-    check("PDF lost: regenerate from the recorded checklist, no new analysis", lost.outcome === "PRE_PR_PDF_MISSING" && lost.regenerate.command.includes(w.checklist_path), show(lost));
-    const regen = spawnSync("bash", ["-c", lost.regenerate.command], { encoding: "utf-8" });
-    check("PDF lost: the regeneration command rebuilds it in place", regen.status === 0 && ver(r.root).status === "fresh" && ver(r.root).pdf_available === true, regen.stderr);
+    // 0.9.7 R1-F4: a lost PDF never blocks — the checklist, review and code binding decide freshness.
+    check("PDF lost: still fresh, nothing to rerun; the PDF is reported unavailable", lost.outcome === "PRE_PR_FRESH" && ver(r.root).status === "fresh" && ver(r.root).pdf_available === false && ver(r.root).pdf_path === null, show(lost));
 
     // m2: the same content on another branch is another pull request.
     git(r.root, "checkout", "-qb", "feature/login-copy");
@@ -290,10 +290,10 @@ try {
     const cmd = read("commands/pre-pr.md");
     check("command: gate → skill → record, all through the helper", cmd.includes('scripts/pre-pr.ts" gate') && cmd.includes('scripts/pre-pr.ts" record') && /regression-checklist/.test(cmd));
     check("command: passes the plugin's persistent data directory", cmd.includes('--data "${CLAUDE_PLUGIN_DATA}"'));
-    check("command: the PDF is mandatory — no Markdown-only completion", /PDF is mandatory/.test(cmd) && /never completes this command/.test(cmd));
+    check("command (R1-F4): the PDF is optional — the checklist is the result, recorded without --pdf when it can't be built", /PDF is optional/.test(cmd) && /checklist is the result/.test(cmd) && /without `--pdf`/.test(cmd));
     check("command (m5): record uses the absolute paths the skill printed, never a shell variable", !/--checklist "\$OUT_DIR/.test(cmd) && /Shell variables .* do not survive/.test(cmd) && cmd.includes('--checklist "<absolute path of regression-checklist.md>"'));
-    check("command (m6): a failed PDF overrides the skill's Markdown-only closing line", /That is not completion here/.test(cmd) && /✗ Pre-PR not complete/.test(cmd) && /never present the Markdown checklist as the result/.test(cmd));
-    check("command: no rerun of an unchanged Pre-PR; regenerate a lost PDF without analysis", /nothing to rerun/i.test(cmd) && /Do not analyse again/.test(cmd));
+    check("command (m6, R1-F4): a failed PDF is skipped in one line, and the skill's closing line is ignored", /Ignore the skill's "created locally only" ending/.test(cmd) && /say in one line that the PDF was skipped/.test(cmd));
+    check("command: no rerun of an unchanged Pre-PR (R1-F4: a lost PDF is no reason to rerun)", /nothing to rerun/i.test(cmd) && !/PRE_PR_PDF_MISSING/.test(cmd));
     check("command: never commits, stages or writes inside the repository", /never commits, stages or pushes/.test(cmd) && /never writes inside the repository/.test(cmd));
     check("command: tells the developer to skip the Guardian's own pre-PR during the transition", /answer "skip"/.test(cmd));
     const src = read("scripts/pre-pr.ts").replace(/\/\*\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");

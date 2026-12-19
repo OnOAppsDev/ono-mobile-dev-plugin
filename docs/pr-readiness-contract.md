@@ -86,7 +86,7 @@ Acceptance criteria live in the Task Breakdown (feature) and the Bug Fix Plan (b
 |---|---|---|
 | `REVIEW_MISSING` · `REVIEW_STALE` | yes | no internal review, or it no longer describes the code, specification, design or task state |
 | `BLOCKING_FINDINGS` | yes | the fresh internal review has an unresolved Blocking finding |
-| `PRE_PR_MISSING` · `PRE_PR_STALE` · `PRE_PR_INVALID` · `PRE_PR_PDF_MISSING` | yes | no valid, current Pre-PR with its one-page PDF |
+| `PRE_PR_MISSING` · `PRE_PR_STALE` · `PRE_PR_INVALID` · `PRE_PR_PDF_MISSING` | yes | no valid, current Pre-PR. Since 0.9.7 (R1-F4) the PDF is optional: `PRE_PR_PDF_MISSING` is no longer produced, and the code stays reserved so existing consumers (Guardian) keep parsing |
 | `REQUIRED_DOCS_MISSING` | yes | a required document does not exist or is git-ignored |
 | `REQUIRED_DOCS_NOT_COMMITTED` | yes | a required document exists but HEAD does not carry its current content |
 | `SCOPE_NOT_REVIEWED` | yes | committed code differs from the code that was reviewed and Pre-PR'd |
@@ -171,10 +171,7 @@ Python's `shutil.which` requires. Known limits, unchanged by DEV-24: a per-user 
 there although the script might (it can only report *missing* too often, never *found* wrongly).
 
 **The PDF commands.** `PRE_PR_READY` carries the resolved `python`; `/pre-pr` runs the PDF script
-with `python.command_line`. `PRE_PR_PDF_MISSING` is returned only when the dependencies are
-available, with `regenerate.argv` (the interpreter, its prefix, the script and its arguments,
-each one element) and `regenerate.command` (the same, quoted). `verify` — read by readiness —
-runs no probe and carries only `regenerate.script` and `script_args`.
+with `python.command_line`. Since 0.9.7 (R1-F4) the PDF is optional. Without Python or a browser, `PRE_PR_READY` carries `pdf: "unavailable"` and `pdf_notices`, and the checklist is recorded without `--pdf`. A lost PDF leaves the Pre-PR `fresh` (`pdf_available: false`): nothing is regenerated or rerun.
 
 Nothing is installed, downloaded or reconfigured: no PATH, alias or system change, ever.
 

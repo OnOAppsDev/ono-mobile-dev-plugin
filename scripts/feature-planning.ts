@@ -146,9 +146,9 @@ export function approvePlanningSet(path: string, options: { by?: string; fingerp
   const slug = readFrontmatter(readFileSync(abs))?.feature ?? null;
   if (slug === null || !FEATURE_SLUG.test(slug)) return refuse("FEATURE_INVALID", "the Task Breakdown names no feature — nothing was approved");
   const r = withFeatureLock(root, slug, "work-approval approve", () => {
-    const docs = resolveFeatureDocs(root, slug, relative(realpathSync(root), realpathSync(abs)).split(sep).join("/"));
+    const docs = resolveFeatureDocs(root, slug, relative(realpathSync.native(root), realpathSync.native(abs)).split(sep).join("/"));
     if (!docs.ok) return refuse(docs.outcome, `${docs.reason} — nothing was approved`);
-    if (docs.tb === null || realpathSync(docs.tb.abs) !== realpathSync(abs)) return refuse("NOT_THE_BREAKDOWN", `${path} is not the Task Breakdown feature "${slug}" resolves to — nothing was approved`);
+    if (docs.tb === null || realpathSync.native(docs.tb.abs) !== realpathSync.native(abs)) return refuse("NOT_THE_BREAKDOWN", `${path} is not the Task Breakdown feature "${slug}" resolves to — nothing was approved`);
     const set = planningSet(docs);
     if (set === null) return refuse("PLANNING_SET_UNAVAILABLE", "the planning documents are not a clean set waiting for one approval (one is missing, stale, already approved alone, or needs a migration, an assessment or an answer first) — run feature-flow.ts status and follow it; nothing was approved");
     if (options.fingerprint !== set.fingerprint) return refuse("FINGERPRINT_MISMATCH", `the planning documents are not the content that was presented: their fingerprint is ${set.fingerprint}, not ${options.fingerprint ?? "(none)"} — present them again and ask again; nothing was approved`, { approval_fingerprint: set.fingerprint });

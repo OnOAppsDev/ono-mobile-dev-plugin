@@ -13,6 +13,7 @@ version below is the plugin's own `version` in
 - **R1:** autonomous Bug Flow, one native confirmation per material decision.
 - **R2:** autonomous Feature Flow — one planning approval, in-scope edits without asking.
 - **R3:** security review and multi-platform integration; feature delivery under advance authorisation.
+- **R4:** final validation — fixes and hardening found by it, listed under R4 below.
 
 ### Added
 - **`confirm-decision-calls` hook** (`hooks/confirm-decision-calls.sh`, `hooks/lib/decision-call-guard.mjs`; tests `scripts/decision-call-guard.test.ts`).
@@ -69,6 +70,25 @@ version below is the plugin's own `version` in
 - **Consolidated questions:** vendor, technical and product questions are gathered once and asked in one message, grouped, with recommended defaults.
   - **The answers are recorded with one decision** (R3-F1): `feature-questions.ts answer --items <file> --expect <items_sha256>`. The native confirmation lists every answer, and each stays bound to its own `question_hash`. It is all or nothing, and the history names the batch. A single answer's confirmation now shows the answer text.
 - **Feature Pre-PR** goes on to the QA handoff (the ready decision) and delivery, instead of handing off to the session closer.
+
+### R4 — Final validation
+
+#### Changed
+- **The Pre-PR PDF is optional** (R1-F4, owner-agreed).
+  - The checklist is the result. The one-page PDF is built when Python and a Chromium browser are available; otherwise `/pre-pr` records the checklist without `--pdf` (`pdf: "unavailable"`, with its notices) and never stops.
+  - A lost PDF leaves the Pre-PR `fresh`. A PDF that is given must still be a valid one-page PDF.
+  - `PRE_PR_PDF_MISSING` is no longer produced; the code stays reserved for existing consumers.
+
+#### Fixed
+- **Windows: the one planning decision** (`approvePlanningSet`) resolves the repository with the native real path. An 8.3 short path such as `C:\Users\RUNNER~1\…` was refused as "not inside the repository". Found by the Windows CI job.
+- **Windows: the decision guard** recognises the plugin path in Git Bash form (`/c/Users/…`) and with a lower-case drive letter.
+
+#### Security
+- **No prompt, no decision** (R1-F6): in `bypassPermissions` and `dontAsk` modes, where Claude Code shows no confirmation prompt, a decision call is denied, as Platform Guardian does. The routine helpers and the delivery rule are unchanged. The permission modes are documented in `docs/command-handoff.md`.
+
+#### Tests
+- `decision-call-guard` now runs in the Windows CI job.
+- New checks close the two gaps found by mutation testing: a push to a protected branch with a ready state, and an approved row whose HTML comments disagree.
 
 ## [0.9.6] - 2026-12-17
 
