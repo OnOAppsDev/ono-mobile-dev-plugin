@@ -453,6 +453,7 @@ Otherwise each code edit is still asked of the developer. The hook never allows 
 Invoke the `feature-implementer` agent with the shared `platform-implementation` methodology and the resolved platform lane, passing these resolved, verified values as authoritative inputs (the skill must not search ambiently or guess filenames):
 
 - absolute `TARGET_ROOT` (repository root)
+- the **tool discipline** of `docs/command-handoff.md` § Autonomous Feature Flow (Read/Grep/Glob for files, one shell command per Bash call, no inline `node -e`, no scratch files outside the repository)
 - absolute **Feature Analysis** path
 - absolute **DD** path
 - absolute **Dev Plan** path
@@ -639,7 +640,7 @@ Do not report success if any acceptance criterion failed, required validation fa
 node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/feature-flow.ts" status --root "<TARGET_ROOT>" --feature "<feature>" --doc "<absolute Task Breakdown path>" --data "${CLAUDE_PLUGIN_DATA}"
 ```
 
-It is read-only and always exits 0. The final report's next action is its `next_command`: the next unfinished task whose dependencies are complete (an interrupted or failed one is offered again), then — once every task is complete — the internal review, `/review-code --feature <feature>`, then the Pre-PR regression checklist, `/pre-pr feature:<feature>`. Offer it in one short message — such as `✓ T1 complete. Next: T2. Continue?` — and chain only on an explicit yes, invoking the Skill tool with `next_command.skill` and `next_command.args` verbatim, or showing `next_command.display` when that is unavailable (`docs/command-handoff.md`). Every feature task asks again: there is no feature-wide approval, and continuing is never one. The next command re-runs every one of its own gates.
+It is read-only and always exits 0. The final report's next action is its `next_command`: the next unfinished task whose dependencies are complete (an interrupted or failed one is offered again), then — once every task is complete — the internal review, `/review-code --feature <feature>`, then the Pre-PR regression checklist, `/pre-pr feature:<feature>`. **Continue without asking** (0.9.7 R2, `docs/command-handoff.md` § Autonomous Feature Flow): the developer's planning approval covers every task of the approved plan, so run `next_command` at once with one line on what finished (`✓ T1 complete — T2`), invoking the Skill tool with `next_command.skill` and `next_command.args` verbatim, or showing `next_command.display` when that is unavailable. The same holds for the review and the Pre-PR checklist once every task is complete. Stop instead, and report one decision, on a task that failed twice the same way, an environment error, a blocker, or any stage that is not a next command (an approval, open questions). The per-task completion report goes into the task state; the chat gets that one line, and a summary of at most 8 lines at the end. Check the report's acceptance criteria against the repository's own test command and the files, never with inline code (`node -e`): inline code is asked, and the flow should raise no needless prompt. Continuing is never an approval: the next command re-runs every one of its own gates.
 
 ## Responsibility boundary
 

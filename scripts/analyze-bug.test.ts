@@ -490,9 +490,10 @@ try {
       // 0.8.0 Feature Flow continuity: the feature planning commands end with the Continue step (feature-flow.test.ts pins it) — re-pinned on purpose.
       // Re-pinned for 0.9.6 DEV-16 B2 (2026-12-09): the feature planning commands ask for approval in the chat and record it through the helper, on purpose; planning-approval.test.ts (D3/D4) pins the new steps.
       // Re-pinned for 0.9.6 DEV-41 B2q (2026-12-13), owner-authorised: the three feature planning commands record open questions, read their stage's answers (analyze-feature 6a, dev-design-start 1/2c/5, dev-feature-start 1/3a) and handle questions-blocking, pointing to docs/command-handoff.md § Feature open questions; no Bug Flow step changed. feature-questions.test.ts (K1–K12) pins the new steps.
-      "commands/analyze-feature.md": "ea99db7347aa075dbc2f74e95f44e3ee6d7b0a9304ed5a326911ddfd0454aaee",
-      "commands/dev-design-start.md": "a7d72a99d488016d78ac42b49a5aa466cd75630ad2dda1009877b8a43fe5f64c",
-      "commands/dev-feature-start.md": "567b1d0abf6e859c6b08e4c80af30d37b5ae17707559eb6be8598e99fcf76475",
+      // Re-pinned for 0.9.7 R2 (2026-12-19), owner-approved Feature Flow: one planning decision (native confirmation, no typed name) and the next planning step without asking; no Bug Flow step changed. feature-flow.test.ts and planning-approval.test.ts pin the new steps.
+      "commands/analyze-feature.md": "c0d05b4980f035502cf9a0e6c80b25978873c45f1b3193027a0e3843f24afc73",
+      "commands/dev-design-start.md": "c266aec844b39dbfcf88501ef706389f159ba2fcf1641efa9950018889efab81",
+      "commands/dev-feature-start.md": "b2e072173a9d03198d137e02c1942e1b2ebdc1456c3dd08c29cbcb455c5f860c",
       // Step 7 extended /create-dev-qa-notes with bug:<key>; qa-handoff-gate.test.ts pins its feature body verbatim.
       // Re-pinned for 0.9.6 DEV-41 with DEV-16 B4b (2026-12-16), owner condition: /prepare-mobile-release step 5 now runs the release open-questions gate (feature-release-gate.ts); nothing else moved. feature-qa-handoff.test.ts (B4b-39) pins the step.
       "commands/prepare-mobile-release.md": "d8ea0619f3a100992d8c55cc058ad235ccc5ddb0b7ba0b0c7f5c981592a2bddd",

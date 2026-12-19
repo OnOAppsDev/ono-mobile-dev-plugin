@@ -168,6 +168,20 @@ sections with no issues, the Not Applicable / Skipped bucket with its evidence, 
 overall verdict. The command merges the passes and the platforms into one document; do not
 produce a separate document per platform or per pass.
 
+## 9. Triage before filing (0.9.7 R2)
+
+Adopted from BMAD v7.2.1 (`bmad-build/step-04-review.md`). Before a finding is reported:
+
+1. **Verify it at the cited line.** Re-read the code at `file:line` in the reviewed scope. A finding that doesn't hold there is dropped, not softened.
+2. **Route it.** Each finding that holds carries one route:
+   - `patch` — fixed in this change;
+   - `bad_plan` — the approved plan or design is wrong; the fix is a planning decision, never a silent deviation;
+   - `intent_gap` — the specification doesn't say; it becomes an open question;
+   - `defer` — real, but outside this change's scope (§5); a follow-up, never a finding against this change.
+3. **Fix loop.** `patch` findings at Blocking or Major go through `/fix-review-comments` and a fresh review, **at most 2 rounds**. Then any Blocking finding still open is reported as the developer's decision. A `bad_plan` or `intent_gap` stops the loop at once.
+
+**Scoped standards.** Each pass loads only the standards families its lane's family selection maps to the files in scope. A small diff never loads a lane's whole standards set.
+
 ## Out-of-lane policy
 
 **This skill is deliberately neutral on whether an out-of-lane observation may be noted,

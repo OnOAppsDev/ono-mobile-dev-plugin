@@ -18,7 +18,15 @@
  *
  * Not identified — several features (row 6), runs only from another branch or a detached HEAD
  * (rows 5, 7), legacy runs without the field (row 10), an unreadable store (row 12) → ask with a note.
- * The hook never returns `allow` for a feature (B0 §5.3), and recovery never grants permission.
+ * Recovery never grants permission.
+ *
+ * 0.9.7 R2 (feature scope authorisation; reassessment row 6): when planning is approved and current,
+ * an edit to a file the in-progress task's approved row names in "files touched" — or a conventional
+ * test of such a file (edit-approval.ts testsFor) — is `allow`: the developer's planning approval
+ * already covered it, as a bug's cycle approval covers its scope. Anything else asks (a scope
+ * expansion, one native confirmation). The row is read with and without its HTML comments; when the
+ * two readings name different files, a comment is hiding or adding scope and the edit asks — never
+ * allow on an ambiguous scope. Only identified, approved and current runs reach this.
  *
  * D-q4: never reads the questions file — question blockers are the task-state gate's (B3a), not this.
  */
@@ -31,9 +39,10 @@ import { planningStep } from "./feature-planning.ts";
 import { validateRecordedBreakdown } from "./feature-execution.ts";
 import { filesFromCell, rowCells } from "./task-resume.ts";
 import { PLUGIN_NAME } from "./next-command.ts";
+import { MIN_DIR_SEGMENTS, scopePath, testsFor } from "./edit-approval.ts";
 
 export interface FeatureEditVerdict {
-  decision: "ask" | "deny";
+  decision: "allow" | "ask" | "deny";
   outcome: string;
   reason: string;
   hook_note: string;
@@ -159,19 +168,59 @@ function enforce(root: string, feature: string, abs: string, recorded: InProgres
           : `planning is incomplete (${step.state})`;
     return deny("FEATURE_PLAN_NOT_APPROVED", recorded[0], `planning is not approved and current: ${why}`);
   }
-  // Row 1: approved and current — the per-edit permission stays a human decision.
+  // Row 1: approved and current. In the task's approved scope → allow (0.9.7 R2); otherwise ask.
   const t = recorded[0];
   const rel = (() => {
     const x = relative(root, abs);
     return x.startsWith("..") || isAbsolute(x) ? null : x.split(sep).join("/");
   })();
-  const files = filesFromCell(rowCells(r.tb?.buf?.toString("utf-8") ?? "", t.task)?.["files touched"]);
-  const scope = rel === null ? "" : files.includes(rel) ? ` ${rel} is in ${t.task}'s files touched.` : ` ${rel} is NOT in ${t.task}'s files touched${files.length ? ` (${files.join(", ")})` : ""} — approve only if it belongs to the task.`;
+  const sc = taskScope(r.tb?.buf?.toString("utf-8") ?? "", t.task);
+  const files = sc.files;
+  const head = `Feature ${feature}, task ${t.task} (run ${t.record?.runId ?? "?"}): planning approved and current.`;
+  const tail = `${recorded.length > 1 ? ` Other runs in progress: ${recorded.slice(1).map(label).join(", ")}.` : ""}${legacyNote}${elsewhereNote}${storeNote}`;
+  if (rel !== null && sc.ambiguous === null && recorded.length === 1 && sc.allowed.some((p) => (p.endsWith("/") ? rel.startsWith(p) : rel === p))) {
+    return {
+      decision: "allow",
+      outcome: "FEATURE_SCOPE_APPROVED",
+      work_id: `${feature} ${t.task}`,
+      reason: "in the approved scope of the task the developer's planning approval covers",
+      hook_note: `${head} ${rel} is in ${t.task}'s approved scope.${tail}`,
+    };
+  }
+  const why =
+    rel === null ? ""
+    : sc.ambiguous !== null ? ` ${t.task}'s files touched read differently with and without the breakdown's HTML comments, so its scope is not trusted — approve only if ${rel} belongs to the task.`
+    : recorded.length > 1 ? ` Several runs are in progress, so no single task's scope applies — approve only if ${rel} belongs to ${t.task}.`
+    : ` ${rel} is NOT in ${t.task}'s files touched${files.length ? ` (${files.join(", ")})` : ""} — approve only if it belongs to the task (a scope expansion).`;
   return {
     decision: "ask",
     outcome: "FEATURE_PLAN_APPROVED",
     work_id: `${feature} ${t.task}`,
-    reason: "feature planning approved and current; each code edit is still approved by a person",
-    hook_note: `Feature ${feature}, task ${t.task} (run ${t.record?.runId ?? "?"}): planning approved and current.${scope}${recorded.length > 1 ? ` Other runs in progress: ${recorded.slice(1).map(label).join(", ")}.` : ""}${legacyNote}${elsewhereNote}${storeNote}`,
+    reason: "feature planning approved and current; this edit is outside the task's approved scope",
+    hook_note: `${head}${why}${tail}`,
   };
+}
+
+/**
+ * A feature task's approved scope (0.9.7 R2): the row's files touched, as scope paths (relative, no `..`,
+ * a directory only when at least MIN_DIR_SEGMENTS deep), plus each code file's conventional tests.
+ * `ambiguous` is set when the row reads differently with its HTML comments removed.
+ */
+export function taskScope(markdown: string, task: string): { files: string[]; allowed: string[]; ambiguous: string | null } {
+  const norm = (xs: string[]) => [...new Set(xs.map((p) => scopePath(p) ?? `?${p}`))].sort();
+  const raw = filesFromCell(rowCells(markdown, task)?.["files touched"]);
+  const text = filesFromCell(rowCells(markdown.replace(/<!--[\s\S]*?-->/g, ""), task)?.["files touched"]);
+  const ambiguous = norm(raw).join("\n") !== norm(text).join("\n") ? "comment disagreement" : null;
+  const allowed = new Set<string>();
+  for (const f of text) {
+    const p = scopePath(f);
+    if (p === null) continue;
+    if (p.endsWith("/")) {
+      if (p.split("/").filter(Boolean).length >= MIN_DIR_SEGMENTS) allowed.add(p);
+      continue;
+    }
+    allowed.add(p);
+    for (const tf of testsFor(p)) allowed.add(tf);
+  }
+  return { files: text, allowed: [...allowed].sort(), ambiguous };
 }

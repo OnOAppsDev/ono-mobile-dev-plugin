@@ -291,7 +291,8 @@ try {
     const req2 = approvalRequest(r.root, "feature-analysis", join(r.root, FA));
     check("A4 with the token in the analysis: the request lists Q1 (answer, author, token present) and its question names the answer", req2 !== null && req2.questions_gate.ok && req2.questions.length === 1 && req2.questions[0].token_state === "present" && req2.question.includes(' Do you approve it as it stands? The Feature Analysis incorporates the answer to one open question, marked in the document by its token: Q1 (answered by Dana, via stakeholder): "Both apps." Approving covers this document with that answer in it; it does not accept a risk, clear a mandatory question or decide any other question. To approve, reply: Approve, as <your name>.'), show(req2));
     const st2 = featureStatus({ root: r.root, feature: FEATURE });
-    check("A4 …the flow offers the approval again (awaiting-approval)", st2.stage === "awaiting-approval" && st2.approval_request?.questions?.length === 1, show(st2.stage));
+    // 0.9.7 R2: with its question resolved the first-time draft no longer stops the flow — it is approved with the plan, as one decision.
+    check("A4 …the flow goes on (R2: the draft analysis is approved with the plan; design-missing, deferred)", st2.stage === "design-missing" && st2.planning_approval === "deferred", show(st2.stage));
     const ok = approve(r.root, "feature-analysis", FA);
     check("A5 the analysis approves; the questions file is not part of its fingerprint", ok.ok === true && verifyFeatureApproval(r.root, "feature-analysis", join(r.root, FA)).status === "approved", show(ok));
     Q.addNote({ ...base(r.root), by: "Boris", text: "operational" });
@@ -312,7 +313,7 @@ try {
     // A legacy feature, with no questions file, is unchanged.
     const l = repo({ fa: "proposed", only: ["fa"] });
     const lr = approvalRequest(l.root, "feature-analysis", join(l.root, FA));
-    check("A9 no questions file: the request has no questions and an ok gate; its question is the B2 wording, unchanged", lr !== null && lr.questions.length === 0 && lr.questions_gate.ok && lr.questions_gate.file === "none" && !/open questions/.test(lr.question) && featureStatus({ root: l.root, feature: FEATURE }).stage === "awaiting-approval");
+    check("A9 no questions file: the request has no questions and an ok gate; its question is the B2 wording, unchanged", lr !== null && lr.questions.length === 0 && lr.questions_gate.ok && lr.questions_gate.file === "none" && !/open questions/.test(lr.question) && featureStatus({ root: l.root, feature: FEATURE }).stage === "design-missing");
     // Unmanaged and unfiled content block the approval.
     put(l.root, QP, "Blocker: vendor SDK version unknown\n");
     check("A10 an unmanaged file → the approval is refused (QUESTIONS_UNMANAGED) and the flow says import first", approve(l.root, "feature-analysis", FA).code === "QUESTIONS_UNMANAGED" && /import --propose/.test(featureStatus({ root: l.root, feature: FEATURE }).message));

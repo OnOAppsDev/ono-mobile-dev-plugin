@@ -122,6 +122,14 @@ for (const [name, cmd, exp] of cases) check(name, got(cmd, rootFor(name)) === ex
   check("1 the prompt names the label and says the Yes is the approval", r.includes("Recorded as: Yagil Cohen") && r.includes("your Yes is the approval"), r);
   const both = decide(`node --no-warnings "/X/plug/scripts/edit-approval.ts" approve bug:BUG-43 --root /t --by "Y C" --plan-fingerprint ${FP}`, R)?.reason ?? "";
   check("1 plan + cycle prompt says it covers both", both.includes("plan and its fix cycle") && both.includes(FP.slice(0, 19)), both);
+  const set = decide(`node --no-warnings "/X/plug/scripts/work-approval.ts" approve "/t/docs/login/login-task-breakdown.md" --kind feature-planning --by "Y C" --fingerprint ${FP}`, R);
+  const bad = decide(`node --no-warnings "/X/plug/scripts/work-approval.ts" approve "/t/docs/login/login-task-breakdown.md" --kind feature-planning --by "Y C <y@c.com>" --fingerprint ${FP}`, R);
+  check("1 R2 a label the helper would refuse (angle brackets) is denied before the developer is asked", bad?.decision === "deny" && /separated by a space/.test(bad?.reason ?? ""), JSON.stringify(bad));
+  const core = readFileSync(join(REPO_ROOT, "scripts/approval-core.ts"), "utf-8");
+  const guard = readFileSync(join(REPO_ROOT, "hooks/lib/decision-call-guard.mjs"), "utf-8");
+  const re = (t: string, name: string) => new RegExp(`const ${name} = ([^;]+);`).exec(t)?.[1];
+  check("1 R2 the guard's label rule is the helper's, byte for byte", re(core, "APPROVER") !== undefined && re(core, "APPROVER") === re(guard, "APPROVER") && re(core, "PLACEHOLDERS") === re(guard, "PLACEHOLDERS"));
+  check("1 R2 the feature planning decision is asked, saying it covers the whole planning set and the task scope", set?.decision === "ask" && (set?.reason ?? "").includes("feature's planning as one decision") && (set?.reason ?? "").includes(FP.slice(0, 19)), set?.reason ?? "");
 }
 
 /* 8: delivery under advance authorisation — allowed only in its exact form and only when ready */

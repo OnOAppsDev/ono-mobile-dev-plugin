@@ -6,6 +6,7 @@
  * guess), and scripts/feature-flow.ts says where the feature stands and what comes next —
  * a human approval (file and `status:` line) or the next command, offered under the
  * docs/command-handoff.md Continue rule. Nothing is written; approvals are never changed.
+ * 0.9.7 R2: first-time drafts are approved together, once (feature-planning.ts approvePlanningSet).
  *
  *   node --no-warnings scripts/feature-flow.test.ts
  */
@@ -19,6 +20,8 @@ import { readFrontmatter } from "./task-resume.ts";
 import { PLUGIN_NAME } from "./next-command.ts";
 import { FA, DD, TB, PLAN, FEATURE, featureRepo, implement, git, put, faText, legacyFa, tmpRoot, approveWritten, ALL_APPROVED } from "./feature-fixture.ts";
 import { migratePlanningDoc } from "./migrate-planning-doc.ts";
+import { approvalRequest } from "./feature-approval.ts";
+import { approvePlanningSet } from "./feature-planning.ts";
 
 /** An absolute path in the approval command: POSIX `/…` or a Windows drive `D:/…`; never a quote, `$`, `%` or a backtick. */
 const ABS_PATH = String.raw`(?:\/|[A-Za-z]:\/)[^"$%${"`"}]+`;
@@ -80,14 +83,12 @@ try {
   {
     const r = featureRepo(TMP, "s1", { fa: "proposed", only: ["fa"] });
     const a = st(r.root);
-    check("FA proposed: waits on a human approval at the status line", a.stage === "awaiting-approval" && a.waiting_on?.[0]?.where === `${FA}:${lineOf(r.root, FA)}` && a.next_command === null, show(a));
-    check("FA proposed: names what comes after the approval, without offering it now", a.after_approval?.skill === `${PLUGIN_NAME}:dev-design-start` && a.after_approval.args === FEATURE);
-    // 0.9.6 (DEV-16 B2): approval is a chat answer recorded by the helper — never an edit of `status`.
-    const q = a.approval_request;
-    check("FA proposed: waits on a chat approval (kind chat-approval, verified status draft), the status line kept as `where`", a.waiting_on?.[0]?.kind === "chat-approval" && a.waiting_on[0].approval_status === "draft" && a.waiting_on[0].status === "proposed", show(a));
-    check("FA proposed: the approval request asks one explicit question naming the document and the one answer that approves", q?.kind === "feature-analysis" && q.mode === "approve" && q.question.includes(FA) && q.question.includes("Approve, as <your name>") && /including "yes", "ok" or "continue"/.test(q.question) && q.answer === "Approve, as <your name>", show(a));
-    check("FA proposed: the approval command is one literal call — absolute script and document paths, the kind and the shown fingerprint; only <your name> to fill", LITERAL_COMMAND.test(q?.command ?? "") && q.command.endsWith(q.approval_fingerprint), q?.command);
-    check("FA proposed: the message carries the question and never tells anyone to edit status", a.message.includes(q?.question ?? "\u0000") && !/change `status`|set `status`|flip/i.test(a.message));
+    // 0.9.7 R2: a first-time draft does not stop the flow — it is approved with the plan, as one decision.
+    check("FA proposed (R2): the flow writes the Design next; the Analysis is approved with the plan", a.stage === "design-missing" && a.planning_approval === "deferred" && a.next_command?.skill === `${PLUGIN_NAME}:dev-design-start` && a.waiting_on === null, show(a));
+    // The single-document request is unchanged (still used whenever the set is not clean): asked directly.
+    const q = approvalRequest(r.root, "feature-analysis", join(r.root, FA))!;
+    check("FA proposed: the single-document approval request names the document and the one answer that approves", q?.kind === "feature-analysis" && q.mode === "approve" && q.question.includes(FA) && q.question.includes("Approve, as <your name>") && /including "yes", "ok" or "continue"/.test(q.question) && q.answer === "Approve, as <your name>", JSON.stringify(q));
+    check("FA proposed: the approval command is one literal call — absolute script and document paths, the kind and the shown fingerprint; only <your name> to fill", LITERAL_COMMAND.test(q?.command ?? "") && q.command!.endsWith(q.approval_fingerprint), q?.command ?? "");
 
     const b = featureRepo(TMP, "s2", { only: ["fa"] });
     const bs = st(b.root);
@@ -95,7 +96,7 @@ try {
 
     const c = featureRepo(TMP, "s3", { dd: "draft", only: ["fa", "dd"] });
     const cs = st(c.root);
-    check("DD draft: waits on the DD's approval", cs.stage === "awaiting-approval" && cs.waiting_on?.[0]?.document === DD && cs.after_approval?.args === FEATURE && cs.after_approval.skill.endsWith(":dev-feature-start"), show(cs));
+    check("DD draft (R2): the flow breaks it into tasks next; the Design is approved with the plan", cs.stage === "breakdown-missing" && cs.planning_approval === "deferred" && cs.next_command?.skill.endsWith(":dev-feature-start"), show(cs));
 
     const d = featureRepo(TMP, "s4", { only: ["fa", "dd"] });
     const ds = st(d.root);
@@ -105,6 +106,35 @@ try {
     const es = st(e.root);
     check("Breakdown and Dev Plan draft: waits on both, by file and line", es.stage === "awaiting-approval" && es.waiting_on?.map((w: any) => w.document).join(",") === `${TB},${PLAN}`, show(es));
     check("Breakdown draft: after approval, the first task", es.after_approval?.args === `${FEATURE} T1`);
+  }
+
+  // 2b. 0.9.7 R2: the one planning approval — offered once the set is complete, bound to its content.
+  {
+    const r = featureRepo(TMP, "set1", { fa: "proposed", dd: "draft", tb: "draft", plan: "draft" });
+    const a = st(r.root);
+    const q = a.approval_request;
+    check("R2 set: all drafts → one approval for the whole planning set", a.stage === "awaiting-approval" && a.planning_approval === "set" && q?.kind === "feature-planning" && [FA, DD, TB, PLAN].every((p) => q.documents.some((d: any) => d.path === p)), show(a));
+    check("R2 set: one literal decision call on the Task Breakdown, bound to the plan set's fingerprint", new RegExp(String.raw`^node --no-warnings "${ABS_PATH}\/scripts\/work-approval\.ts" approve "${ABS_PATH}\/docs\/login\/login-task-breakdown\.md" --kind feature-planning --by "<your name>" --fingerprint sha256:[0-9a-f]{64}$`).test(q?.command ?? ""), q?.command);
+    check("R2 set: after approval, the first task", a.after_approval?.args === `${FEATURE} T1`);
+    const tbAbs = join(r.root, TB);
+    const wrong = approvePlanningSet(tbAbs, { by: "Dev One dev@example.com", fingerprint: "sha256:" + "0".repeat(64) });
+    check("R2 set: a fingerprint that is not the presented content approves nothing", wrong.ok === false && wrong.code === "FINGERPRINT_MISMATCH" && st(r.root).stage === "awaiting-approval", JSON.stringify(wrong));
+    // The content changes after it was presented: the Design (upstream of the plan) is edited.
+    put(r.root, DD, readFileSync(join(r.root, DD), "utf-8") + "\nA late change.\n");
+    const late = approvePlanningSet(tbAbs, { by: "Dev One dev@example.com", fingerprint: q.approval_fingerprint });
+    check("R2 set: a change to an upstream document after presentation approves nothing", late.ok === false && ["FINGERPRINT_MISMATCH", "PLANNING_SET_UNAVAILABLE"].includes(late.code) && (resolveFeatureDocs(r.root, FEATURE) as any).fa.approved === false, JSON.stringify(late));
+    const r2 = featureRepo(TMP, "set2", { fa: "proposed", dd: "draft", tb: "draft", plan: "draft" });
+    const q2 = st(r2.root).approval_request;
+    const noName = approvePlanningSet(join(r2.root, TB), { by: "", fingerprint: q2.approval_fingerprint });
+    check("R2 set: an empty label approves nothing", noName.ok === false && (resolveFeatureDocs(r2.root, FEATURE) as any).fa.approved === false, JSON.stringify(noName));
+    const ok = approvePlanningSet(join(r2.root, TB), { by: "Dev One dev@example.com", fingerprint: q2.approval_fingerprint });
+    const after = st(r2.root);
+    check("R2 set: one Yes approves the Analysis, the Design and the plan set, each bound to its content", ok.ok === true && ok.outcome === "PLANNING_APPROVED" && ok.approved.length === 3 && after.stage === "implementation" && after.next_command?.display === `/implement-task ${FEATURE} T1`, JSON.stringify(ok) + show(after));
+    const again = approvePlanningSet(join(r2.root, TB), { by: "Dev One dev@example.com", fingerprint: q2.approval_fingerprint });
+    check("R2 set: replaying the decision changes nothing (the set is no longer waiting)", again.ok === false && again.code === "PLANNING_SET_UNAVAILABLE", JSON.stringify(again));
+    const r3 = featureRepo(TMP, "set3", { tb: "draft", plan: "draft" });
+    const s3 = st(r3.root);
+    check("R2 set: only the plan set waiting (Analysis and Design approved before) keeps the 0.9.6 single request", s3.stage === "awaiting-approval" && s3.approval_request?.kind === "feature-plan" && s3.planning_approval === undefined, show(s3));
   }
 
   // 3. Implementation, task by task, and the resume.
@@ -281,14 +311,24 @@ try {
     for (const c of ["commands/analyze-feature.md", "commands/dev-design-start.md", "commands/dev-feature-start.md"]) {
       const t = read(c);
       check(`${c}: ends by asking feature-flow.ts what comes next`, /scripts\/feature-flow\.ts" status/.test(t));
-      check(`${c}: offers it under the Continue rule (explicit yes only)`, /Continue\?/.test(t) && /explicit yes/i.test(t) && /docs\/command-handoff\.md/.test(t));
+      // 0.9.7 R2: inside the Feature Flow the next step runs without asking (§ Autonomous Feature Flow); the approval stays a decision call.
+      check(`${c}: runs the next step without asking (R2 § Autonomous Feature Flow), never a "Continue?" offer`, /at once, without asking/.test(t) && /Autonomous Feature Flow/.test(t) && !/ending `Continue\?`/.test(t));
+      check(`${c}: the approval is the decision call in Claude Code's own permission prompt, with no typed name`, /make the decision call at once/.test(t) && /No chat question, no typed name/.test(t) && /\*\*No\*\* records nothing/.test(t));
       check(`${c}: continuing is never an approval`, /never (an )?approv/i.test(t));
     }
     const it = read("commands/implement-task.md");
     const feature = it.slice(it.indexOf("\n## 10. "));
-    check("implement-task §10: the feature path offers the next step from feature-flow.ts", /scripts\/feature-flow\.ts" status/.test(feature) && /Continue\?/.test(feature));
+    check("implement-task §10: the feature path runs the next step from feature-flow.ts without asking (R2)", /scripts\/feature-flow\.ts" status/.test(feature) && /Continue without asking/.test(feature) && !/Continue\?`/.test(feature));
     const handoff = read("docs/command-handoff.md");
     check("command-handoff: feature-flow.ts is a next-command helper", /feature-flow\.ts status/.test(handoff));
+    // 0.9.7 R2: the thin entry point, adaptive depth and review triage — prose contracts.
+    const ono = read("commands/ono.md");
+    check("R2 /ono is thin: it reads the existing status helpers and runs the named command, deciding nothing", /bug-implementation\.ts" status bug:<bug_key>/.test(ono) && /feature-flow\.ts" status/.test(ono) && /decides nothing itself/.test(ono) && /Never compose a command the helper didn't name/.test(ono) && !/approve|--by/.test(ono.replace(/approval/g, "")));
+    const dd = read("skills/dev-design-start/SKILL.md");
+    check("R2 the DD's depth is the planner's judgement from signals, never asked", /Adaptive depth/.test(dd) && /never a question to the developer/.test(dd) && !/Ask the developer two things/.test(dd));
+    const pr = read("skills/platform-review/SKILL.md");
+    check("R2 review triage: verify at the line, route patch/bad_plan/intent_gap/defer, at most 2 fix rounds", /## 9\. Triage before filing/.test(pr) && /`patch`/.test(pr) && /`bad_plan`/.test(pr) && /`intent_gap`/.test(pr) && /`defer`/.test(pr) && /at most 2 rounds/.test(pr));
+    check("R2 command-handoff: the Autonomous Feature Flow names exactly two material decisions", /## Autonomous Feature Flow/.test(handoff) && /\*\*the planning\*\*/.test(handoff) && /\*\*ready\*\*/.test(handoff));
     check("the suite is registered", read("scripts/check.ts").includes('"feature-flow"'));
   }
 } finally {

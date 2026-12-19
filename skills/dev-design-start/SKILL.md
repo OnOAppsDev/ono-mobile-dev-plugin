@@ -163,7 +163,12 @@ The approved feature analysis IS the specification for this DD: its Feature Requ
 
 ### Step 2 — Decide detail level and existing-file strategy
 
-Ask the developer two things before generating:
+**Adaptive depth (0.9.7 R2, reassessment row 2).** The detail level is the planner's judgement, never a question to the developer. Choose it from the feature's signals and record the choice, with the signals, in one line of §23 Assumptions:
+- **`Comprehensive`** when any of these holds: security-sensitive work; a new external integration or SDK; more than one platform; a data migration or a public API contract; a decision with a genuinely viable alternative.
+- **`Standard`** otherwise.
+- **A small feature** (one module, a few tasks, none of the signals above) still gets a `Standard` DD, but most sections are a single line or `N/A — [reason]`. It is written at once and approved with the plan, as one decision (`docs/command-handoff.md` § Approving a feature planning document), so it costs the developer no extra step. Expect roughly 80–200 lines.
+
+The two levels:
 
 1. **Detail level** — `Standard` or `Comprehensive`. Both are decision-complete. They differ in **depth on contested decisions, never in breadth across sections.**
 
@@ -174,7 +179,7 @@ Ask the developer two things before generating:
 
    **`Comprehensive` never means "deep-dive every section."** It means depth where a decision was genuinely contested. A section with one obvious answer stays one line at either level. Comprehensive **never** adds implementation detail — it deepens *why this design*, never *how to build it*.
 
-2. **If a DD already exists for this feature** — how to handle it: `Overwrite` / `Update` (merge new findings) / `Preserve` (write to a new filename) / `Version` (rename the existing file, e.g. append `-v1`, before writing). **Never blindly overwrite an existing DD.**
+2. **If a DD already exists for this feature** — the only question this step may ask the developer — how to handle it: `Overwrite` / `Update` (merge new findings) / `Preserve` (write to a new filename) / `Version` (rename the existing file, e.g. append `-v1`, before writing). **Never blindly overwrite an existing DD.**
 
 **The size figures above are review triggers, not caps, and never truncation rules.** Above **~800 lines** a contraction review (Step 7) is **mandatory**: at that size the overage is presumed to be leaked Task Breakdown, Implementation, or Verification content, and it must be found and removed. **Never remove a real design decision to satisfy a budget.** If the DD still exceeds the trigger after honest pruning, that is allowed — record the reason in §23 Assumptions and continue.
 

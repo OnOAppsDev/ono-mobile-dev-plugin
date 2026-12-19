@@ -26,7 +26,9 @@
  */
 
 import { realpathSync } from "fs";
-import { planningStep } from "./feature-planning.ts";
+import { planningSet, planningSetRequest, planningStep } from "./feature-planning.ts";
+import { fingerprintBody } from "./migrate-planning-doc.ts";
+import { matchesSomeLineEndingForm } from "./line-endings.ts";
 import { readTaskState } from "./task-state.ts";
 import { nextCommand, type NextCommand } from "./next-command.ts";
 import { resolveFeatureDocs, type FeatureDoc, type ResolvedFeatureDocs } from "./feature-docs.ts";
@@ -106,6 +108,10 @@ export function featureStatus(req: { root: string; feature: string; doc?: string
       if (step.summary === null) return out("upstream-stale", { stale: "dd", next_command: nextCommand("dev-design-start", f), message: `The Feature Analysis changed after the DD was generated. Next: regenerate the DD (/dev-design-start ${f}); its approval stays a human step.` });
       return out("upstream-stale", { stale: step.stale, chain: step.summary, next_command: nextCommand(step.command.replace(/^\//, ""), f), message: step.summary });
     case "waiting": {
+      // 0.9.7 R2: one planning approval. A document waiting for its FIRST approval (a draft) does not stop
+      // the flow: the next document is written from it, and the whole set is approved once, at the end.
+      const deferred = deferredPlanning(r, step.kind, step.primary, out);
+      if (deferred !== null) return deferred;
       const after = step.kind === "feature-analysis" ? nextCommand("dev-design-start", f) : step.kind === "dd" ? nextCommand("dev-feature-start", f) : firstTaskCommand(r);
       return waiting(r.root, step.kind, step.primary, step.docs, after, out);
     }
@@ -149,6 +155,56 @@ export function featureStatus(req: { root: string; feature: string; doc?: string
     review: { status: "fresh", counts: review.counts },
     pre_pr: { status: "fresh", pdf: prePr.pdf_path, pdf_available: prePr.pdf_available },
     message: "Ready for PR. Commit, push and the pull request are done by the Platform Guardian's session closer — say \"close the session\".",
+  });
+}
+
+/**
+ * 0.9.7 R2 (reassessment row 3): the Feature Analysis and the Design are not approved one by one when they
+ * are first written. While the waiting document is a draft, the flow goes on to write the next document;
+ * once the set is complete and clean (feature-planning.ts planningSet), it waits for ONE approval of all
+ * of it. Anything else — a reconfirmation, a changed approved document, a migration, an assessment, an
+ * open question — returns null and keeps the 0.9.6 one-document path.
+ */
+function deferredPlanning(r: ResolvedFeatureDocs, kind: FeatureApprovalKind, primary: FeatureDoc, out: (stage: Stage, extra: any) => Record<string, any>): Record<string, any> | null {
+  if (kind !== "feature-plan" && primary.approval?.status !== "draft") return null;
+  const f = r.feature;
+  // Defer only a draft whose own approval would be clean now: its open questions, a migration or an
+  // assessment are surfaced at once, by the 0.9.6 path, never discovered after more is written on it.
+  if (kind !== "feature-plan") {
+    let own: ReturnType<typeof approvalRequest> = null;
+    try {
+      own = approvalRequest(r.root, kind, primary.abs);
+    } catch {
+      return null;
+    }
+    if (own === null || own.command === null || own.migrate_first?.length || !own.consistency.ok || !own.questions_gate.ok) return null;
+  }
+  if (kind === "feature-analysis" && r.dd === null) {
+    const qg = questionsGate(r.root, f, "design", { approving: null });
+    if (!qg.ok) return questionsBlocking(f, "design", "writing the Detailed Design", qg, out);
+    return out("design-missing", { next_command: nextCommand("dev-design-start", f), planning_approval: "deferred", message: `Feature Analysis written; it is approved with the plan, as one decision. Next: write the Detailed Design.` });
+  }
+  if (kind === "feature-analysis" && r.dd !== null) {
+    const src = r.dd.fm.source_fingerprint ?? null;
+    if (src !== null && src !== fingerprintBody(r.fa!.buf) && !matchesSomeLineEndingForm(src, r.fa!.buf, fingerprintBody)) {
+      return out("upstream-stale", { stale: "dd", planning_approval: "deferred", next_command: nextCommand("dev-design-start", f), message: `The Feature Analysis changed after the DD was written. Next: regenerate the DD (/dev-design-start ${f}).` });
+    }
+  }
+  if ((kind === "feature-analysis" || kind === "dd") && r.dd !== null && r.tb === null && (r.dd.approved || r.dd.approval?.status === "draft")) {
+    const qg = questionsGate(r.root, f, "breakdown", { approving: null });
+    if (!qg.ok) return questionsBlocking(f, "breakdown", "breaking the Design into tasks", qg, out);
+    return out("breakdown-missing", { next_command: nextCommand("dev-feature-start", f), planning_approval: "deferred", message: `Detailed Design written; it is approved with the plan, as one decision. Next: break it into tasks.` });
+  }
+  const set = planningSet(r);
+  if (set === null) return null;
+  const request = planningSetRequest(set);
+  if (request.command === null) return null;
+  return out("awaiting-approval", {
+    waiting_on: set.pending.flatMap((p) => (p.kind === "feature-plan" ? [p.doc, r.devPlan].filter((d): d is FeatureDoc => d !== null) : [p.doc])).map(approval),
+    approval_request: request,
+    planning_approval: "set",
+    message: `The planning for "${f}" waits for your one approval. ${request.question}`,
+    after_approval: firstTaskCommand(r),
   });
 }
 

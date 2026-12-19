@@ -74,7 +74,7 @@ export const CODE_EXTENSIONS = [
 ];
 const PROTECTED_BRANCHES = new Set(["main", "master"]);
 /** A directory is approvable only this deep; anything shallower is too broad to approve as one scope. */
-const MIN_DIR_SEGMENTS = 3;
+export const MIN_DIR_SEGMENTS = 3;
 
 export type ScopeEntry = { path: string; kind: "file" | "dir" | "test"; source: string };
 export type Expansion = { path: string; task: string; reason: string; approved_by: string };
@@ -120,7 +120,7 @@ function cycleBlock(body: string, n: number): string {
 }
 
 /** A plan path as a scope path: relative, normalised, never escaping the root. Null when it cannot be one. */
-function scopePath(raw: string): string | null {
+export function scopePath(raw: string): string | null {
   const t = raw.replace(/^\.\//, "");
   if (t === "" || t === "." || isAbsolute(t) || t.split("/").includes("..")) return null;
   return t;
@@ -129,7 +129,7 @@ function scopePath(raw: string): string | null {
 /** The conventional test files for a source file, by platform convention. Exact paths only — never a pattern.
  *  Scope paths are repository-relative with "/" on every platform, so these are built with path.posix: the
  *  platform join would give "\\" on Windows and the test file would never match its scope entry. */
-function testsFor(p: string): string[] {
+export function testsFor(p: string): string[] {
   const { basename, dirname, extname, join } = posix;
   const ext = extname(p);
   const stem = basename(p, ext);

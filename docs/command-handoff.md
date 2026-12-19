@@ -48,7 +48,7 @@ The same module builds subagent types: `bug-implementation.ts gate` returns `del
    Continue?
    ```
 
-2. **Chain only on an explicit yes** — except inside authorised bug work (§ Autonomous Bug Flow), where the next step runs without asking. Silence, an unrelated reply, or an approval given for something else is not a yes.
+2. **Chain only on an explicit yes** — except inside authorised work (§ Autonomous Bug Flow, § Autonomous Feature Flow), where the next step runs without asking. Silence, an unrelated reply, or an approval given for something else is not a yes.
 3. **Invoke the Skill tool** with `skill` = `next_command.skill` and `args` = `next_command.args`, verbatim. Never a bare command name, never args rebuilt from memory, and the developer never retypes anything.
 4. **Fallback.** If the Skill tool is unavailable or the invocation fails, show `next_command.display` as the command to run. Never guess another skill name or another form.
 
@@ -79,16 +79,47 @@ Recovery inside a task follows `skills/platform-implementation`: continue while 
 
 Merge and release are never part of this: each needs its own authorisation.
 
+## Autonomous Feature Flow
+
+0.9.7 R2, the Feature Flow counterpart of § Autonomous Bug Flow (reassessment rows 2, 3, 6, 8, 14).
+
+**Material decisions.** The developer is asked only for:
+1. **the planning** — one native confirmation over the Analysis, the Design and the plan set (§ Approving a feature planning document);
+2. **ready** — the feature QA handoff approval, one native confirmation that lists the Major findings it accepts.
+
+Plus, only when they arise: an answer to a blocking open question, and a code edit **outside** the current task's files (a scope expansion — Claude Code's own prompt from the code-edit hook).
+
+**Between them nothing is asked.**
+- Writing the Design after the Analysis, and the breakdown after the Design.
+- Each task in turn, with code edits inside the task's files (its "files touched" and their conventional tests) allowed by the code-edit hook without a prompt.
+- Review, fixing its findings, re-review (at most 2 rounds), and the Pre-PR checklist.
+- No "Continue?", "Implement T2?" or "Review now?".
+
+**Stop conditions.** Stop and report one decision — never guess — on:
+- a blocking open question;
+- a scope expansion the developer declined;
+- a task that fails twice the same way, or an environment error (a missing SDK, simulator or credential);
+- a Blocking review finding after 2 fix rounds;
+- a refused helper.
+
+**Output.** One line per finished step (`✓ T1 complete — T2`). A final summary of at most 8 lines: status, what changed, tests, review, and the decision needed or the PR. The per-task completion report stays in the task state, not in the chat.
+
+**Tool discipline.** The same as § Autonomous Bug Flow: one helper call per Bash command, files read with Read/Grep/Glob, and subagent prompts carry the same rule.
+
+**Never.** Merge or release (each needs its own authorisation); approve on the developer's behalf; edit approval fields by hand.
+
 ## Approving a feature planning document
 
 0.9.6 (DEV-16 B2). A Feature Analysis, a Detailed Design, and the Dev Plan and Task Breakdown (approved together, as one set) are approved for exactly the content the developer reviewed — `docs/feature-approval-contract.md`. When `feature-flow.ts status` returns `awaiting-approval`, it carries `approval_request`; every Feature Flow command handles it the same way:
 
-1. **Ask the question, verbatim.** Show `approval_request.question` in one message, after one line on what was written. It names the documents and the one answer that approves. Never rephrase it, never answer it for the developer, never ask it twice for the same content.
-2. **Record an approval only on that answer.** Only a reply that is `approval_request.answer` with the developer's own name — `Approve, as <name>`, or `Reconfirm, as <name>` for a document approved before 0.9.6 — is an approval. "Yes", "ok", "continue", "looks good", a thumbs-up, or an answer to another question is **not**: respond to it and leave the documents unapproved. The approver is the name the developer gave; never infer it.
-3. **Run the request's command — exactly that call.** Run `approval_request.command` as its own Bash command, replacing only `<your name>` with the name from the answer. Do not put the script path or any argument into a shell variable, a wrapper, a script, `eval` or a substitution, and do not join it to another decision: the Platform Guardian reads this call to show the developer exactly which decision, by whom, on what — and asks them to confirm it. If `approval_request.command` is `null`, do not compose one: follow `migrate_first` or `command_unavailable`.
+**One planning approval (0.9.7 R2).** A document written for the first time is not approved on its own. While it is a draft, `feature-flow.ts status` goes on to the next document (`design-missing` or `breakdown-missing` with `planning_approval: "deferred"`) and that command runs **at once, without asking**. Once the Analysis, the Design and the plan set are all written, the status is `awaiting-approval` with `planning_approval: "set"` and an `approval_request` of kind `feature-planning`: one decision approves all of them, each bound to its own content. It also authorises implementing every task, with code edits inside each task's files allowed without asking again. A document that was approved before and has changed, a reconfirmation, a migration, a consistency assessment or an open question keeps the one-document request below.
+
+1. **Present it in a few lines, then make the decision call at once.** One line on what was written; the documents (`approval_request.documents`); for a planning set, the tasks and the files each touches; any `approval_request.questions` it carries. No chat question and no typed name: the developer decides in Claude Code's own permission prompt (§ Bug Flow decision calls, *One native confirmation*). Their **Yes** is the approval; **No** records nothing, and the flow stops and says how to resume.
+2. **The approver label is filled automatically** — the git identity, `<user.name> <user.email>` separated by a space (§ Bug Flow decision calls). It is a label on the record, never the proof, and it is never asked for.
+3. **Run the request's command — exactly that call.** Run `approval_request.command` as its own Bash command, replacing only `<your name>` with that label. Do not put the script path or any argument into a shell variable, a wrapper, a script, `eval` or a substitution, and do not join it to another decision: the plugin's `confirm-decision-calls` hook and the Platform Guardian read this call to show the developer exactly which decision, by whom, on what. If `approval_request.command` is `null`, do not compose one: follow `migrate_first` or `command_unavailable`.
 4. **Migrate first when asked.** When `approval_request.migrate_first` lists documents, load each through the `planning-doc-migration` skill (frontmatter only — migration never approves), then run `feature-flow.ts status` again and use the new request: its fingerprint is the migrated content's.
 5. **A refusal is reported, never worked around.** If the helper refuses (`FINGERPRINT_MISMATCH` — the content changed since the question was asked; `UPSTREAM_NOT_APPROVED`; a lock outcome), report it verbatim, run `feature-flow.ts status` again and ask its fresh question. Never edit `status`, `approved_by` or `approved_fingerprint` by hand, and never tell anyone to.
-6. **Then continue as usual.** After the approval is recorded, run `feature-flow.ts status` again and offer its next step under § Continuing.
+6. **Then continue without asking.** After the approval is recorded, run `feature-flow.ts status` again and run its next step at once (§ Autonomous Feature Flow).
 
 **`consistency-assessment-required`** (0.9.6, B3a: `docs/feature-approval-contract.md` § Document consistency). An upstream document changed materially since this document was approved, so it is assessed before it is approved again; a new upstream approval is not proof that it still fits.
 1. **Assess the document against the upstream change.** If it needs revising, revise it, or regenerate it when the flow says `upstream-stale` (regeneration comes first, as always).

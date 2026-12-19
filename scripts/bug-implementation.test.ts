@@ -379,12 +379,14 @@ try {
       "7. Platform routing (read from the task row; never re-detect)": "b98a78404b69d00e1f20a05a3fcf4d953cafa723d6e8feaeef0c7c70b78eb0c1",
       // 2026-12-07, 0.9.5 DEV-23 — re-pinned on purpose: one added paragraph says a validation checkpoint's `evidence` is an existing file, never a description, with `summary` for text and the immediate retry; nothing else in §7a moved.
       "7a. Record `in-progress` before handing off": "026286d63924b20aa00f3872fbd21b18c0a13d51bb04cd6b344c40db218322b4",
-      "8. Pass explicit resolved context to the selected agent + skill": "ecdb4eddd01892576f0a9f191cf3e2845050b14f611059da23469bed1e5bd470",
+      // 2026-12-19, 0.9.7 R2 — re-pinned on purpose: the feature implementer's resolved inputs also carry the tool discipline of § Autonomous Feature Flow (no needless prompts); nothing else changed.
+      "8. Pass explicit resolved context to the selected agent + skill": "813f40fea9cb062c69bbb5c98f9487149e381bed88720fdeeea6eaed63ca5c9c",
       "9. Scope: exactly one task": "ca5739ca52f37ea85acdef8b7f742eed9cf8baedca10adebdef0981ac764e1e6",
       // 0.8.0 Feature Flow continuity: §10 ends with the feature next step from feature-flow.ts — re-pinned on purpose.
       // 2026-12-07, 0.9.5 DEV-23 — re-pinned on purpose: one sentence on evidence-related reruns and legacy warnings, and one line saying the accessibility check's free-text `evidence` is a different, unchanged field.
       // 2026-12-07, 0.9.5 DEV-29 — re-pinned on purpose: one added paragraph on accessibility.noMechanicalCheck (inspect the repository's tooling first; the declaration never replaces a check that exists; never a stand-in check); without it §10 is the previous pin byte for byte.
-      "10. Completion handling (report; do not mutate status)": "6744205b3b41e0b0ba5877dc8ec9d6ccb06fc5186877c8143213cf64ecb08e95",
+      // 2026-12-19, 0.9.7 R2 — re-pinned on purpose (owner-approved): the feature "Next step" runs the next command without asking inside the approved plan, with one line per step and an 8-line summary; feature-flow.test.ts pins it.
+      "10. Completion handling (report; do not mutate status)": "092c6a447c0f9628f773bce9d394ea77cea4546d02f7098755e04c038bcc8d58",
       "Responsibility boundary": "acd92a7f289e84c437f4ba73a9eb2f63f0410779652b8974da4c69e114ec284f",
     };
     const sections = new Map(cmd.split("\n## ").slice(1).map((p) => [p.split("\n")[0], p]));
@@ -439,9 +441,10 @@ try {
       // 0.8.0 Feature Flow continuity: the feature planning commands end with the Continue step (feature-flow.test.ts pins it) — re-pinned on purpose.
       // Re-pinned for 0.9.6 DEV-16 B2 (2026-12-09): the feature planning commands ask for approval in the chat and record it through the helper, on purpose; planning-approval.test.ts (D3/D4) pins the new steps.
       // Re-pinned for 0.9.6 DEV-41 B2q (2026-12-13), owner-authorised: the three feature planning commands record open questions, read their stage's answers (analyze-feature 6a, dev-design-start 1/2c/5, dev-feature-start 1/3a) and handle questions-blocking, pointing to docs/command-handoff.md § Feature open questions; no Bug Flow step changed. feature-questions.test.ts (K1–K12) pins the new steps.
-      "commands/analyze-feature.md": "ea99db7347aa075dbc2f74e95f44e3ee6d7b0a9304ed5a326911ddfd0454aaee",
-      "commands/dev-design-start.md": "a7d72a99d488016d78ac42b49a5aa466cd75630ad2dda1009877b8a43fe5f64c",
-      "commands/dev-feature-start.md": "567b1d0abf6e859c6b08e4c80af30d37b5ae17707559eb6be8598e99fcf76475",
+      // Re-pinned for 0.9.7 R2 (2026-12-19), owner-approved Feature Flow: one planning decision (native confirmation, no typed name) and the next planning step without asking; no Bug Flow step changed. feature-flow.test.ts and planning-approval.test.ts pin the new steps.
+      "commands/analyze-feature.md": "c0d05b4980f035502cf9a0e6c80b25978873c45f1b3193027a0e3843f24afc73",
+      "commands/dev-design-start.md": "c266aec844b39dbfcf88501ef706389f159ba2fcf1641efa9950018889efab81",
+      "commands/dev-feature-start.md": "b2e072173a9d03198d137e02c1942e1b2ebdc1456c3dd08c29cbcb455c5f860c",
       // Re-pinned for 0.9.6 DEV-41 with DEV-16 B4b (2026-12-16), owner condition: /prepare-mobile-release step 5 now runs the release open-questions gate (feature-release-gate.ts); nothing else moved. feature-qa-handoff.test.ts (B4b-39) pins the step.
       "commands/prepare-mobile-release.md": "d8ea0619f3a100992d8c55cc058ad235ccc5ddb0b7ba0b0c7f5c981592a2bddd",
     };

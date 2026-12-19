@@ -9,7 +9,9 @@ version below is the plugin's own `version` in
 
 ## [Unreleased]
 
-0.9.7 R1 (in progress, not released): **autonomous Bug Flow, one native confirmation per material decision.**
+0.9.7 (in progress, not released):
+- **R1:** autonomous Bug Flow, one native confirmation per material decision.
+- **R2:** autonomous Feature Flow — one planning approval, in-scope edits without asking.
 
 ### Added
 - **`confirm-decision-calls` hook** (`hooks/confirm-decision-calls.sh`, `hooks/lib/decision-call-guard.mjs`; tests `scripts/decision-call-guard.test.ts`).
@@ -25,6 +27,27 @@ version below is the plugin's own `version` in
 - **`/create-dev-qa-notes bug:…`** delivers after the ready decision: one commit, push, and a draft PR from the PR-readiness description. Merge and release always need their own authorisation.
 - **Bug Flow subagents** (planning, implementation, review) carry a tool discipline in their prompts: Read/Grep/Glob for files, one shell command per Bash call, no inline code, no scratch files outside the repository. Delegated work therefore stays prompt-free. The shared agents are unchanged.
 - **Verification follows implementation without asking** once every task is complete, even though the cycle's edit approval is then consumed. Verification edits no code.
+
+### R2 — Feature Flow
+
+#### Added
+- **One planning approval** (`feature-planning.ts` `planningSet` / `approvePlanningSet`; `work-approval.ts approve <task breakdown> --kind feature-planning`).
+  - The Feature Analysis, the Detailed Design and the Dev Plan + Task Breakdown are written as drafts and approved **together, by one decision**, bound to the plan set's fingerprint. That fingerprint binds the Design's and the Analysis's content too.
+  - Each document is still approved by the 0.9.6 `approveFeature`, bound to its own content, upstream first.
+  - A changed or replayed decision approves nothing.
+  - Only a clean set is offered: anything needing a reconfirmation, a migration, an assessment or an answer keeps the one-document path.
+- **Feature scope authorisation** (`feature-edit-gate.ts` `taskScope`). Under approved and current planning, a code edit to a file the in-progress task's approved row names (or a conventional test of it) is **allowed** without a prompt. Anything else asks, as a scope expansion.
+  - A row whose HTML comments hide or add a path, a path escaping the repository, a directory shallower than three segments, or several runs in progress never allows.
+  - The deny for unapproved or stale planning (0.9.6 B3b) is unchanged.
+- **`/ono`:** a thin entry point that reads the existing status helpers and runs the command they name. It decides nothing itself.
+
+#### Changed
+- **Feature planning commands** run the next planning step without asking. The planning approval is a decision call answered in Claude Code's own prompt (no chat question, no typed name).
+- **`/implement-task`, `/review-code`, `/pre-pr` (features)** continue without "Continue?" inside the approved plan (`docs/command-handoff.md` § Autonomous Feature Flow). Per-task reports stay in the task state; the chat gets one line per step.
+- **Adaptive DD depth:** the planner chooses `Standard` or `Comprehensive` from the feature's signals and records why; the developer is no longer asked. A small feature gets a short DD, approved with the plan.
+- **Decision labels:** a decision call whose `--by` label the helper would refuse (for example `Name <email>`) is denied by the hook **before** the developer is asked, so no Yes is wasted. The rule is pinned equal to the helper's.
+- **Tool discipline** in the feature commands and in the feature implementer's prompt: Write/Read/Grep/Glob for files, one simple helper call per Bash command, no inline code.
+- **Review triage** (`platform-review` §9, from BMAD): every finding is verified at its line and routed `patch` / `bad_plan` / `intent_gap` / `defer`; the fix loop is capped at 2 rounds. Each pass loads only the standards families in scope.
 
 ## [0.9.6] - 2026-12-17
 

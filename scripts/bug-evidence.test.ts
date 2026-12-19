@@ -295,7 +295,8 @@ try {
       // 2026-11-26, 0.9.3 — re-pinned on purpose (DEV-09): code files and the approval record are classified by every spelling of the name (any case, trailing dots/spaces, ::$DATA) — more asks only; the helper's verdict handling is unchanged (edit-approval.test.ts parity).
       // 2026-11-29, 0.9.4 — re-pinned on purpose (DEV-17): each spelling of a name is also taken with the letters case-insensitive APFS folds to ASCII (ſ, Kelvin sign, ß, ẞ), and the comparison folds ASCII only (LC_ALL=C), so the decision does not depend on the locale — more asks only; the helper's verdict handling is unchanged (edit-approval.test.ts parity).
       // 2026-12-15, 0.9.6 — re-pinned on purpose (DEV-16 B3b, owner-authorised): the hook passes the helper's `deny` through as a refusal (feature work only — the helper denies a feature edit when the identified run's planning is not approved and current). Bug decisions, the no-jq/unreadable-payload asks and the code-file classification are unchanged (edit-approval.test.ts, feature-edit-gate.test.ts F1–F30).
-      "hooks/require-approval-before-code.sh": "25bc4d4edb95b07420cc644ccca3ea2ab6f007a4f1a139178c3cdb7da17abf16",
+      // 2026-12-19, 0.9.7 R2 — re-pinned on purpose (owner-approved feature scope authorisation): the helper's `allow` is passed through for an edit inside the in-progress feature task's approved scope too, with a neutral "Approved scope" reason; the bug path and every ask/deny are unchanged (feature-edit-gate.test.ts F1, R2-S1…S5).
+      "hooks/require-approval-before-code.sh": "dddd8dd1c2ee1092e47fb64b75c74f53d61582bc2de4cf787577960865610a45",
       // 0.7.6: writeRecord creates docs/tasks/bugs/ for a repository's first cycle — on purpose; re-pinned.
       // 0.8.0: Tier A CODE_EXTENSIONS and workflowGuidance() for the no-approval ask — on purpose; re-pinned.
       // 2026-11-26, 0.9.3 — re-pinned on purpose (DEV-09): isCode uses the hook's name forms and glob (nameForms); approvals, scope and records are unchanged (edit-approval.test.ts parity).
@@ -311,7 +312,8 @@ try {
       // 2026-12-17, 0.9.6 — re-pinned on purpose (scope integrity, owner-authorised release blocker): deriveScope reads the validated plan's task rows as a bug plan's (rowCells(…, "bug")), never re-typing it from a second frontmatter parse. scope-nongoals.test.ts E-30/E-31 pin it.
       // 2026-12-17, 0.9.6 — re-pinned on purpose (B-S2-1, owner-authorised release fix): deriveScope compares the plan read with and without its HTML comments (commentDisagreement) and is PLAN_UNREADABLE when they name different paths. scope-nongoals.test.ts E-32…E-34 pin it.
       // 2026-12-18, 0.9.7 R1 — re-pinned on purpose: approve --plan-fingerprint (the plan and its cycle as one decision); edit-approval.test.ts PF-0…PF-7.
-      "scripts/edit-approval.ts": "b92c6f2eaee3cedb0697b2f1b46ebc465b436a03695a195be29db7b1391c7105",
+      // 2026-12-19, 0.9.7 R2 — re-pinned on purpose: MIN_DIR_SEGMENTS, scopePath and testsFor are exported (unchanged) for the feature task scope; no bug behaviour changed.
+      "scripts/edit-approval.ts": "f6ab875df5f8f318216fb57b975c0b10de94484d01b9ee41e9ddec25fb0de96e",
       "agents/feature-implementer.md": "052fec8ac10f83b1b78a94eca52a0260be977fcd4c92c629db91fd66d7b49991",
     };
     for (const [f, h] of Object.entries(PINS)) check(`37 ${f} is unchanged`, sha(readFileSync(join(REPO_ROOT, f))) === h);

@@ -4,7 +4,9 @@
  * (hooks/require-approval-before-code.sh → scripts/edit-approval.ts check → feature-edit-gate.ts),
  * with task state written by the real task-state.ts CLI (and its B3a gate) unless the case is about a
  * hand-damaged record. Decisions: deny for an identified run whose planning is not approved and current
- * or whose recorded breakdown fails validation; ask otherwise; never allow.
+ * or whose recorded breakdown fails validation; ask otherwise. 0.9.7 R2: an edit inside the in-progress
+ * task's approved scope (its files touched and their conventional tests), under approved and current
+ * planning, is allow; outside it, ask (a scope expansion).
  */
 
 import { spawnSync, execFileSync } from "child_process";
@@ -13,6 +15,7 @@ import { dirname, join } from "path";
 import { fileURLToPath } from "url";
 import { FEATURE, FA, DD, TB, PLAN, CODE1, CODE2, featureRepo, git, put, readText, tmpRoot, approveWritten, ALL_APPROVED, type FeatureRepo } from "./feature-fixture.ts";
 import { contentFingerprint } from "./feature-approval.ts";
+import { taskScope } from "./feature-edit-gate.ts";
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const HOOK = join(REPO_ROOT, "hooks/require-approval-before-code.sh");
@@ -69,22 +72,26 @@ const running = (o: Parameters<typeof featureRepo>[2] = {}) => {
 };
 
 try {
-  /* ── 1. valid authorization (row 1): ask, never allow ── */
+  /* ── 1. valid authorization (row 1): in scope allow (0.9.7 R2), out of scope ask ── */
   {
     const r = running();
     check("F1 the authorising write records execution.planning.breakdown: repository-relative, /-separated, the real path", state(r).tasks.T1.execution.planning?.breakdown === TB, JSON.stringify(state(r).tasks.T1.execution.planning));
     const h = edit(r, CODE2);
-    check("F1 approved and current, in-scope edit: ask (per-edit human permission), never allow", h.decision === "ask" && /planning approved and current/.test(h.reason) && h.reason.includes(`${CODE2} is in T1's files touched`), show(h));
+    check("F1 approved and current, in-scope edit: allow (0.9.7 R2 — the planning approval covers the task's scope)", h.decision === "allow" && /planning approved and current/.test(h.reason) && h.reason.includes(`${CODE2} is in T1's approved scope`), show(h));
+    const tst = edit(r, CODE2.replace(/\.ts$/, ".test.ts"));
+    check("F1 R2 a conventional test of an in-scope file is in scope: allow", tst.decision === "allow", show(tst));
+    const far = edit(r, "src/other/Thing.ts");
+    check("F1 R2 an unrelated code file: ask, a scope expansion", far.decision === "ask" && /scope expansion/.test(far.reason), show(far));
     const o = edit(r, CODE1);
     check("F1 an out-of-scope edit (another task's file): ask, naming that it is not in T1's files", o.decision === "ask" && /is NOT in T1's files touched/.test(o.reason), show(o));
-    check("F1 Write and MultiEdit decide the same", edit(r, CODE2, "Write").decision === "ask" && edit(r, CODE2, "MultiEdit").decision === "ask");
+    check("F1 Write and MultiEdit decide the same", edit(r, CODE2, "Write").decision === "allow" && edit(r, CODE2, "MultiEdit").decision === "allow");
     check("F1 a planning-document edit is not seen by the hook (no decision)", edit(r, DD).decision === null && edit(r, TB).decision === null);
   }
   {
     const r = running();
     for (const rel of [FA, DD, TB, PLAN]) put(r.root, rel, readText(r.root, rel).replace(/\r?\n/g, "\r\n"));
     const h = edit(r, CODE2);
-    check("F2 an LF/CRLF-only conversion of every planning document changes nothing: ask", h.decision === "ask" && /planning approved and current/.test(h.reason), show(h));
+    check("F2 an LF/CRLF-only conversion of every planning document changes nothing: allow (in scope)", h.decision === "allow" && /planning approved and current/.test(h.reason), show(h));
   }
 
   /* ── 2. invalid or stale planning (rows 2, 4): deny ── */
@@ -112,7 +119,7 @@ try {
     check("F6 the analysis re-approved but the Design's consistency assessment and re-approval missing: deny (the Design)", h2.decision === "deny" && h2.reason.includes(DD), show(h2));
     approveWritten(r.root, ALL_APPROVED, "dana", { assess: "The surface field changes no screen, flow or task." });
     const h3 = edit(r, CODE2);
-    check("F7 valid recovery: the chain assessed and re-approved by the person — ask again", h3.decision === "ask" && /planning approved and current/.test(h3.reason), show(h3));
+    check("F7 valid recovery: the chain assessed and re-approved by the person — in scope again (allow)", h3.decision === "allow" && /planning approved and current/.test(h3.reason), show(h3));
   }
   {
     const r = running();
@@ -229,7 +236,7 @@ try {
     // An alias inside the repository to the SAME approved breakdown: the same file, so it is the breakdown.
     symlinkSync(join(r.root, TB), join(r.root, "docs/alias-task-breakdown.md"));
     setPlanning(r, { breakdown: "docs/alias-task-breakdown.md" });
-    check("F19 an alias to the same approved breakdown is the same file: ask (identity by real path)", edit(r, CODE2).decision === "ask");
+    check("F19 an alias to the same approved breakdown is the same file: allow, in scope (identity by real path)", edit(r, CODE2).decision === "allow");
     // An alias that leaves the repository: never authorised by its spelling.
     const outside = join(TMP, `outside-${n}`);
     mkdirSync(outside, { recursive: true });
@@ -258,7 +265,7 @@ try {
     const ci = existsSync(join(r.root, upper));
     setPlanning(r, { breakdown: upper });
     const h = edit(r, CODE2);
-    check(`F21 another letter case (${ci ? "case-insensitive volume: the same file → ask" : "case-sensitive volume: another name → deny"})`, ci ? h.decision === "ask" : h.decision === "deny", show(h));
+    check(`F21 another letter case (${ci ? "case-insensitive volume: the same file → allow, in scope" : "case-sensitive volume: another name → deny"})`, ci ? h.decision === "allow" : h.decision === "deny", show(h));
   }
 
   /* ── 5. not identified (rows 5, 6, 7) and bug work (row 8) ── */
@@ -300,15 +307,28 @@ try {
     check("F25 …and afterwards the task is no longer in progress (failed): the existing ask, nothing denied", state(r).tasks.T1.state === "failed" && after.decision === "ask" && /No Ono workflow is active/.test(after.reason), show(after));
   }
   {
+    // 0.9.7 R2: the task scope's boundaries (taskScope, the reading the hook allows on).
+    const row = (cell: string) => `| id | description | platform | files touched | depends-on | size | acceptance criteria |\n|---|---|---|---|---|---|---|\n| T1 | x | react | ${cell} | — | S | y |\n`;
+    const a = taskScope(row("`src/a/b.ts`"), "T1");
+    check("R2-S1 a file and its conventional tests", a.ambiguous === null && a.allowed.includes("src/a/b.ts") && a.allowed.includes("src/a/b.test.ts") && a.allowed.includes("src/a/__tests__/b.test.ts"), JSON.stringify(a));
+    const hid = taskScope(row("`src/a/b.ts` <!-- `src/secret/c.ts` -->"), "T1");
+    check("R2-S2 a path only inside an HTML comment: the scope is ambiguous (the hook asks)", hid.ambiguous !== null, JSON.stringify(hid));
+    const up = taskScope(row("`../outside.ts`, `/etc/x.ts`"), "T1");
+    check("R2-S3 a path escaping the repository or absolute is never in scope", up.allowed.length === 0, JSON.stringify(up));
+    const dir = taskScope(row("`src/`, `src/a/feature/`"), "T1");
+    check("R2-S4 a directory shallower than three segments is too broad; a deep one is in scope", !dir.allowed.includes("src/") && dir.allowed.includes("src/a/feature/"), JSON.stringify(dir));
+    check("R2-S5 another task's row is not this task's scope", taskScope(row("`src/a/b.ts`"), "T2").allowed.length === 0);
+  }
+  {
     // D-q4: the hook never reads the questions file — an open blocking question or a broken file changes nothing.
     const r = running();
     const q = join(r.root, "docs/login/login-questions.md");
     put(r.root, "docs/login/login-questions.md", "this is not a questions file at all {{{");
     const h = edit(r, CODE2);
-    check("F26 D-q4: an unreadable questions file does not change the hook's verdict (ask)", h.decision === "ask" && /planning approved and current/.test(h.reason), show(h));
+    check("F26 D-q4: an unreadable questions file does not change the hook's verdict (allow, in scope)", h.decision === "allow" && /planning approved and current/.test(h.reason), show(h));
     rmSync(q, { force: true });
     mkdirSync(q, { recursive: true }); // a directory where the file would be: any read of it would throw
-    check("F26 D-q4: …nor does a questions path that cannot be read at all", edit(r, CODE2).decision === "ask");
+    check("F26 D-q4: …nor does a questions path that cannot be read at all", edit(r, CODE2).decision === "allow");
     const src = readFileSync(join(REPO_ROOT, "scripts/feature-edit-gate.ts"), "utf-8") + readFileSync(join(REPO_ROOT, "scripts/feature-planning.ts"), "utf-8");
     check("F26 D-q4: the hook's feature branch and the planning decision call no question gate", !/questionsGate|questionsPath|approvalQuestionsGate|feature-questions/.test(src));
   }
@@ -319,7 +339,7 @@ try {
     git(r.root, "add", "-A");
     git(r.root, "commit", "-qm", "pre-amendment records");
     start(r);
-    check("F27 current pre-amendment approvals (no approved_upstream): ask — never invalidated", edit(r, CODE2).decision === "ask");
+    check("F27 current pre-amendment approvals (no approved_upstream): allow, in scope — never invalidated", edit(r, CODE2).decision === "allow");
     const legacy = repo({ legacy: true });
     writeFileSync(join(legacy.root, "x"), "");
     const w = start(legacy);

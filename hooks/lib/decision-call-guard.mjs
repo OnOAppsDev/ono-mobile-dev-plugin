@@ -171,10 +171,13 @@ function summary(call) {
   const one = (k) => (f[k] ? f[k][f[k].length - 1] : "");
   const lines = [];
   const both = call.script === "edit-approval" && call.verb === "approve" && f["plan-fingerprint"];
+  const planning = call.script === "work-approval" && call.verb === "approve" && one("kind") === "feature-planning";
   const what = both
     ? "Approve the plan and its fix cycle: code edits inside the plan's scope, then tests, review, and at ready one commit, a push and a draft PR"
-    : WHAT[`${call.script} ${call.verb}`] ?? `Record a decision (${call.script} ${call.verb})`;
-  const kind = one("kind");
+    : planning
+      ? "Approve the feature's planning as one decision (Feature Analysis, Detailed Design, Dev Plan and Task Breakdown): implementing every task, with code edits inside each task's files, then tests and review"
+      : WHAT[`${call.script} ${call.verb}`] ?? `Record a decision (${call.script} ${call.verb})`;
+  const kind = planning ? "" : one("kind");
   lines.push(`ONO DECISION — ${what}${kind ? ` (${kind})` : ""}${pos[0] ? ` for ${pos[0]}` : ""}`);
   const fp = one("plan-fingerprint") || one("fingerprint") || one("expect");
   if (fp) lines.push(`Bound to exactly the content shown to you (${fp.slice(0, 19)}…): if it changes, nothing is recorded.`);
@@ -249,6 +252,9 @@ export function readyState(dir, root, needReadiness) {
   }
 }
 
+const APPROVER = /^[A-Za-z0-9][A-Za-z0-9 ._@+-]{0,99}$/;
+const PLACEHOLDERS = new Set(["null", "none", "n/a", "na", "tbd", "todo", "true", "false", "yes", "no"]);
+
 /** The hook decision for one Bash command: { decision, reason } or null (no decision). */
 export function decide(cmd, root, ctx = {}) {
   if (typeof cmd !== "string") return null;
@@ -264,7 +270,15 @@ export function decide(cmd, root, ctx = {}) {
   if (/^git config (--get )?user\.(name|email)$/.test(cmd.trim())) return { decision: "allow", reason: "Reads the git identity recorded as the decision's label." };
   const call = simpleCall(cmd, root);
   const isDecision = (c) => DECISION_VERBS[c.script]?.includes(c.verb) && !(c.verb === "import" && !c.args.some((a) => a === "--plan" || a.startsWith("--plan=")));
-  if (call && isDecision(call)) return { decision: "ask", reason: summary(call) };
+  if (call && isDecision(call)) {
+    // 0.9.7 R2: a label the helper will refuse is refused here, before the developer is asked — a Yes
+    // on it would record nothing. The same rule as approval-core.ts plainIdentityProblem (pinned equal).
+    const by = flagsOf(call.args).f.by;
+    if (by && by.length && (!APPROVER.test(by[by.length - 1]) || PLACEHOLDERS.has(by[by.length - 1].toLowerCase()))) {
+      return { decision: "deny", reason: `The decision's label --by ${JSON.stringify(by[by.length - 1])} is not one the helper accepts (letters, digits, spaces, . _ @ + -; no < >). Use the git identity as "<user.name> <user.email>" separated by a space, and make the call again — nothing was asked or recorded.` };
+    }
+    return { decision: "ask", reason: summary(call) };
+  }
   if (call) {
     return { decision: "allow", reason: `Ono Dev Plugin routine helper (${call.script} ${call.verb}): reads or records the plugin's own state; never a human decision.` };
   }
