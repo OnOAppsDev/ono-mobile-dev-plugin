@@ -310,7 +310,8 @@ try {
       // Re-pinned for 0.9.6 DEV-42 (2026-12-16): the comparison-time compatibility for 0.9.4 Windows cycle approvals (legacyScopeCompat, compat in status/check); edit-approval-compat.test.ts (U1–U6) pins it.
       // 2026-12-17, 0.9.6 — re-pinned on purpose (scope integrity, owner-authorised release blocker): deriveScope reads the validated plan's task rows as a bug plan's (rowCells(…, "bug")), never re-typing it from a second frontmatter parse. scope-nongoals.test.ts E-30/E-31 pin it.
       // 2026-12-17, 0.9.6 — re-pinned on purpose (B-S2-1, owner-authorised release fix): deriveScope compares the plan read with and without its HTML comments (commentDisagreement) and is PLAN_UNREADABLE when they name different paths. scope-nongoals.test.ts E-32…E-34 pin it.
-      "scripts/edit-approval.ts": "db4c2109c9190ac0462191cba66ef5ce9511f1be6bc285f7d0ebc0cb78916e23",
+      // 2026-12-18, 0.9.7 R1 — re-pinned on purpose: approve --plan-fingerprint (the plan and its cycle as one decision); edit-approval.test.ts PF-0…PF-7.
+      "scripts/edit-approval.ts": "b92c6f2eaee3cedb0697b2f1b46ebc465b436a03695a195be29db7b1391c7105",
       "agents/feature-implementer.md": "052fec8ac10f83b1b78a94eca52a0260be977fcd4c92c629db91fd66d7b49991",
     };
     for (const [f, h] of Object.entries(PINS)) check(`37 ${f} is unchanged`, sha(readFileSync(join(REPO_ROOT, f))) === h);

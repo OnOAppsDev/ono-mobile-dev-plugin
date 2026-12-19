@@ -442,7 +442,8 @@ try {
       // Re-pinned for 0.9.6 DEV-42 (2026-12-16): the comparison-time compatibility for 0.9.4 Windows cycle approvals (legacyScopeCompat, compat in status/check); edit-approval-compat.test.ts (U1–U6) pins it.
       // 2026-12-17, 0.9.6 — re-pinned on purpose (scope integrity, owner-authorised release blocker): deriveScope reads the validated plan's task rows as a bug plan's (rowCells(…, "bug")), never re-typing it from a second frontmatter parse. scope-nongoals.test.ts E-30/E-31 pin it.
       // 2026-12-17, 0.9.6 — re-pinned on purpose (B-S2-1, owner-authorised release fix): deriveScope compares the plan read with and without its HTML comments (commentDisagreement) and is PLAN_UNREADABLE when they name different paths. scope-nongoals.test.ts E-32…E-34 pin it.
-      "scripts/edit-approval.ts": "db4c2109c9190ac0462191cba66ef5ce9511f1be6bc285f7d0ebc0cb78916e23",
+      // 2026-12-18, 0.9.7 R1 — re-pinned on purpose (owner-approved: one confirmation per decision): approve takes --plan-fingerprint, approving the plan and its cycle as one decision only after the cycle's preconditions hold. edit-approval.test.ts PF-0…PF-7 pin it.
+      "scripts/edit-approval.ts": "b92c6f2eaee3cedb0697b2f1b46ebc465b436a03695a195be29db7b1391c7105",
       "agents/feature-implementer.md": "052fec8ac10f83b1b78a94eca52a0260be977fcd4c92c629db91fd66d7b49991",
     };
     for (const [f, h] of Object.entries(PINS)) check(`41 ${f} is unchanged (P0.3 and the shared implementer)`, sha(readFileSync(join(REPO_ROOT, f))) === h);
@@ -450,12 +451,13 @@ try {
     const bug = it.slice(it.indexOf("## 1a. Bug work")).split("\n## 2. ")[0];
     const feature = it.slice(it.indexOf("\n## 2. "));
     check("1/2/35 /implement-task never asks for manual verification after a task", /deferred_to_cycle_verification/.test(bug) && /no manual verification (is|instructions are) (shown|requested|asked)[^.]*after (a|each) task/i.test(bug));
-    check("19 output: automated testing complete, then one cycle verification", bug.includes("✓ Automated Developer Testing complete") && bug.includes("▸ Cycle <n> manual verification required") && /Run Fix Cycle <n> verification now\?/.test(bug));
+    // 0.9.7 R1 (owner-approved): the cycle's verification follows its last task without a question.
+    check("19 output: the cycle's verification follows the last task without asking", bug.includes("✓ Cycle <n> implemented — verifying") && /no question/.test(bug) && !/Run Fix Cycle <n> verification now\?/.test(bug));
     check("40 /implement-task's feature sections are untouched by the deferral", !/deferred_to_cycle_verification|verify-fix-cycle/.test(feature));
     const v = read("commands/verify-fix-cycle.md");
-    check("10 the verification command asks once, then walks the whole checklist", /Run Fix Cycle <n> verification now\?/.test(v) && /one session/i.test(v) && /scripts\/bug-verification\.ts" record/.test(v));
-    check("19 the verification command reports the verified cycle and offers the review", v.includes("✓ Fix Cycle <n> verified") && /Review the fix\?/.test(v));
-    check("44 chaining to review needs an explicit yes, through the qualified next command", /only on an explicit yes/i.test(v) && /Skill tool with `skill` set to `next_command\.skill` and `args` set to `next_command\.args`, verbatim/.test(v) && /show `next_command\.display`/.test(v));
+    check("10 R1 automated evidence first; otherwise one walk of the whole checklist, never asked to start", /scripts\/bug-verification\.ts" automated bug:<bug_key>/.test(v) && /one session/i.test(v) && /scripts\/bug-verification\.ts" record/.test(v) && /Don't ask whether to start/.test(v) && !/Run Fix Cycle <n> verification now\?/.test(v));
+    check("19 the verification command reports the verified cycle and goes on to the review", v.includes("✓ Fix Cycle <n> verified") && v.includes("reviewing the fix") && !/Review the fix\?/.test(v));
+    check("44 R1 chaining to review runs without asking, through the qualified next command; a failure waits for the developer", /Continue at once, without asking/.test(v) && /Skill tool with `skill` set to `next_command\.skill` and `args` set to `next_command\.args`, verbatim/.test(v) && /show `next_command\.display`/.test(v) && /never continued automatically/.test(v));
     check("12 a failed verification creates no fix cycle", /never (creates|appends) a (new )?(QA )?fix cycle/i.test(v));
     check("42 no automatic commit", /never creates a git commit/i.test(v));
     check("33 /review-code --bug names the verification gate", /BUG_VERIFICATION_REQUIRED/.test(read("commands/review-code.md")));
@@ -466,6 +468,49 @@ try {
     check("38 the QA plugin repository has no changes", !existsSync(qa) || git(qa, "status", "--porcelain") === "");
     const insp = join(dirname(REPO_ROOT), "ono-plugin-project-inspector");
     check("39 the Inspector repository has no changes", !existsSync(insp) || git(insp, "status", "--porcelain") === "");
+  }
+  // 0.9.7 R1 (AV): automated evidence alone verifies a cycle only when it covers every obligation.
+  {
+    const AUTO = (r: Repo) => api.recordAutomatedVerification?.({ root: r.root, work: W });
+    const allMet = (r: Repo, extraT2: Record<string, unknown> = REG) => {
+      const a = task(r, "T1", [MET(T1_TEST), MET(SCREEN)]);
+      const b = task(r, "T2", [MET(REPRO), MET("T1's test passes"), MET(SCREEN), MET(REMOVAL)], extraT2);
+      if (a.status !== "written" || b.status !== "written") throw new Error(`allMet: ${JSON.stringify([a, b])}`);
+    };
+    let r = repo();
+    allMet(r);
+    const g = GEN(r);
+    check("AV-0 a fully automated cycle's checklist holds only the reproduction path", g?.ok === true && g.items.length === 1 && g.items[0].kind === "reproduction", JSON.stringify(g?.items));
+    const v = AUTO(r);
+    check("AV-1 automated evidence verifies it, with no one asked", v?.ok === true && v.outcome === "VERIFICATION_AUTOMATED" && v.verified === true, JSON.stringify(v));
+    const art = readFileSync(artifact(r), "utf-8");
+    check("AV-1 …recorded as automated, never as a person", /automated/.test(art) && !/dana/.test(art));
+    check("AV-1 …and the review gate accepts it", api.verifyVerification?.({ root: r.root, work: W })?.ok === true);
+    check("AV-1 …a second run changes nothing", AUTO(r)?.outcome === "VERIFICATION_CURRENT");
+
+    r = repo();
+    implemented(r);
+    GEN(r);
+    const manual = AUTO(r);
+    check("AV-2 a criterion deferred to manual verification keeps the walk", manual?.ok === false && manual.code === "MANUAL_VERIFICATION_REQUIRED" && api.verifyVerification?.({ root: r.root, work: W })?.ok !== true, JSON.stringify(manual));
+
+    r = repo();
+    allMet(r, { ...REG, ...DEBT });
+    GEN(r);
+    const debt = AUTO(r);
+    check("AV-3 verification debt keeps the walk", debt?.ok === false && debt.code === "VERIFICATION_DEBT", JSON.stringify(debt));
+
+    r = repo();
+    allMet(r);
+    const missing = AUTO(r);
+    check("AV-4 no checklist yet: refused, nothing written", missing?.ok === false && !existsSync(artifact(r)), JSON.stringify(missing));
+
+    r = repo();
+    allMet(r);
+    GEN(r);
+    writeFileSync(join(r.root, MAIN), "fun total() = changedAfterTheChecklist()\n");
+    const stale = AUTO(r);
+    check("AV-5 code changed after the checklist: refused (stale)", stale?.ok === false && /STALE/.test(String(stale.code)), JSON.stringify(stale));
   }
 } finally {
   rmSync(TMP, { recursive: true, force: true });

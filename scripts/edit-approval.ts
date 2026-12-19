@@ -44,6 +44,7 @@
  *   node --no-warnings scripts/edit-approval.ts scope   bug:<bug_key> --root <TARGET_ROOT>
  *   node --no-warnings scripts/edit-approval.ts status  bug:<bug_key> --root <TARGET_ROOT>
  *   node --no-warnings scripts/edit-approval.ts approve bug:<bug_key> --root <TARGET_ROOT> --by <approver> [--task <id>]   (--task: a same-cycle correction of a completed cycle, 0.9.5)
+ *   node --no-warnings scripts/edit-approval.ts approve bug:<bug_key> --root <TARGET_ROOT> --by <approver> --plan-fingerprint <approval_fingerprint>   (0.9.7: the plan and its cycle as one decision)
  *   node --no-warnings scripts/edit-approval.ts expand  bug:<bug_key> --root <TARGET_ROOT> --file <path> --task <id> --reason <text> --by <approver> [--contradicts-non-goal]
  *   node --no-warnings scripts/edit-approval.ts revoke  bug:<bug_key> --root <TARGET_ROOT>
  */
@@ -55,7 +56,7 @@ import { createHash, randomBytes } from "crypto";
 import { validateBugWorkPlan, bugWorkPlanPath, labelledBlock } from "./bug-work-plan.ts";
 import { canonicalLineEndings } from "./line-endings.ts";
 import { planCycleBlock, planSection } from "./plan-sections.ts";
-import { plainIdentityProblem, verifyApproval } from "./work-approval.ts";
+import { approveWorkPackage, plainIdentityProblem, verifyApproval } from "./work-approval.ts";
 import { bugKeyOf, readTaskState } from "./task-state.ts";
 import { filesFromCell, rowCells } from "./task-resume.ts";
 import { canonical } from "./qa-release-gate.ts";
@@ -601,11 +602,30 @@ export function cycleStatus(req: { root: string; work: string }): Record<string,
 
 const refuse = (code: string, reason: string, extra: Record<string, unknown> = {}) => ({ ok: false, outcome: "REFUSED", code, reason, ...extra });
 
-export function approveCycle(req: { root: string; work: string; by?: string; task?: string }): Record<string, any> {
+export function approveCycle(req: { root: string; work: string; by?: string; task?: string; planFingerprint?: string }): Record<string, any> {
   const w = resolveWork(req);
   if ("error" in w) return w.error;
   const who = plainIdentityProblem(req.by);
   if (who) return refuse(who.code, who.message);
+  // 0.9.7 R1: the plan and its fix cycle are one decision, so one confirmation. With
+  // --plan-fingerprint the plan is approved first, exactly as `work-approval.ts approve` does
+  // (bound to the fingerprint of the content shown; FINGERPRINT_MISMATCH approves nothing), and
+  // only after the cycle's own preconditions are known to hold, so a refusal approves neither.
+  let planApproval: Record<string, any> | null = null;
+  if (req.planFingerprint !== undefined) {
+    if (req.task) return refuse("CORRECTION_NOT_COMBINED", "a same-cycle correction (--task) is approved on its own, never together with the plan");
+    const p0 = loadPlan(w.root, w.key);
+    if (p0 === null || !p0.v.ok) return refuse("BUG_PLAN_INVALID", `no valid Bug Work Plan for ${w.key}`, { route: "/analyze-bug <bug-ref>" });
+    const b0 = currentBranch(w.root);
+    if (b0 === null) return refuse("BRANCH_UNKNOWN", "the current branch cannot be read — a cycle approval is bound to a branch; nothing was approved");
+    if (PROTECTED_BRANCHES.has(b0)) return refuse("BRANCH_PROTECTED", `${b0} is protected — create a fix branch first; nothing was approved`);
+    const s0 = deriveScope(p0.buf, p0.v);
+    if (s0.unreadable !== null) return refuse("PLAN_UNREADABLE", `${s0.unreadable} — the cycle's scope cannot be derived; nothing was approved`, { route: "/analyze-bug <bug-ref>" });
+    if (s0.tasks.length === 0) return refuse("CYCLE_COMPLETE", `fix cycle ${s0.fix_cycle} has nothing left to implement; nothing was approved`);
+    if (s0.scope.length === 0) return refuse("SCOPE_EMPTY", "the plan names no file or area this cycle may change; nothing was approved");
+    planApproval = approveWorkPackage(p0.abs, { by: req.by, kind: "bug-work-plan", fingerprint: req.planFingerprint });
+    if (planApproval.ok !== true) return refuse(String(planApproval.code ?? "PLAN_APPROVAL_REFUSED"), `${planApproval.reason ?? "the plan was not approved"} — neither the plan nor the cycle was approved`, { plan_approval: planApproval });
+  }
   const plan = loadPlan(w.root, w.key);
   if (plan === null || !plan.v.ok) return refuse("BUG_PLAN_INVALID", `no valid Bug Work Plan for ${w.key}`, { route: "/analyze-bug <bug-ref>" });
   if (verifyApproval(plan.buf).status !== "approved") return refuse("PLAN_NOT_APPROVED", "the Bug Work Plan is not approved for its current fix cycle — approve it through /analyze-bug first", { route: "/analyze-bug <bug-ref>" });
@@ -642,7 +662,7 @@ export function approveCycle(req: { root: string; work: string; by?: string; tas
   } catch (e) {
     return refuse("WRITE_FAILED", `could not write ${recordPath(w.key)}: ${(e as Error).message}`);
   }
-  return { ok: true, outcome: "CYCLE_APPROVED", record_path: recordPath(w.key), work_id: record.work_id, fix_cycle: record.fix_cycle, branch, approved_by: record.approved_by, tasks: scope.tasks, scope: scope.scope };
+  return { ok: true, outcome: "CYCLE_APPROVED", record_path: recordPath(w.key), work_id: record.work_id, fix_cycle: record.fix_cycle, branch, approved_by: record.approved_by, tasks: scope.tasks, scope: scope.scope, ...(planApproval ? { plan_approval: { changed: planApproval.changed, approval_fingerprint: planApproval.approval_fingerprint, approved_cycle: planApproval.approved_cycle } } : {}) };
 }
 
 export function expandScope(req: { root: string; work: string; file: string; task: string; reason: string; by?: string; contradictsNonGoal?: boolean }): Record<string, any> {
@@ -712,7 +732,7 @@ if (invokedDirectly) {
       // 0.9.5: under the bug's lifecycle lock — never interleaved with a close, replan or task start.
       const key = bugKeyOf(work);
       const run = () =>
-        cmd === "approve" ? approveCycle({ root, work, by: flag(args, "--by"), task: flag(args, "--task") })
+        cmd === "approve" ? approveCycle({ root, work, by: flag(args, "--by"), task: flag(args, "--task"), planFingerprint: flag(args, "--plan-fingerprint") })
         : cmd === "expand" ? expandScope({ root, work, file: flag(args, "--file") ?? "", task: flag(args, "--task") ?? "", reason: flag(args, "--reason") ?? "", by: flag(args, "--by"), contradictsNonGoal: args.includes("--contradicts-non-goal") })
         : revokeCycle({ root, work });
       print(key === null || !root || !existsSync(root) ? run() : withBugLocks(realpathSync(root), [key], `edit-approval ${cmd}`, run));

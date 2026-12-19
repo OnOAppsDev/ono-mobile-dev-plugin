@@ -9,6 +9,23 @@ version below is the plugin's own `version` in
 
 ## [Unreleased]
 
+0.9.7 R1 (in progress, not released): **autonomous Bug Flow, one native confirmation per material decision.**
+
+### Added
+- **`confirm-decision-calls` hook** (`hooks/confirm-decision-calls.sh`, `hooks/lib/decision-call-guard.mjs`; tests `scripts/decision-call-guard.test.ts`).
+  - **Decision calls:** a decision-helper call in its one simple form is **asked** in Claude Code's own prompt, showing what is decided, the content it is bound to and the label it is recorded under. The developer's Yes is the authorisation; No records nothing.
+  - **Indirect forms** of a decision call (a variable, a wrapper, eval, a pipe, a copy, a second command) are **denied**. Inline or decoded code is asked.
+  - **Routine helper calls** in the simple form, and reading the git identity, are **allowed**, so they raise no prompt.
+  - **Delivery:** after a current ready decision (QA handoff `ready-for-qa` and current), the exact forms of the one commit, the push of the fix branch and `gh pr create --draft` are allowed. The push and the draft PR also need `ready_for_pr: true`. A force push, a push to `main`/`master`, a tag, `--amend`, `--no-verify`, `gh pr ready`, a merge and a release are never allowed. Guardian's own `ask` on commit and push still applies.
+- **`edit-approval.ts approve --plan-fingerprint`:** the Bug Work Plan and its fix cycle approved as **one decision**, bound to the presented fingerprint. The cycle's preconditions are checked first, so a refusal approves neither.
+- **`bug-verification.ts automated`:** a cycle is verified by automated evidence alone, but only when the reported reproduction path is its only obligation, nothing was deferred to manual verification, there's no debt, and a regression test failed before the fix and passes after it. Results are recorded as `automated`, never as a person.
+
+### Changed
+- **Bug Flow decisions:** two decisions, authorise (the plan + cycle) and ready (the QA handoff), each one native confirmation. No chat approval question, no typed name: `--by` is the git identity, a label, never the proof. Every step between them runs without "Continue?", "Run verification now?" or "Review the fix?" (`docs/command-handoff.md` § Autonomous Bug Flow).
+- **`/create-dev-qa-notes bug:…`** delivers after the ready decision: one commit, push, and a draft PR from the PR-readiness description. Merge and release always need their own authorisation.
+- **Bug Flow subagents** (planning, implementation, review) carry a tool discipline in their prompts: Read/Grep/Glob for files, one shell command per Bash call, no inline code, no scratch files outside the repository. Delegated work therefore stays prompt-free. The shared agents are unchanged.
+- **Verification follows implementation without asking** once every task is complete, even though the cycle's edit approval is then consumed. Verification edits no code.
+
 ## [0.9.6] - 2026-12-17
 
 Stability and reliability: content-bound Feature Flow approvals (DEV-16: the planning approval chain, the implementation and code-edit gates, the feature review and the QA handoff approval), open questions enforced at the approvals, the QA handoff and the release (DEV-41), cross-platform Bug Flow plan parsing and enforcement integrity (DEV-46, DEV-47), 0.9.4 Windows approval compatibility (DEV-42), canonical Bug Flow decision calls (DEV-44) and the pre-release fixes from the independent review. Known limitations and the items moved to 0.9.7 are listed under Limits.

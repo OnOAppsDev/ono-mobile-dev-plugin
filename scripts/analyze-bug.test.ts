@@ -470,7 +470,8 @@ try {
     check("25 command: the fix task's first criterion covers the reported reproduction path", cmd.includes("The reported reproduction path no longer fails"));
     check("26 command: a regression-test task, or the reason there is none", /Not feasible:/.test(cmd) && /regression/i.test(cmd));
     check("9 command validates and checks before asking", /scripts\/bug-work-plan\.ts" validate/.test(cmd) && /scripts\/analyze-bug\.ts" check/.test(cmd));
-    check("28 command approves only through scripts/work-approval.ts, with an explicit identity", /scripts\/work-approval\.ts" approve "<absolute plan path>" --by "<approver>"/.test(cmd));
+    // 0.9.7 R1: one decision call approves the plan and its cycle; --by is the git identity label, never typed.
+    check("28 command approves the plan only through the one decision call, bound to the presented fingerprint, labelled with the git identity", /scripts\/edit-approval\.ts" approve bug:<bug_key> --root "<TARGET_ROOT>" --by "<user\.name> <user\.email>" --plan-fingerprint "<approval_fingerprint>"/.test(cmd) && /never asked/i.test(cmd));
     check("28 command never edits the approval fields itself", /Never (write|edit) `status` or any `approved_\*` field/.test(cmd));
     check("11 command: partial context surfaces unverified QA ownership at approval", /QA ownership state is unverified/.test(cmd));
     check("30 command: a declined approval leaves the draft; rerunning resumes at approval", /declin/i.test(cmd) && /rerun.*\/analyze-bug.*resumes at approval/i.test(cmd));

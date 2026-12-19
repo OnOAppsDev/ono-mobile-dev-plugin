@@ -227,7 +227,8 @@ try {
   const sections = bugSections();
   {
     for (const [file, text] of Object.entries(sections)) {
-      check(`5 ${file}: chaining needs an explicit yes`, /only on an explicit yes/i.test(text) && /Continue\?/.test(text), file);
+      // 0.9.7 R1 (owner-approved): inside authorised bug work the next step runs without asking (§ Autonomous Bug Flow).
+      check(`5 ${file}: inside authorised bug work, chaining runs without asking`, /§ Autonomous Bug Flow/.test(text) && /(without asking|at once)/i.test(text), file);
       check(`2/3 ${file}: chaining invokes the Skill tool with next_command.skill and next_command.args, verbatim`, /Skill tool with `skill` set to `next_command\.skill` and `args` set to `next_command\.args`, verbatim/.test(text));
       check(`6 ${file}: the fallback is next_command.display, and nothing is guessed`, /show `next_command\.display`/.test(text) && /never (guess|improvise)/i.test(text));
       check(`5 ${file}: the next command re-runs its own preconditions; chaining never replaces an approval`, /re-runs every one of its own (gates|preconditions)/i.test(text) && /never (skips|replaces) (a|an) (human )?approval/i.test(text));
@@ -235,8 +236,9 @@ try {
     const ab = sections["commands/analyze-bug.md"];
     // P0.3 changed this on purpose: the offer after plan approval is now the fix cycle's one
     // implementation approval, "Implement Fix Cycle <n>?" (pinned by edit-approval.test.ts).
-    check("5 /analyze-bug offers to continue only after the plan approval succeeds", /after `work-approval\.ts approve` succeeds/i.test(ab) && ab.indexOf("Approve this Bug Work Plan for <bug_key>?") < ab.indexOf("Bug Work Plan approved.\n"));
-    check("the offer is short: what finished, the cycle and its scope, then one question", /Bug Work Plan approved\.\n\n  Cycle <n>:[\s\S]*Planned implementation scope:[\s\S]*Implement Fix Cycle <n>\?/.test(ab));
+    // 0.9.7 R1: the plan and its cycle are one decision (one native confirmation); continuing follows only its success.
+    check("5 /analyze-bug continues only after the decision succeeds", /Only after `CYCLE_APPROVED`/.test(ab) && ab.indexOf("--plan-fingerprint") < ab.indexOf("## 10. Continue without asking"));
+    check("the decision is short: at most 12 lines, the cycle and its scope, ending with the delivery", /Present the decision in at most 12 lines/.test(ab) && /the planned scope \(files\) and non-goals/.test(ab) && /Delivery when ready: one commit, push of `<branch>`, draft PR to `<base>`/.test(ab));
   }
 
   /* ── 7–10. subagent execution and the output policy ───────────────────── */
@@ -257,9 +259,11 @@ try {
   /* ── 12–15. gates and feature behaviour unchanged ─────────────────────── */
   {
     const ab = read("commands/analyze-bug.md");
-    check("12 the human plan approval remains", ab.includes("Approve this Bug Work Plan for <bug_key>?") && /scripts\/work-approval\.ts" approve "<absolute plan path>" --by "<approver>"/.test(ab) && /Never write `status` or any `approved_\*` field yourself/.test(ab));
-    check("12 the QA handoff approval remains", read("commands/create-dev-qa-notes.md").includes("Hand this bug fix to QA?"));
-    check("13 commits stay a human act", /never creates a git commit/i.test(read("commands/implement-task.md")) && /never creates a git commit/i.test(read("commands/create-dev-qa-notes.md")) && /never creates a git commit/i.test(read("commands/review-code.md")));
+    // 0.9.7 R1: both human decisions remain — each one native confirmation of a content-bound decision call.
+    check("12 the human plan approval remains (one native confirmation)", /scripts\/edit-approval\.ts" approve bug:<bug_key> [^\n]*--plan-fingerprint "<approval_fingerprint>"/.test(ab) && /That confirmation is the authorisation/.test(ab) && /Never write `status` or any `approved_\*` field yourself/.test(ab));
+    const qa = read("commands/create-dev-qa-notes.md");
+    check("12 the QA handoff approval remains (the ready decision)", qa.includes('scripts/qa-handoff-gate.ts" approve bug:<bug_key>') && /the developer's Yes is the ready decision/i.test(qa));
+    check("13 no command commits before the ready decision", /never creates a git commit/i.test(read("commands/implement-task.md")) && /never creates a git commit/i.test(read("commands/review-code.md")) && qa.indexOf("git commit -m") > qa.indexOf("the developer's Yes is the ready decision"));
     const HOOKS: Record<string, string> = {
       "hooks/require-approval-before-code.json": "37f5f2e5dbe97ccac0f432a7b3eacc6f8595b0d2a60ade3674df0f6ec69db043",
       // hooks/require-approval-before-code.sh: P0.3 changed it on purpose (one approval per Bug Fix Cycle); pinned by edit-approval.test.ts and hooks.test.ts.

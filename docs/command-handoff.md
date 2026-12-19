@@ -48,11 +48,36 @@ The same module builds subagent types: `bug-implementation.ts gate` returns `del
    Continue?
    ```
 
-2. **Chain only on an explicit yes.** Silence, an unrelated reply, or an approval given for something else is not a yes.
+2. **Chain only on an explicit yes** — except inside authorised bug work (§ Autonomous Bug Flow), where the next step runs without asking. Silence, an unrelated reply, or an approval given for something else is not a yes.
 3. **Invoke the Skill tool** with `skill` = `next_command.skill` and `args` = `next_command.args`, verbatim. Never a bare command name, never args rebuilt from memory, and the developer never retypes anything.
 4. **Fallback.** If the Skill tool is unavailable or the invocation fails, show `next_command.display` as the command to run. Never guess another skill name or another form.
 
 Chaining is a convenience, never an approval. The invoked command re-runs every one of its own gates and preconditions — approval, evidence, task state, branch — exactly as if the developer had typed it. A human approval gate (plan approval, QA handoff approval, a commit) is never skipped or implied by continuing.
+
+## Autonomous Bug Flow
+
+0.9.7 (R1). *Autonomous execution by default, human intervention by exception.* A bug fix needs the developer for two material decisions, each **one native Claude Code confirmation** (§ Bug Flow decision calls):
+
+1. **Authorise** — the Bug Work Plan and its fix cycle, together: `edit-approval.ts approve … --plan-fingerprint <approval_fingerprint>`. Its confirmation also covers, in advance, the delivery at ready: one commit of the work, a push of the fix branch, and a draft pull request.
+2. **Ready** — the QA handoff, with every Major finding listed: `qa-handoff-gate.ts approve`. On Yes the work is delivered as authorised in 1: commit, push, draft PR (`commands/create-dev-qa-notes.md` § Deliver).
+
+Between the two, every step runs **without asking**: the cycle's tasks, the verification, the review, the Pre-PR checklist and the QA notes. Each command, when it finishes with a `next_command`, invokes it at once (step 3 of § Continuing) and says one line on what finished. No "Continue?", no "Run verification now?", no "Review the fix?".
+
+**The flow stops and reports instead** when:
+- a helper refuses;
+- a check fails;
+- a stage's gate blocks;
+- the developer is needed for a decision of their own: a scope expansion, a manual verification walk (only when automated evidence can't cover it), a Blocking finding, or a lifecycle decision.
+
+Recovery inside a task follows `skills/platform-implementation`: continue while progress is measurable; stop after the same failure twice, or at once on an environment error, and report the one decision needed.
+
+**No needless prompts.** Each plugin helper call is its own Bash command, in the simple form (the `confirm-decision-calls` hook lets routine ones through without a prompt), never joined to another command. Repository files are read with the Read, Grep and Glob tools.
+
+**Tool discipline in subagents.** Every Bug Flow subagent prompt (planning, implementation, review) carries the same rule, so delegated work stays free of prompts too: read and search files with the Read, Grep and Glob tools, never shell `cat`, `grep`, `ls` or `cd … &&`; run each shell command as its own Bash call, never joined with `;`, `&&` or `|`; never evaluate inline code (`node -e`, `python -c`) or create scratch files outside the repository; prove behaviour with the repository's own test command instead. The shared agents themselves are unchanged.
+
+**Output.** One line per finished step; a final summary of at most 8 lines (status, what changed, tests, review, the decision needed or the PR). Detail stays in the files the helpers write.
+
+Merge and release are never part of this: each needs its own authorisation.
 
 ## Approving a feature planning document
 
@@ -94,6 +119,11 @@ Nothing else satisfies this stage: no status field, no earlier approval, no stat
 - `bug-transition.ts apply` (a lifecycle decision);
 - `bug-verification.ts record` (the consolidated verification);
 - `qa-handoff-gate.ts approve` (the bug QA handoff).
+
+**One native confirmation, no typed name (0.9.7 R1).** A decision call is made directly — no chat question first. The plugin's `confirm-decision-calls` hook asks the developer in Claude Code's own permission prompt, showing what is decided and the content it is bound to. The developer's **Yes** is the authorisation; **No** records nothing, and the flow stops and says how to resume. The model can't answer that prompt.
+- **`--by` is filled automatically**, never asked: the repository's git identity, `<user.name> <user.email>` separated by a space (no `<` `>`: the helpers accept letters, digits, spaces and `. _ @ + -`), read with `git config user.name` and `git config user.email`. It is a label on the record, never the proof.
+- Any other form that could run a decision helper (a variable, a wrapper, eval, a pipe, a copy, a second command) is **denied** by the hook.
+- The plugin's routine helper calls in the simple form below get no prompt at all.
 
 **How each call is written.** Every command, skill and agent writes each such call as **one simple command**:
 - `node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/<helper>.ts" <verb> …`, with the arguments the command shows. Claude Code may substitute the absolute path for `${CLAUDE_PLUGIN_ROOT}`; that is the same call.

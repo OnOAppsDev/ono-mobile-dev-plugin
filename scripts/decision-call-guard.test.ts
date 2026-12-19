@@ -1,0 +1,205 @@
+/**
+ * decision-call-guard.test.ts
+ *
+ * Pins 0.9.7 R1: one native Claude Code confirmation per material decision
+ * (hooks/confirm-decision-calls.sh → hooks/lib/decision-call-guard.mjs).
+ *
+ *   1. A decision helper call in the one simple form is ASKED. The prompt says what is decided,
+ *      the content it is bound to, and the name recorded as its label.
+ *   2. Any other form that could run or copy a decision helper is DENIED:
+ *      - a variable, a wrapper, eval or `bash -c`;
+ *      - a second command;
+ *      - another path or a copy;
+ *      - an import, npx tsx, xargs or an env prefix.
+ *      The confirmation can't be routed around.
+ *   3. Inline or decoded code (node -e, a pipe into a shell or interpreter, base64 -d) is ASKED.
+ *   4. A routine helper call in the simple form is ALLOWED: no prompt for the plugin's own chatter.
+ *   5. Everything else gets no decision; Claude Code's normal flow is unchanged.
+ *   6. The hook script fails closed: when the guard can't run, a command naming a decision helper
+ *      is asked.
+ *   7. Every decision verb the docs name as a decision call is in the guard's list, and so is every
+ *      verb Guardian 0.9.2/0.9.3 asks on (a superset, never fewer).
+ *
+ *   node --no-warnings scripts/decision-call-guard.test.ts
+ */
+
+import { spawnSync } from "child_process";
+import { mkdtempSync, readFileSync, symlinkSync } from "fs";
+import { tmpdir } from "os";
+import { dirname, join } from "path";
+// @ts-ignore — plain ES module without types
+import { decide, DECISION_VERBS } from "../hooks/lib/decision-call-guard.mjs";
+
+const HERE = import.meta.dirname ?? __dirname;
+const REPO_ROOT = dirname(HERE);
+let failures = 0;
+function check(name: string, cond: boolean, detail = ""): void {
+  if (cond) console.log(`PASS  ${name}`);
+  else {
+    failures++;
+    console.log(`FAIL  ${name}${detail ? `  — ${detail}` : ""}`);
+  }
+}
+
+const R = "/X/plug";
+const FP = "sha256:f159f53582bbdc9247af3d1540c1e2fc026395b7698c5c8a82a80c87e2d3e282";
+const A = `node --no-warnings "/X/plug/scripts/work-approval.ts" approve docs/bugs/BUG-43/bug-work-plan.md --by "Yagil Cohen" --fingerprint ${FP}`;
+const got = (cmd: string, root = R) => decide(cmd, root)?.decision ?? "none";
+
+/* 1–5: the classification matrix */
+const cases: Array<[string, string, string]> = [
+  ["1 simple plan approval", A, "ask"],
+  ["1 cd + cycle approval via ${CLAUDE_PLUGIN_ROOT}", 'cd "/t" && node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/edit-approval.ts" approve bug:BUG-43 --root /t --by "Y C"', "ask"],
+  ["1 plan + cycle in one decision", `node --no-warnings "/X/plug/scripts/edit-approval.ts" approve bug:BUG-43 --root /t --by "Y C" --plan-fingerprint ${FP}`, "ask"],
+  ["1 scope expansion", 'node --no-warnings "/X/plug/scripts/edit-approval.ts" expand bug:BUG-43 --root /t --file a/b/c.kt --task T1 --reason "x" --by "Y C"', "ask"],
+  ["1 lifecycle decision", 'node --no-warnings "/X/plug/scripts/bug-transition.ts" apply bug:BUG-43 --root /t --by "Y C" --expect sha256:abc', "ask"],
+  ["1 manual verification record", 'node --no-warnings "/X/plug/scripts/bug-verification.ts" record bug:BUG-43 --root /t --results r.json --by "Y C"', "ask"],
+  ["1 QA handoff", 'node --no-warnings "/X/plug/scripts/qa-handoff-gate.ts" approve bug:BUG-43 --root /t --by "Y C"', "ask"],
+  ["1 lock recovery", 'node --no-warnings "/X/plug/scripts/lifecycle-lock.ts" recover --root /t', "ask"],
+  ["1 question answer", 'node --no-warnings "/X/plug/scripts/feature-questions.ts" answer --id Q1 --by x --feature f --root /t', "ask"],
+  ["1 question import --plan", 'node --no-warnings "/X/plug/scripts/feature-questions.ts" import --plan p.json --by x --expect y --feature f --root /t', "ask"],
+  ["1 verb split by quotes is still read", 'node --no-warnings "/X/plug/scripts/work-approval.ts" "appr"ove a --by x', "ask"],
+  ["1 Windows plugin path", 'node --no-warnings "C:\\Users\\a b\\plug\\scripts\\work-approval.ts" approve x --by y --fingerprint z', "ask"],
+  ["2 variable", 'P=/X/plug; node --no-warnings "$P/scripts/work-approval.ts" approve a --by x --fingerprint y', "deny"],
+  ["2 bash -c", `bash -c "${A.replace(/"/g, "")}"`, "deny"],
+  ["2 eval", `eval ${A}`, "deny"],
+  ["2 second command before", `true && ${A}`, "deny"],
+  ["2 second command after", `${A}; echo hi`, "deny"],
+  ["2 background", `${A} &`, "deny"],
+  ["2 pipe out", `${A} | cat`, "deny"],
+  ["2 command substitution in an argument", 'node --no-warnings "/X/plug/scripts/work-approval.ts" approve a --by "$(whoami)" --fingerprint y', "deny"],
+  ["2 escaped quote", 'node --no-warnings "/X/plug/scripts/work-approval.ts" approve a --by "a\\"b"', "deny"],
+  ["2 another path (a copy)", A.replace("/X/plug/scripts", "/tmp/scripts"), "deny"],
+  ["2 copying the helper", "cp /X/plug/scripts/work-approval.ts /tmp/w.ts", "deny"],
+  ["2 linking the helper", "ln -s /X/plug/scripts/edit-approval.ts e.ts", "deny"],
+  ["2 redirecting the helper", "cat /X/plug/scripts/work-approval.ts > w.ts", "deny"],
+  ["2 import through node -e", `node -e "import('/X/plug/scripts/work-approval.ts')"`, "deny"],
+  ["2 npx tsx", "npx tsx /X/plug/scripts/work-approval.ts approve a", "deny"],
+  ["2 without --no-warnings", "node /X/plug/scripts/work-approval.ts approve a --by x", "deny"],
+  ["2 env prefix", `FOO=1 ${A}`, "deny"],
+  ["2 xargs", "echo a | xargs node --no-warnings /X/plug/scripts/work-approval.ts approve", "deny"],
+  ["3 inline node -e", 'node -e "console.log(1)"', "ask"],
+  ["3 pipe into node", "echo x | node", "ask"],
+  ["3 decoded into a shell", "echo d29yaw== | base64 -d | sh", "ask"],
+  ["3 sh -c", 'sh -c "echo hi"', "ask"],
+  ["4 routine verify", 'node --no-warnings "/X/plug/scripts/work-approval.ts" verify docs/x.md', "allow"],
+  ["4 routine task state", 'cd "/t" && node --no-warnings "/X/plug/scripts/task-state.ts" read bug:BUG-43 --root /t', "allow"],
+  ["4 routine automated verification", 'node --no-warnings "/X/plug/scripts/bug-verification.ts" automated bug:BUG-43 --root /t', "allow"],
+  ["4 routine question import --propose", 'node --no-warnings "/X/plug/scripts/feature-questions.ts" import --propose --feature f --root /t', "allow"],
+  // Forms a model wrote on its own in the R1 demo run (routine helpers only):
+  ["4 loose: preflight .mjs with a trailing echo", 'node "/X/plug/scripts/node-preflight.mjs"; echo "exit=$?"', "allow"],
+  ["4 loose: no --no-warnings, no subcommand", 'node "/X/plug/scripts/resolve-target-repo-root.ts" "/t/app"', "allow"],
+  ["4 loose: a literal path variable for the arguments", 'R=/tmp/s/r1; node --no-warnings "/X/plug/scripts/analyze-bug.ts" start --external=SHOP-123 --report=$R/e.json --root "$R/demo/app"', "allow"],
+  ["2 loose forms never carry a decision: variable + approve", 'R=/t; node --no-warnings "/X/plug/scripts/work-approval.ts" approve $R/p.md --by x --fingerprint y', "deny"],
+  ["2 loose forms never carry a decision: flag before the verb", 'node --no-warnings "/X/plug/scripts/work-approval.ts" --kind bug-work-plan approve p.md', "deny"],
+  ["2 loose forms never carry a decision: no subcommand", 'node "/X/plug/scripts/edit-approval.ts" --by x', "deny"],
+  ["2 loose: the script path itself is never a variable", 'P=/X/plug; node "$P/scripts/task-state.ts" read bug:B', "none"],
+  ["2 loose: a trailing command other than echo", 'node "/X/plug/scripts/task-state.ts" read bug:B; rm -f x', "none"],
+  ["2 loose: command substitution in an argument", 'node "/X/plug/scripts/task-state.ts" read "$(whoami)"', "none"],
+  ["2 loose: an assignment that expands", 'R=$(pwd); node "/X/plug/scripts/task-state.ts" read $R', "none"],
+  ["4 loose: routine output filtered with head", 'node --no-warnings "/X/plug/scripts/pre-pr.ts" deps | head -5', "allow"],
+  ["4 loose: routine output, stderr dropped, filtered with grep", `node "/X/plug/scripts/resolve-target-repo-root.ts" "/t/app" 2>/dev/null | grep -E '"(targetRoot|ok)"'`, "allow"],
+  ["2 a filter never makes a decision routine", 'node --no-warnings "/X/plug/scripts/work-approval.ts" approve a --by x --fingerprint y | head -5', "deny"],
+  ["2 a pipe into anything but a read-only filter is not routine", 'node "/X/plug/scripts/task-state.ts" read bug:B | sh', "ask"],
+  ["2 a redirect into a file is not routine", 'node "/X/plug/scripts/task-state.ts" read bug:B > out.json', "none"],
+  ["4 reading the git identity label", "git config user.name", "allow"],
+  ["4 reading the git email label", "git config --get user.email", "allow"],
+  ["4 …but never writing it", 'git config user.name "Someone"', "none"],
+  ["5 reading names a helper harmlessly", "grep -rn work-approval docs/", "none"],
+  ["5 git log of a helper", "git log --oneline -- scripts/edit-approval.ts", "none"],
+  ["5 plain git", "git status", "none"],
+  ["5 project test command", "npm test", "none"],
+  ["5 non-string command", undefined as unknown as string, "none"],
+];
+const WIN = "C:\\Users\\a b\\plug";
+const rootFor = (name: string) => (name.includes("Windows") ? WIN : R);
+for (const [name, cmd, exp] of cases) check(name, got(cmd, rootFor(name)) === exp, `got ${got(cmd, rootFor(name))}, expected ${exp}: ${cmd}`);
+
+{
+  const r = decide(A, R)?.reason ?? "";
+  check("1 the prompt names the decision", r.includes("Approve the plan") && r.includes("docs/bugs/BUG-43/bug-work-plan.md"), r);
+  check("1 the prompt names the bound content", r.includes(FP.slice(0, 19)), r);
+  check("1 the prompt names the label and says the Yes is the approval", r.includes("Recorded as: Yagil Cohen") && r.includes("your Yes is the approval"), r);
+  const both = decide(`node --no-warnings "/X/plug/scripts/edit-approval.ts" approve bug:BUG-43 --root /t --by "Y C" --plan-fingerprint ${FP}`, R)?.reason ?? "";
+  check("1 plan + cycle prompt says it covers both", both.includes("plan and its fix cycle") && both.includes(FP.slice(0, 19)), both);
+}
+
+/* 8: delivery under advance authorisation — allowed only in its exact form and only when ready */
+{
+  const READY = () => ({ ok: true, work: "bug:BUG-43", branch: "fix/bug-43" });
+  const NOT = () => ({ ok: false, why: "not ready" });
+  const dec = (cmd: string, rs: () => unknown) => decide(cmd, R, { cwd: "/t", readyState: rs })?.decision ?? "none";
+  const forms: Array<[string, string]> = [
+    ["8 git add of named paths", "git add -- app/src/Total.kt docs/bugs/BUG-43/review-c1.md"],
+    ["8 git commit -m", 'git commit -m "fix(BUG-43): apply the discount before rounding"'],
+    ["8 git push -u origin <branch>", "git push -u origin fix/bug-43"],
+    ["8 gh pr create --draft", 'gh pr create --draft --base main --title "fix(BUG-43): x" --body-file "/tmp/pr.md"'],
+    ["8 with cd prefix", 'cd "/t" && git commit -m "fix(BUG-43): x"'],
+  ];
+  for (const [name, cmd] of forms) {
+    check(`${name}: allowed after the ready decision`, dec(cmd, READY) === "allow", dec(cmd, READY));
+    check(`${name}: normal flow without it`, dec(cmd, NOT) === "none", dec(cmd, NOT));
+  }
+  const never: Array<[string, string]> = [
+    ["8 never git add -A", "git add -A"],
+    ["8 never git add .", "git add -- ."],
+    ["8 never git add -f", "git add -f -- x"],
+    ["8 never git add outside via ..", "git add -- ../other/x"],
+    ["8 never --amend", 'git commit --amend -m "x"'],
+    ["8 never --no-verify", 'git commit -m "x" --no-verify'],
+    ["8 never -a", 'git commit -a -m "x"'],
+    ["8 never a force push", "git push --force origin fix/bug-43"],
+    ["8 never push to main", "git push origin main"],
+    ["8 never a refspec", "git push origin fix/bug-43:main"],
+    ["8 never another branch", "git push origin fix/other"],
+    ["8 never a tag push", "git push --tags"],
+    ["8 never a ready (non-draft) PR", 'gh pr create --base main --title x --body-file /tmp/b.md'],
+    ["8 never gh pr merge", "gh pr merge 12"],
+    ["8 never gh pr ready", "gh pr ready 12"],
+    ["8 never chained", 'git commit -m "x" && git push origin fix/bug-43'],
+  ];
+  for (const [name, cmd] of never) check(name, dec(cmd, READY) !== "allow", dec(cmd, READY));
+}
+
+/* 6: the hook script, end to end, and its fail-closed path */
+{
+  const hook = join(REPO_ROOT, "hooks", "confirm-decision-calls.sh");
+  const run = (payload: string, env: Record<string, string> = {}) =>
+    spawnSync("bash", [hook], { input: payload, encoding: "utf-8", env: { ...process.env, CLAUDE_PLUGIN_ROOT: REPO_ROOT, ...env } });
+  const call = (cmd: string) => JSON.stringify({ tool_name: "Bash", tool_input: { command: cmd } });
+  const decision = (o: string) => { if (o.trim() === "") return "none"; try { return JSON.parse(o).hookSpecificOutput?.permissionDecision ?? "none"; } catch { return "unparsable"; } };
+  const own = `node --no-warnings "${REPO_ROOT}/scripts/work-approval.ts" approve x --by y --fingerprint ${FP}`;
+  check("6 hook asks on a decision call", decision(run(call(own)).stdout) === "ask");
+  check("6 hook allows a routine call", decision(run(call(`node --no-warnings "${REPO_ROOT}/scripts/task-state.ts" read bug:B --root /t`)).stdout) === "allow");
+  check("6 hook leaves other commands alone", decision(run(call("git status")).stdout) === "none");
+  check("6 hook exits 0", run(call(own)).status === 0);
+  // No Node.js on PATH: the guard can't run, so a decision helper's name is enough to ask.
+  const bin = mkdtempSync(join(tmpdir(), "dcg-nonode-"));
+  for (const tool of ["bash", "cat"]) {
+    const at = spawnSync("bash", ["-c", `command -v ${tool}`], { encoding: "utf-8" }).stdout.trim();
+    symlinkSync(at, join(bin, tool));
+  }
+  const run2 = (payload: string) => spawnSync(join(bin, "bash"), [hook], { input: payload, encoding: "utf-8", env: { ...process.env, PATH: bin, CLAUDE_PLUGIN_ROOT: REPO_ROOT } });
+  check("6 without Node.js, a decision helper's name is asked (fail closed)", decision(run2(call(own)).stdout) === "ask", run2(call(own)).stdout);
+  check("6 without Node.js, other commands get no decision", decision(run2(call("git status")).stdout) === "none");
+  check("6 an unreadable payload naming a decision helper is asked", decision(run("not json edit-approval approve").stdout) === "ask");
+}
+
+/* 7: the guard covers every documented decision call, and everything Guardian asks on */
+{
+  const handoff = readFileSync(join(REPO_ROOT, "docs", "command-handoff.md"), "utf-8");
+  for (const [script, verb] of [["work-approval", "approve"], ["edit-approval", "approve"], ["edit-approval", "expand"], ["bug-transition", "apply"], ["bug-verification", "record"], ["qa-handoff-gate", "approve"]]) {
+    check(`7 command-handoff names ${script}.ts ${verb} and the guard asks on it`, handoff.includes(`${script}.ts`) && (DECISION_VERBS as Record<string, string[]>)[script]?.includes(verb));
+  }
+  // Guardian 0.9.2/0.9.3 asks on these (its pre-tool-use.sh `dec` pattern).
+  for (const [script, verb] of [["bug-transition", "apply"], ["work-approval", "approve"], ["edit-approval", "approve"], ["edit-approval", "expand"], ["qa-handoff-gate", "approve"], ["lifecycle-lock", "recover"]]) {
+    check(`7 Guardian asks on ${script} ${verb}; so does the guard`, (DECISION_VERBS as Record<string, string[]>)[script]?.includes(verb));
+  }
+  const manifest = JSON.parse(readFileSync(join(REPO_ROOT, ".claude-plugin", "plugin.json"), "utf-8"));
+  check("7 plugin.json registers confirm-decision-calls", manifest.hooks.includes("./hooks/confirm-decision-calls.json"));
+  const cfg = JSON.parse(readFileSync(join(REPO_ROOT, "hooks", "confirm-decision-calls.json"), "utf-8"));
+  check("7 it runs on Bash", cfg.hooks.PreToolUse[0].matcher === "Bash");
+}
+
+console.log(failures === 0 ? "\nAll decision-call-guard checks passed." : `\n${failures} decision-call-guard check(s) FAILED.`);
+process.exit(failures === 0 ? 0 : 1);

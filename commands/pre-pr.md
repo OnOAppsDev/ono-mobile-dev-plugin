@@ -45,7 +45,7 @@ Nothing this command produces is ever inside the repository: the checklist and i
 
    It refuses — and records nothing — a checklist or PDF inside any git repository, a checklist with more than eight checks or without the template's shape, and a PDF that is not exactly one page. On `PRE_PR_RECORDED` it has copied both into the plugin's persistent data directory: report `pdf_path` (the developer can reopen it there later — the copy the skill opened in its temporary folder may be removed by the system), the 🔴/🟠 `counts`, and the skill's fixed line. On a refusal, report `reason` verbatim, say `✗ Pre-PR not complete`, and never repeat the skill's closing line as if it were.
 5. **Next.**
-   - **Bug work:** offer `next_command` — the QA handoff (`/create-dev-qa-notes bug:<bug_key>`, every gate and approval of which is unchanged) — in one short message: `✓ Pre-PR checklist ready (<must> 🔴 / <should> 🟠). Next: prepare the QA handoff. Continue?`
+   - **Bug work:** invoke `next_command` — the QA handoff (`/create-dev-qa-notes bug:<bug_key>`, which ends with the developer's ready decision) — at once, without asking (`docs/command-handoff.md` § Autonomous Bug Flow), after one line: `✓ Pre-PR checklist ready (<must> 🔴 / <should> 🟠) — preparing the QA handoff`.
    - **Feature work:** the work is ready for a pull request. Show the pull request description this plugin generates, for the developer to use as is:
 
      ```
@@ -56,6 +56,6 @@ Nothing this command produces is ever inside the repository: the checklist and i
    - Either way, add one line while the Platform Guardian still carries its own pre-PR step: `If the session closer offers its own pre-PR check, answer "skip" — this Pre-PR is done.`
    - **Always end with the result line**, verbatim and alone on the last line: the `pre_pr_line` that `record` (or the gate's `PRE_PR_FRESH`) returned — `PRE_PR {"contract":1,"work":…,"head":…,"must":…,"should":…,"watch":…,"topRisk":…,"pdf":…}`. It is derived from the recorded Pre-PR, for a consumer that reads command output; the authoritative, machine-readable answer stays the readiness contract (`pr-readiness.ts check --contract 1`, its `pre_pr`). Never print it for a Pre-PR that was not recorded.
 
-   Chain only on an explicit yes, invoking the Skill tool with `next_command.skill` and `next_command.args` verbatim, or showing `next_command.display` when that is unavailable (`docs/command-handoff.md`). Continuing is never an approval.
+   For feature work, chain only on an explicit yes. For bug work, chain at once. Either way, invoke the Skill tool with `next_command.skill` and `next_command.args` verbatim, or showing `next_command.display` when that is unavailable (`docs/command-handoff.md`). Continuing is never an approval.
 
 This command never commits, stages or pushes, never edits code, `.gitignore` or configuration, and never writes inside the repository. It approves nothing.

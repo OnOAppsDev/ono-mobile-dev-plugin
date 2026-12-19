@@ -87,7 +87,10 @@ for (const f of corpus) {
     }
   });
 }
-check("E1 every Bug Flow decision helper has its call in a command (the test is not vacuous)", DECISIONS.every(([h, v]) => (found.get(`${h} ${v}`) ?? 0) >= 1), JSON.stringify([...found]));
+// 0.9.7 R1: the Bug Work Plan's approval is made inside the one decision call `edit-approval.ts approve … --plan-fingerprint`
+// (it approves through work-approval's approveWorkPackage), so no bug command calls `work-approval.ts approve` itself any more.
+check("E1 every Bug Flow decision helper has its call in a command (the test is not vacuous)", DECISIONS.every(([h, v]) => (h === "work-approval" && v === "approve") || (found.get(`${h} ${v}`) ?? 0) >= 1), JSON.stringify([...found]));
+check("E1 R1 the plan's approval is the combined decision call in /analyze-bug", /scripts\/edit-approval\.ts" approve bug:<bug_key> [^\n]*--plan-fingerprint "<approval_fingerprint>"/.test(readFileSync(join(REPO_ROOT, "commands", "analyze-bug.md"), "utf-8")));
 check("E1 every decision-helper call in commands, skills and agents is one canonical command", offenders.length === 0, offenders.join(", "));
 check("E2 no command, skill or agent reaches a plugin script through a shell variable or assigns ${CLAUDE_PLUGIN_ROOT} to one", varOffenders.length === 0, varOffenders.join(", "));
 for (const rel of [...files].sort()) check(`E3 ${rel}: carries the decision-call rule, verbatim`, read(rel).includes(RULE));

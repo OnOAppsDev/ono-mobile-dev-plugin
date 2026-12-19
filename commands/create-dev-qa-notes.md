@@ -161,34 +161,29 @@ Without a `bug:` prefix, nothing in this section applies: the feature handoff ab
    ```
 
    It writes every other section deterministically: bug summary, fix claim, reproduction scenario (verbatim from the plan), developer verification (the automated evidence from task state and the cycle's consolidated verification result, its surfaces and its artifact — never per-task "how to verify" steps), regression scope, known limitations, and QA-owned pending verification. Inputs that changed regenerate the handoff as a draft, and any earlier approval no longer holds. It never overwrites a file at that path that is not this bug's handoff.
-4. **Present, then ask once.** Show:
-   - the bug and its fix cycle — for cycle n ≥ 2, the failed prior fix, why it was insufficient and the cycle's verification delta first (the handoff is always the current cycle's; an earlier cycle's approval never carries over);
-   - the review result;
-   - the developer-testing summary, including developer-owned VERIFY-4 debt (the developer's, never QA's);
-   - the QA verification debt;
-   - **each Major finding**, with its id, location, rule, description and remediation;
-   - the exact QA next action (`qa_next_action`).
-
-   When the bug has no QA bug id, say plainly that QA must create or bind a QA bug before `/register-build --fixes`. Both are QA's steps (`qa_next_action_owner: "qa"`), run with the QA team's own plugin: the developer runs neither, does not need that plugin, and this plugin never registers a build. Then ask:
+4. **Present the ready decision in a few lines** (`docs/command-handoff.md` § Autonomous Bug Flow). Show:
+   - the bug and its fix cycle; for cycle n ≥ 2, *first*: the failed prior fix, why it was insufficient, and the cycle's verification delta (the handoff is always the current cycle's; an earlier cycle's approval never carries over);
+   - tests and verification (automated, or by the developer), and developer-owned VERIFY-4 debt;
+   - the review result, and **each Major finding** in one line (id, location, rule) — its full text is in the review record;
+   - the QA verification debt and the QA next action (`qa_next_action`). When the bug has no QA bug id, say plainly that QA must create or bind a QA bug before `/register-build --fixes`. Both are QA's steps (`qa_next_action_owner: "qa"`), run with the QA team's own plugin: the developer runs neither, does not need that plugin, and this plugin never registers a build;
+   - and, last: **On Yes: hand to QA, then one commit, push of `<branch>`, draft PR to `<base>`. Merge and release are not included.**
+5. **Make the decision call at once**, with one `--ack-major` per Major finding listed. Major findings are acknowledged explicitly, one by one, never implicitly. `--by` is the git identity, never asked:
 
    ```
-   Hand this bug fix to QA?
-   1. Yes — as: <your name>, acknowledging each Major finding listed above
-   2. Not now — leave the handoff as a draft
+   node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/qa-handoff-gate.ts" approve bug:<bug_key> --root "<TARGET_ROOT>" [--qa-repo "<path>" | --report "<path>"] --by "<user.name> <user.email>" --ack-major <id> …
    ```
 
-   Major findings are acknowledged explicitly, one by one, never implicitly. If the human does not acknowledge every listed Major finding, there is no approval.
-5. **On approval**, run (one `--ack-major` per Major finding):
+   Claude Code's prompt for this call lists the Majors it accepts; **the developer's Yes is the ready decision.** The helper re-checks R1–R9, then records `status: ready-for-qa`, `approved_by`, `acknowledged_majors` and `approved_fingerprint`; the fingerprint binds the handoff body, its input fingerprint and the acknowledgements. Report a refusal verbatim.
 
-   ```
-   node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/qa-handoff-gate.ts" approve bug:<bug_key> --root "<TARGET_ROOT>" [--qa-repo "<path>" | --report "<path>"] --by "<approver>" --ack-major <id> …
-   ```
+   **No** (not run): the handoff stays a draft, nothing is delivered. Rerunning `/create-dev-qa-notes bug:<bug_key>` returns to this step without regenerating it.
+6. **Deliver**, as authorised: one commit, the push, a draft PR. Merge and release are never done here.
+   1. **Readiness before the commit.** Run `node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/pr-readiness.ts" check --root "<TARGET_ROOT>" --contract 1 --work bug:<bug_key> [--base "<base>"]`. Take the paths to commit from `documents.required` and the reviewed code it lists, and nothing else: no unrelated file, and never a secret.
+   2. **One commit.** Run `git add -- <those paths>`, then `git commit -m "fix(<bug_key>): <one-line summary>"`. Never use `--amend`, `--no-verify` or `-a`.
+   3. **Readiness after the commit.** Run the same `check` again. Push only on `ready_for_pr: true`. Otherwise report each `blockers[].message` and stop (the commit stays local).
+   4. **Push:** `git push -u origin <branch>`. Never force, never another branch, never a tag.
+   5. **Draft PR:** write `pr_metadata.description_markdown` to a file outside the repository, then `gh pr create --draft --base "<base>" --title "fix(<bug_key>): <summary>" --body-file "<file>"`. When `gh` is unavailable, show the description and the compare link instead; the developer opens it.
 
-   It re-checks R1–R9, then records `status: ready-for-qa`, `approved_by`, `acknowledged_majors` and `approved_fingerprint`. The fingerprint binds the handoff body, its input fingerprint and the acknowledgements. Report a refusal verbatim.
+   With the Platform Guardian installed, its own confirmations on the commit and the push still apply (one prompt each). That is its enforcement, unchanged. The plugin's `confirm-decision-calls` hook lets exactly these forms through without another prompt only after a current ready decision: QA handoff `ready-for-qa` and current. The push and the draft PR also need `ready_for_pr: true`.
+7. **Report, in at most 8 lines:** the PR (or its compare link), the handoff path and status, tests, review, and the QA next action: for example `/register-build <build-id> --fixes bug:<qa_bug_id> --surfaces …`, run by QA with the QA team's own plugin once CI produces the build.
 
-   **When declined**, the handoff stays a draft. Rerunning `/create-dev-qa-notes bug:<bug_key>` returns to this step without regenerating it.
-6. **Report:**
-   - the handoff path and its status;
-   - the QA next action, for example `/register-build <build-id> --fixes bug:<qa_bug_id> --surfaces …`, run by QA — with the QA team's own plugin, not by the developer — once CI produces the build.
-
-   Never edit `status` or any `approved_*` field by hand. This command never registers a build, never writes task state, the plan or the review record, and never creates a git commit. The human commits after reviewing the changes, with every hook applying unchanged.
+   Never edit `status` or any `approved_*` field by hand. This command never registers a build, never writes task state, the plan or the review record, never merges and never releases.

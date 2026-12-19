@@ -403,7 +403,8 @@ try {
     check("29 the bug section reuses feature-implementer and platform-implementation — no bug agent or lane", bug.includes("`feature-implementer`") && bug.includes("`platform-implementation`") && !readdirSync(join(REPO_ROOT, "agents")).some((f) => /(^|-)bug(-|\.|$)/.test(f)) && !readdirSync(join(REPO_ROOT, "skills")).some((f) => /(^|-)bug(-|$)/.test(f)));
     check("25 the bug section passes non-goals as hard scope limits", /non-goals/i.test(bug) && /hard scope/i.test(bug) && /no unrelated refactoring/i.test(bug));
     check("12 the bug section names the next action after the cycle", bug.includes("/review-code --bug <bug_key>") && bug.includes('scripts/bug-implementation.ts" status'));
-    check("14A the bug section never commits — the existing approval gate before any commit stands", /never creates? a git commit/i.test(bug) && /explicit developer approval/i.test(bug));
+    // 0.9.7 R1: the one commit is made at ready, after the developer's ready decision (create-dev-qa-notes § Deliver).
+    check("14A the bug section never commits — the commit waits for the developer's ready decision", /never creates? a git commit/i.test(bug) && /after the developer's ready decision/i.test(bug));
     check("argument-hint documents the bug form", /^argument-hint: .*bug:<bug_key>/m.test(cmd));
     const lane = read("skills/platform-implementation/SKILL.md");
     const bugLane = lane.slice(lane.indexOf("## Bug work"));

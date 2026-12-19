@@ -1047,7 +1047,8 @@ try {
     const contract = read("docs/bug-work-plan-contract.md");
     check("C1 the contract documents developer cycles, the lifecycle record and approved-history integrity", /developer cycle/i.test(contract) && /bug-disposition\.json/.test(contract) && /approved-history integrity/i.test(contract));
     const cmd = read("commands/analyze-bug.md");
-    check("C2 /analyze-bug approves with the presented fingerprint", /work-approval\.ts" approve "<absolute plan path>" --by "<approver>" --fingerprint "<approval_fingerprint>"/.test(cmd));
+    // 0.9.7 R1: the presented fingerprint now binds the one combined decision call (plan + cycle).
+    check("C2 /analyze-bug approves with the presented fingerprint", /work-approval\.ts" verify "<absolute plan path>"/.test(cmd) && /edit-approval\.ts" approve bug:<bug_key> [^\n]*--plan-fingerprint "<approval_fingerprint>"/.test(cmd));
     check("C3 /analyze-bug handles every new lifecycle outcome", ["BUG_REPLAN_REQUIRED", "BUG_CLOSED", "SUPERSEDED_TERMINAL", "APPROVED_CONTENT_CHANGED", "REPLAN_ACTIVE_RUN", "BUG_DISPOSITION_INVALID", "BUG_DISPOSITION_MISSING"].every((o) => cmd.includes(o)));
     check("C4 lifecycle decisions never come from a generic continue", /never a generic|never "Continue"|not a decision/i.test(cmd));
     const guardian = read("docs/guardian-integration.md");

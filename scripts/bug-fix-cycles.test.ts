@@ -459,7 +459,8 @@ try {
     const cmd = read("commands/analyze-bug.md");
     check("the command appends cycles only from a verified reopen", cmd.includes('scripts/analyze-bug.ts" append-cycle') && ["BUG_CYCLE_NEW", "BUG_REOPEN_UNVERIFIED", "BUG_REOPEN_UNMATCHED", "BUG_CYCLE_HANDED_OFF"].every((o) => cmd.includes(`\`${o}\``)) && /verified reopen/i.test(cmd));
     check("the command never rewrites history", /never (edit|rewrite)s? an earlier cycle/i.test(cmd));
-    check("48 the commands never commit", /never creates? a git commit/i.test(read("commands/implement-task.md")) && /never creates? a git commit/i.test(read("commands/create-dev-qa-notes.md")));
+    // 0.9.7 R1: implementation never commits; the bug's one commit is made only at ready (create-dev-qa-notes § Deliver).
+    check("48 implementation never commits; the bug's one commit waits for the ready decision", /never creates? a git commit/i.test(read("commands/implement-task.md")) && /6\. \*\*Deliver\*\*, as authorised: one commit/.test(read("commands/create-dev-qa-notes.md")));
     check("the suite is registered", read("scripts/check.ts").includes('"bug-fix-cycles"'));
     const contract = read("docs/bug-work-plan-contract.md");
     check("the contract documents fix cycles", /### Cycle <n>/.test(contract) && /Verification delta/.test(contract) && /BUG_CYCLE_NEW/.test(contract));
