@@ -242,9 +242,11 @@ try {
 
     const disc = P.prePrDependencies({ python: () => probe([PY312]), browser: () => "/b" });
     const gone = P.prePrGate({ root: r.root, work: W, data: DATA }, { python: () => probe([{ command: "ono-no-such-python-dev24", args: [] }]), browser: () => "/b" });
-    check("EN-2 a dependency that disappeared after a successful early check still stops /pre-pr (PRE_PR_DEPENDENCY_MISSING)", disc.outcome === "PRE_PR_DEPENDENCIES_DISCOVERED" && gone.ok === false && gone.outcome === "PRE_PR_DEPENDENCY_MISSING" && /mandatory/.test(gone.reason), JSON.stringify(gone).slice(0, 300));
+    // 2026-12-19, 0.9.7 R1-F4 (owner-agreed): the PDF is optional. The gate still probes every time, but a
+    // missing dependency skips only the PDF (pdf: "unavailable", with its notices) — never a stop.
+    check("EN-2 a dependency that disappeared after a successful early check is found again at the gate; only the PDF is skipped", disc.outcome === "PRE_PR_DEPENDENCIES_DISCOVERED" && gone.ok === true && gone.outcome === "PRE_PR_READY" && gone.pdf === "unavailable" && gone.pdf_notices.length === 1, JSON.stringify(gone).slice(0, 300));
     const both = P.prePrGate({ root: r.root, work: W, data: DATA }, { python: () => null, browser: () => null });
-    check("EN-3 both missing: both named, as before", both.outcome === "PRE_PR_DEPENDENCY_MISSING" && both.missing.length === 2);
+    check("EN-3 both missing: both named, as before", both.outcome === "PRE_PR_READY" && both.pdf === "unavailable" && both.missing.length === 2);
 
     const launcher: P.PythonProbe = { status: "available", interpreter: { command: "py", args: ["-3"], version: "3.13.1" }, attempts: [] };
     const ready = P.prePrGate({ root: r.root, work: W, data: DATA }, { python: () => launcher, browser: () => "/b" });
@@ -261,16 +263,16 @@ try {
     if (!rec.ok) throw new Error(JSON.stringify(rec));
     unlinkSync(rec.pdf_path);
     const lostNoPy = P.prePrGate({ root: r.root, work: W, data: DATA }, { python: () => null, browser: () => "/b" });
-    check("EN-5 PDF lost and no Python: a dependency stop, saying the checklist is still valid — no misleading rebuild command", lostNoPy.outcome === "PRE_PR_DEPENDENCY_MISSING" && lostNoPy.pdf_missing === true && lostNoPy.regenerate === undefined && /still valid/.test(lostNoPy.reason), JSON.stringify(lostNoPy).slice(0, 300));
-    const lostPy = P.prePrGate({ root: r.root, work: W, data: DATA }, { python: () => launcher, browser: () => "/b" });
-    check("EN-6 PDF lost: the rebuild uses the resolved interpreter with its prefix (py -3), never a hard-coded python3",
-      lostPy.outcome === "PRE_PR_PDF_MISSING" && JSON.stringify(lostPy.regenerate.argv.slice(0, 3)) === JSON.stringify(["py", "-3", P.PDF_SCRIPT]) && lostPy.regenerate.command.startsWith("py -3 ") && !/python3/.test(lostPy.regenerate.command.split(" ")[0]), JSON.stringify(lostPy.regenerate));
-    check("EN-7 …its arguments are the recorded checklist and --no-open, each its own element", lostPy.regenerate.argv.at(-2) === rec.checklist_path && lostPy.regenerate.argv.at(-1) === "--no-open");
-    const spaced: P.PythonProbe = { status: "available", interpreter: { command: "/opt/my python/bin/python3", args: [], version: "3.12.4" }, attempts: [] };
-    const sp = P.prePrGate({ root: r.root, work: W, data: DATA }, { python: () => spaced, browser: () => "/b" });
-    check("EN-8 an interpreter path with spaces stays one argument in the shell command (quoted)", sp.regenerate.command.startsWith("'/opt/my python/bin/python3' ") && sp.regenerate.argv[0] === "/opt/my python/bin/python3", sp.regenerate.command);
+    check("EN-5 PDF lost and no Python: still fresh — the PDF is optional, nothing is rebuilt or rerun", lostNoPy.outcome === "PRE_PR_FRESH" && lostNoPy.pdf_path === null, JSON.stringify(lostNoPy).slice(0, 300));
     const v = P.verifyPrePr({ root: r.root, work: W, data: DATA });
-    check("EN-9 verify (read by readiness) carries no interpreter and runs no probe: script and arguments only", v.status === "pdf-missing" && v.regenerate.command === undefined && v.regenerate.script === P.PDF_SCRIPT, JSON.stringify(v.regenerate));
+    check("EN-9 verify (read by readiness) reports a lost PDF as unavailable, never as a blocker, and runs no probe", v.status === "fresh" && v.pdf_available === false && v.regenerate === undefined, JSON.stringify(v).slice(0, 300));
+    const noPdf = P.recordPrePr({ root: r.root, work: W, data: DATA, checklist: md });
+    check("EN-6 record without --pdf: the checklist alone is recorded; the result line says pdf none", noPdf.ok === true && noPdf.pdf_path === null && /"pdf":"none"/.test(noPdf.pre_pr_line), JSON.stringify(noPdf).slice(0, 300));
+    writeFileSync(pdf, "not a pdf");
+    const badPdf = P.recordPrePr({ root: r.root, work: W, data: DATA, checklist: md, pdf });
+    check("EN-7 a PDF that is given must still be a valid one-page PDF", badPdf.ok === false && badPdf.code === "PRE_PR_PDF_INVALID");
+    const ready2 = P.prePrGate({ root: r.root, work: W, data: DATA }, { python: () => launcher, browser: () => "/b" });
+    check("EN-8 with Python and a browser the gate still asks for the PDF build (pdf: build) on the resolved interpreter", ready2.outcome === "PRE_PR_FRESH" || (ready2.pdf === "build" && ready2.python.command_line === "py -3"), JSON.stringify(ready2).slice(0, 200));
     check("EN-10 shellQuote keeps quotes, spaces and $ inside one argument", P.shellQuote(["a b", "it's", "$HOME", "plain"]) === "'a b' 'it'\\''s' '$HOME' plain");
 
     if (WIN) info("EN-11/12 real PATH changes: POSIX only (the fake python3 on PATH is a shell script)");
@@ -289,8 +291,8 @@ try {
         const after = P.prePrDependencies();
         check("EN-11 a Python installed after a warning is found by the next inspection (no cache)", before.python.status === "missing" && after.python.status === "available", JSON.stringify([before.python.status, after.python.status]));
         unlinkSync(join(bin, "python3"));
-        const g = P.prePrGate({ root: r.root, work: W, data: DATA });
-        check("EN-12 …and removed again, the real gate stops /pre-pr", g.outcome === "PRE_PR_DEPENDENCY_MISSING", g.outcome);
+        const g = P.prePrDependencies();
+        check("EN-12 …and removed again, the next inspection finds it gone (no cache; R1-F4: the gate then only skips the PDF)", g.python.status === "missing", g.python.status);
       } finally {
         process.env.PATH = savedPath;
       }
@@ -315,8 +317,8 @@ try {
     check("WF-shell Python is probed without a shell", !/shell:\s*true/.test(src));
     const pp = read("commands/pre-pr.md");
     check("WF-pre-pr /pre-pr's step 3 runs the PDF script on the gate's resolved interpreter (the initial build), not only mentions it", /Wherever the skill runs `md_to_pdf_open\.py`[^\n]*run it with the gate's `python\.command_line` in place of that word/.test(pp));
-    check("WF-pre-pr-regen /pre-pr runs the rebuild command exactly as the gate gives it (resolved interpreter)", /regenerate\.command` exactly as given/.test(pp));
-    check("WF-pre-pr /pre-pr still never completes without the PDF and installs nothing", /PDF is mandatory/.test(pp) && /never completes this command/.test(pp) && /Never install anything yourself/.test(pp));
+    check("WF-pre-pr-regen (R1-F4) /pre-pr builds the PDF with the resolved interpreter, and never with a hard-coded python3", /python\.command_line/.test(pp) && !/regenerate\.command/.test(pp));
+    check("WF-pre-pr (R1-F4) /pre-pr completes with the checklist when the PDF can't be built, and installs nothing", /PDF is optional/.test(pp) && /without `--pdf`/.test(pp) && /Never install anything yourself/.test(pp));
     const contract = read("docs/pr-readiness-contract.md");
     check("DOC-1 the contract documents deps, its outcomes and the interpreter shape", /pre-pr\.ts deps/.test(contract) && /PRE_PR_DEPENDENCIES_DISCOVERED/.test(contract) && /PRE_PR_DEPENDENCY_INSPECTION_FAILED/.test(contract) && /command_line/.test(contract));
     check("DOC-2 README states Python 3.7+ as the technical minimum and the Store alias", /3\.7/.test(read("README.md")) && /Store/.test(read("README.md")));

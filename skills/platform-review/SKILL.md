@@ -168,6 +168,20 @@ sections with no issues, the Not Applicable / Skipped bucket with its evidence, 
 overall verdict. The command merges the passes and the platforms into one document; do not
 produce a separate document per platform or per pass.
 
+## 9. Triage before filing (0.9.7 R2)
+
+Adopted from BMAD v7.2.1 (`bmad-build/step-04-review.md`). Before a finding is reported:
+
+1. **Verify it at the cited line.** Re-read the code at `file:line` in the reviewed scope. A finding that doesn't hold there is dropped, not softened.
+2. **Route it.** Each finding that holds carries one route:
+   - `patch` — fixed in this change;
+   - `bad_plan` — the approved plan or design is wrong; the fix is a planning decision, never a silent deviation;
+   - `intent_gap` — the specification doesn't say; it becomes an open question;
+   - `defer` — real, but outside this change's scope (§5); a follow-up, never a finding against this change.
+3. **Fix loop.** `patch` findings at Blocking or Major go through `/fix-review-comments` and a fresh review, **at most 2 rounds**. Then any Blocking finding still open is reported as the developer's decision. A `bad_plan` or `intent_gap` stops the loop at once.
+
+**Scoped standards.** Each pass loads only the standards families its lane's family selection maps to the files in scope. A small diff never loads a lane's whole standards set.
+
 ## Out-of-lane policy
 
 **This skill is deliberately neutral on whether an out-of-lane observation may be noted,
@@ -221,4 +235,6 @@ Each check's status is `pass`, `concern` or `not-verifiable`, with a one-line no
 | `ui-reference` | `FEATURE-CHECK-UI-REFERENCE` | Does the implemented UI match the design as it was actually read — through the Figma MCP (`get_design_context`, `get_screenshot`) for a Figma reference, or the recorded reference otherwise? **Figma is the source of truth.** `pass` only after a successful read that was compared; when the design could not be read, `not-verifiable`, the limitation stated and no design detail invented; `not-applicable` only when the feature records no user-facing UI change (`design_reference_status: not_required`). |
 | `developer-testing` | `FEATURE-CHECK-TESTS` | Does each scoped task's recorded developer-testing evidence cover the behaviour it changed? Missing tests for changed behaviour are a finding; a task without a recorded decision is never `pass`. |
 
-Each check's status is `pass`, `concern`, `not-verifiable` (or, for `ui-reference` only, `not-applicable`), with a one-line note. A status is `concern` exactly when a finding citing its rule was filed. The whole specification is context; every finding is about code in the pull request.
+**The security check (0.9.7 R3).** `security` (`FEATURE-CHECK-SECURITY`) records the result of the third pass, run by `mobile-security-reviewer` whenever the review context says the security review is required (`commands/review-code.md` § Feature review, step 5a). It is `concern` exactly when a finding citing a `SEC-*` standard is filed, and `not-applicable` only when the security review is not required.
+
+Each check's status is `pass`, `concern`, `not-verifiable` (or, for `ui-reference` and `security` only, `not-applicable`), with a one-line note. A status is `concern` exactly when a finding citing its rule was filed. The whole specification is context; every finding is about code in the pull request.

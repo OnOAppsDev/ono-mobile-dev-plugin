@@ -59,7 +59,7 @@ import { FEATURE_SLUG, withFeatureLock } from "./lifecycle-lock.ts";
  * itself; `scripts/migrate-planning-doc.test.ts` asserts it matches
  * .claude-plugin/plugin.json so the two cannot drift.
  */
-export const PLUGIN_VERSION = "0.9.6";
+export const PLUGIN_VERSION = "0.9.7";
 
 export type DocKind = "feature-analysis" | "dd" | "dev-plan" | "task-breakdown" | "bug-work-plan";
 

@@ -470,7 +470,8 @@ try {
     check("25 command: the fix task's first criterion covers the reported reproduction path", cmd.includes("The reported reproduction path no longer fails"));
     check("26 command: a regression-test task, or the reason there is none", /Not feasible:/.test(cmd) && /regression/i.test(cmd));
     check("9 command validates and checks before asking", /scripts\/bug-work-plan\.ts" validate/.test(cmd) && /scripts\/analyze-bug\.ts" check/.test(cmd));
-    check("28 command approves only through scripts/work-approval.ts, with an explicit identity", /scripts\/work-approval\.ts" approve "<absolute plan path>" --by "<approver>"/.test(cmd));
+    // 0.9.7 R1: one decision call approves the plan and its cycle; --by is the git identity label, never typed.
+    check("28 command approves the plan only through the one decision call, bound to the presented fingerprint, labelled with the git identity", /scripts\/edit-approval\.ts" approve bug:<bug_key> --root "<TARGET_ROOT>" --by "<user\.name> <user\.email>" --plan-fingerprint "<approval_fingerprint>"/.test(cmd) && /never asked/i.test(cmd));
     check("28 command never edits the approval fields itself", /Never (write|edit) `status` or any `approved_\*` field/.test(cmd));
     check("11 command: partial context surfaces unverified QA ownership at approval", /QA ownership state is unverified/.test(cmd));
     check("30 command: a declined approval leaves the draft; rerunning resumes at approval", /declin/i.test(cmd) && /rerun.*\/analyze-bug.*resumes at approval/i.test(cmd));
@@ -489,9 +490,14 @@ try {
       // 0.8.0 Feature Flow continuity: the feature planning commands end with the Continue step (feature-flow.test.ts pins it) — re-pinned on purpose.
       // Re-pinned for 0.9.6 DEV-16 B2 (2026-12-09): the feature planning commands ask for approval in the chat and record it through the helper, on purpose; planning-approval.test.ts (D3/D4) pins the new steps.
       // Re-pinned for 0.9.6 DEV-41 B2q (2026-12-13), owner-authorised: the three feature planning commands record open questions, read their stage's answers (analyze-feature 6a, dev-design-start 1/2c/5, dev-feature-start 1/3a) and handle questions-blocking, pointing to docs/command-handoff.md § Feature open questions; no Bug Flow step changed. feature-questions.test.ts (K1–K12) pins the new steps.
-      "commands/analyze-feature.md": "ea99db7347aa075dbc2f74e95f44e3ee6d7b0a9304ed5a326911ddfd0454aaee",
-      "commands/dev-design-start.md": "a7d72a99d488016d78ac42b49a5aa466cd75630ad2dda1009877b8a43fe5f64c",
-      "commands/dev-feature-start.md": "567b1d0abf6e859c6b08e4c80af30d37b5ae17707559eb6be8598e99fcf76475",
+      // Re-pinned for 0.9.7 R2 (2026-12-19), owner-approved Feature Flow: one planning decision (native confirmation, no typed name) and the next planning step without asking; no Bug Flow step changed. feature-flow.test.ts and planning-approval.test.ts pin the new steps.
+      // Re-pinned for 0.9.7 R3 (2026-12-19), owner-authorised: multi-platform features (the lead platform plus `## Platforms in scope`, one architect run per lane, sensitive files, the Security-sensitive marker) and consolidated questions; no Bug Flow step changed. feature-review.test.ts and the R3 prose checks pin them.
+      // Re-pinned for 0.9.7 R4 (2026-12-20), owner-authorised final validation: the Feature Flow tool discipline also forbids inline code (node -e, python -c), after a live run raised one inline-code prompt; no Bug Flow step changed.
+      "commands/analyze-feature.md": "e7bd329f6e75f0ab8b207be6c6ee43a9b2d436cbc57bc69d9f79c10e538646f7",
+      // Re-pinned for 0.9.7 R4 (2026-12-20), owner-authorised final validation: the Feature Flow tool discipline also forbids inline code (node -e, python -c), after a live run raised one inline-code prompt; no Bug Flow step changed.
+      "commands/dev-design-start.md": "e072daeeaffd8e9c6ee5cf04222a5a5922d461c88ffb66c79cef6f03bf5f7c4d",
+      // Re-pinned for 0.9.7 R4 (2026-12-20), owner-authorised final validation: the Feature Flow tool discipline also forbids inline code (node -e, python -c), after a live run raised one inline-code prompt; no Bug Flow step changed.
+      "commands/dev-feature-start.md": "b25451026b4975811d51e285f0ffb03ae8f3fbc1ce5141f0364453cc89601e92",
       // Step 7 extended /create-dev-qa-notes with bug:<key>; qa-handoff-gate.test.ts pins its feature body verbatim.
       // Re-pinned for 0.9.6 DEV-41 with DEV-16 B4b (2026-12-16), owner condition: /prepare-mobile-release step 5 now runs the release open-questions gate (feature-release-gate.ts); nothing else moved. feature-qa-handoff.test.ts (B4b-39) pins the step.
       "commands/prepare-mobile-release.md": "d8ea0619f3a100992d8c55cc058ad235ccc5ddb0b7ba0b0c7f5c981592a2bddd",

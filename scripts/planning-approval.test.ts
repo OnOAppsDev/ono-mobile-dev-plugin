@@ -104,8 +104,8 @@ try {
   /* ── 3. The approval request records exactly what it shows ── */
   {
     const r = featureRepo(TMP, `q${++n}`, { fa: "proposed", only: ["fa"] });
-    const s = featureStatus({ root: r.root, feature: FEATURE, data: DATA });
-    const q = s.approval_request;
+    // 0.9.7 R2: a first-time draft is approved with the plan; its own request (the fallback path) is asked directly.
+    const q = approvalRequest(r.root, "feature-analysis", join(r.root, FA)) as any;
     check("Q1 the request's command names the approval helper by its absolute path, with `/` separators", typeof q?.command === "string" && q.command.includes(`"${WORK_APPROVAL_SCRIPT}"`) && !WORK_APPROVAL_SCRIPT.includes("\\"));
     check("Q2 the command holds no shell variable, substitution, backtick, wrapper or second command", !/\$|`|;|&&|\|\||\beval\b|\bbash -c\b|\bsh -c\b/.test(q.command));
     const run = (cmd: string) => spawnSync("bash", ["-c", cmd], { encoding: "utf-8", cwd: r.root });
@@ -113,7 +113,7 @@ try {
     const res = JSON.parse(out.stdout || "{}");
     check("Q3 run as given, with only the name filled in, it records the approval of exactly the shown content", res.ok === true && res.approval_fingerprint === q.approval_fingerprint && res.approved_by === "Dana" && verifyFeatureApproval(r.root, "feature-analysis", join(r.root, FA)).status === "approved", out.stdout + out.stderr);
     const r2 = featureRepo(TMP, `q${++n}`, { fa: "proposed", only: ["fa"] });
-    const q2 = featureStatus({ root: r2.root, feature: FEATURE, data: DATA }).approval_request;
+    const q2 = approvalRequest(r2.root, "feature-analysis", join(r2.root, FA)) as any;
     put(r2.root, FA, readText(r2.root, FA) + "\nAn edit after the question was asked.\n");
     const late = JSON.parse(run.call(null, q2.command.replace("<your name>", "Dana").replace(`"${join(r.root, FA).split("\\").join("/")}"`, `"${join(r2.root, FA)}"`)).stdout || "{}");
     check("Q4 the content changed after the question was asked: the shown fingerprint is refused (FINGERPRINT_MISMATCH), nothing recorded", late.code === "FINGERPRINT_MISMATCH" && verifyFeatureApproval(r2.root, "feature-analysis", join(r2.root, FA)).status === "draft", JSON.stringify(late));
@@ -135,12 +135,13 @@ try {
   {
     const handoff = read("docs/command-handoff.md");
     const sec = handoff.slice(handoff.indexOf("## Approving a feature planning document"));
-    check("D1 command-handoff defines the approval procedure once: the question verbatim, only the stated answer, the command exactly", sec.length > 500 && /`approval_request\.question` in one message/.test(sec) && /"Yes", "ok", "continue", "looks good"/.test(sec) && /Run `approval_request\.command` as its own Bash command, replacing only `<your name>`/.test(sec));
+    // 0.9.7 R2 (owner-approved): the approval is one native confirmation of the decision call — no chat question, no typed name.
+    check("D1 command-handoff defines the approval procedure once: one native confirmation of the exact command, only the label filled in, No records nothing", sec.length > 500 && /make the decision call at once/.test(sec) && /No chat question and no typed name/.test(sec) && /\*\*No\*\* records nothing/.test(sec) && /Run `approval_request\.command` as its own Bash command, replacing only `<your name>` with that label/.test(sec) && /never the proof/.test(sec));
     check("D2 …and forbids indirection: no shell variable, wrapper, script, eval or substitution; no composed command when it is null", /shell variable, a wrapper, a script, `eval` or a substitution/.test(sec) && /If `approval_request\.command` is `null`, do not compose one/.test(sec));
     for (const cmd of ["analyze-feature", "dev-design-start", "dev-feature-start"]) {
       const t = read(`commands/${cmd}.md`);
       const bullet = t.split("\n").find((l) => l.startsWith("- `awaiting-approval` →")) ?? "";
-      check(`D3 /${cmd}: awaiting-approval follows the shared procedure — the question verbatim, the command exactly, never through a variable; "yes"/"continue" approves nothing`, bullet.includes("§ Approving a feature planning document") && bullet.includes("`approval_request.question` verbatim") && bullet.includes("never through a shell variable or wrapper") && /\("yes", "continue"\) nothing is approved/.test(bullet), bullet.slice(0, 160));
+      check(`D3 /${cmd}: awaiting-approval follows the shared procedure — the decision call exactly, only the label replaced, never through a variable; No records nothing (R2)`, bullet.includes("§ Approving a feature planning document") && bullet.includes("run `approval_request.command` exactly") && bullet.includes("never through a shell variable or wrapper") && bullet.includes("**No** records nothing") && bullet.includes("No chat question, no typed name"), bullet.slice(0, 160));
       check(`D4 /${cmd}: never tells anyone to change, set or flip \`status\``, !/change `status` to|set `status` to `approved`|flips? (that|its) status|human (reviews and )?flips/i.test(t));
     }
     const corpus = [...["commands", "skills", "agents", "templates"].flatMap((d) => walk(join(REPO_ROOT, d))), join(REPO_ROOT, "README.md")].filter((f) => f.endsWith(".md"));

@@ -145,6 +145,21 @@ try {
     check("documents: a review record left out of the commit blocks readiness, by path", x.ready_for_pr === false && JSON.stringify(x.documents.not_committed) === JSON.stringify([`docs/reviews/${FEATURE}/review.md`]), show(x));
   }
   {
+    // 0.9.7 R1-F5 (owner decision, 2026-12-19): the QA handoff travels with the pull request once it exists.
+    const r = ready("qa-handoff");
+    const before = chk(r.root);
+    check("R1-F5 before the QA handoff exists it is not required (the ready decision gates delivery)", !before.documents.required.some((d: any) => d.kind === "qa-handoff"), show(before));
+    put(r.root, `docs/qa/${FEATURE}-qa-handoff.md`, "---\nstatus: ready-for-qa\n---\n# QA handoff\n");
+    git(r.root, "add", "-A", "--", "src", "docs/tasks", "docs/reviews", FA, DD, TB, PLAN);
+    git(r.root, "commit", "-qm", "work without the handoff");
+    const left = chk(r.root);
+    check("R1-F5 an existing QA handoff left out of the commit blocks readiness, by path", left.ready_for_pr === false && left.documents.not_committed.includes(`docs/qa/${FEATURE}-qa-handoff.md`), show(left));
+    git(r.root, "add", "--", `docs/qa/${FEATURE}-qa-handoff.md`);
+    git(r.root, "commit", "-qm", "handoff");
+    const ok = chk(r.root);
+    check("R1-F5 committed with the work: ready, and the handoff is listed among the required documents", ok.ready_for_pr === true && ok.documents.required.some((d: any) => d.kind === "qa-handoff" && d.status === "in-pr"), show(ok) + JSON.stringify(ok.documents.required.map((d: any) => [d.kind, d.status])));
+  }
+  {
     const r = featureRepo(TMP, "ignored");
     git(r.root, "rm", "-q", "-r", "--cached", "docs/login");
     put(r.root, ".gitignore", "node_modules/\ndocs/login/\n");

@@ -445,6 +445,53 @@ export function recordVerification(req: { root: string; work: string; results: u
   return { ...after, ok: true, verified: after.ok === true, outcome: "VERIFICATION_RECORDED" };
 }
 
+/* ------------------------------------------------------------- automated */
+
+/**
+ * 0.9.7 R1: the cycle's verification from automated evidence alone, with no manual walk, but only
+ * when automated evidence already covers every obligation the checklist would ask a person to check.
+ * That means all of the following hold:
+ *   - the only item is the reported reproduction path;
+ *   - nothing was deferred to manual verification;
+ *   - there is no scope expansion, failed QA re-test, verification delta or incorporated work;
+ *   - there is no verification debt;
+ *   - every automated check passed;
+ *   - every regression test failed before the fix and passes after it (developerTesting.regression,
+ *     whose shape task-state.ts enforces at completion).
+ * Anything else stays a person's walk through `record`. The results are written as `pass`, with
+ * the regression evidence and `by: "automated"`, so nobody reads them as a human attestation.
+ * Not a decision: no one is asked.
+ */
+export function recordAutomatedVerification(req: { root: string; work: string }): Record<string, any> {
+  const refuse = (code: string, reason: string) => ({ ok: false, outcome: "REFUSED", code, reason, route: "bug-verification.ts record (the developer walks the checklist)" });
+  const l = load(req);
+  if ("stop" in l) return l.stop;
+  const life = lifecycleStop(l.root, l.key, { planBuf: l.buf, fixCycle: l.fm.fix_cycle });
+  if (life !== null) return { ...life, code: life.outcome };
+  const c = checkVerification(req);
+  if (c.status === "passed") return { ...c, ok: true, verified: true, outcome: "VERIFICATION_CURRENT" };
+  if (c.status !== "incomplete") return refuse(`VERIFICATION_${String(c.status).toUpperCase()}`, `the checklist is ${c.status} — generate it again first (${c.reason})`);
+  const s = (readArtifact(l.root, l.key, l.fm.fix_cycle) as { state: State }).state;
+  const manual = s.items.filter((it) => it.kind !== "reproduction");
+  if (manual.length) return refuse("MANUAL_VERIFICATION_REQUIRED", `the checklist has items only a person can verify: ${manual.map((it) => `${it.id} ${it.title}`).join("; ")}`);
+  if (s.developer_debt.length || s.qa_debt.length) return refuse("VERIFICATION_DEBT", "the cycle carries verification debt, which a person accepts or clears");
+  if (!s.automated.length || s.automated.some((a) => a.result !== "pass")) return refuse("AUTOMATED_EVIDENCE_MISSING", "no passing automated check is recorded for the cycle");
+  const raw = (readState(l.root, l.key)?.tasks ?? {}) as Record<string, any>;
+  const regs = l.ids.map((id) => raw[id]?.developerTesting?.regression).filter((r) => r && (r.command || r.notFeasibleReason));
+  if (!regs.length || regs.some((r) => !r.command || r.failedBefore !== true || r.passesAfter !== true)) {
+    return refuse("REGRESSION_EVIDENCE_MISSING", "the reported reproduction path is covered automatically only by a regression test that failed before the fix and passes after it");
+  }
+  const evidence = `automated: regression test ${regs.map((r) => `\`${r.command}\``).join(", ")} failed before the fix and passes after it; all automated checks pass`;
+  const results = Object.fromEntries(pairKeys(s).map((k) => [k, { result: "pass", notes: null, evidence: oneLine(evidence), route: null, task: null, by: "automated" }]));
+  try {
+    writeArtifact(l.root, { ...s, results: Object.fromEntries(Object.entries(results).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) as State["results"] });
+  } catch (e) {
+    return refuse("WRITE_FAILED", (e as Error).message);
+  }
+  const after = checkVerification(req);
+  return { ...after, ok: true, verified: after.ok === true, outcome: "VERIFICATION_AUTOMATED" };
+}
+
 /* --------------------------------------------------------------------- CLI */
 
 function flag(args: string[], name: string): string | undefined {
@@ -466,6 +513,7 @@ if (invokedDirectly) {
   if (cmd === "generate") print(locked(() => generateVerification({ root, work })));
   else if (cmd === "check") print(checkVerification({ root, work, cycle: flag(args, "--cycle") ? Number(flag(args, "--cycle")) : undefined }));
   else if (cmd === "verify") print(verifyVerification({ root, work }));
+  else if (cmd === "automated") print(locked(() => recordAutomatedVerification({ root, work })));
   else if (cmd === "record") {
     let results: unknown[] = [];
     const file = flag(args, "--results");

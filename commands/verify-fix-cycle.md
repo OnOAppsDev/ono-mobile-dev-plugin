@@ -30,28 +30,29 @@ node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/bug-verification.ts" generate 
 | `PLAN_NOT_APPROVED` · `BUG_PLAN_MISSING` · `BUG_PLAN_INVALID` | **Stop** and give the `route`: the bug is (re)planned through `/analyze-bug`. |
 | `AUTOMATED_TESTING_FAILED` · `REPOSITORY_UNAVAILABLE` · anything else | **Stop** and report `reason`. |
 
-## 3. Show it, then ask once
+## 3. Automated evidence first (0.9.7 R1)
 
-Show only, without command output:
-
-```
-Automated verification complete:
-- <command>: PASS
-- regression test: PASS
-
-Manual verification still required:
-- <one line per open item>
-```
-
-Then ask:
+Without asking anyone, run:
 
 ```
-Run Fix Cycle <n> verification now?
-1. Yes — as: <your name>
-2. Not now — keep the results so far
+node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/bug-verification.ts" automated bug:<bug_key> --root "<TARGET_ROOT>"
 ```
 
-On "Not now", stop: rerunning `/verify-fix-cycle bug:<bug_key>` resumes this checklist from the artifact, not from memory.
+- **`VERIFICATION_AUTOMATED` or `VERIFICATION_CURRENT`.** The cycle is verified by automated evidence alone: the only obligation was the reported reproduction path, and a regression test that failed before the fix passes after it. There's no walk and no question: go to §5 `passed`.
+- **`MANUAL_VERIFICATION_REQUIRED`, `VERIFICATION_DEBT` or `REGRESSION_EVIDENCE_MISSING`.** Some item only a person can verify. That is the developer's own input (a material decision): go to §4. Don't ask whether to start; show what's needed:
+
+  ```
+  Automated verification complete:
+  - <command>: PASS
+  - regression test: PASS
+
+  Manual verification needed (Fix Cycle <n>):
+  - <one line per open item>
+  ```
+
+- **Anything else.** Stop and report `reason` verbatim.
+
+The developer can always stop. Rerunning `/verify-fix-cycle bug:<bug_key>` resumes this checklist from the artifact, not from memory.
 
 ## 4. Walk the checklist in one session
 
@@ -64,10 +65,10 @@ At the end, ask for the overall results in one go — for each item and surface:
 Write the results as a JSON array outside `TARGET_ROOT` (the session's scratch directory) — `[{"id":"V1","surface":"android","result":"pass","notes":"…","evidence":"…"}, …]`, with `"route"` and `"task"` on a failure — and record them:
 
 ```
-node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/bug-verification.ts" record bug:<bug_key> --root "<TARGET_ROOT>" --results "<results json>" --by "<name>" [--accept-debt]
+node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/bug-verification.ts" record bug:<bug_key> --root "<TARGET_ROOT>" --results "<results json>" --by "<git user.name> <<git user.email>>" [--accept-debt]
 ```
 
-Report a refusal verbatim. Never edit the artifact by hand.
+`--by` is the repository's git identity, filled in automatically (`docs/command-handoff.md` § Bug Flow decision calls), never asked. Claude Code's prompt for this call is the developer's one confirmation of the results. Report a refusal verbatim. Never edit the artifact by hand.
 
 ## 5. Report and continue
 
@@ -76,12 +77,9 @@ Branch on the recorded `status`:
 - **`passed`** —
 
   ```
-  ✓ Fix Cycle <n> verified
-
-  Next:
-  Review the fix?
+  ✓ Fix Cycle <n> verified (<automated | by the developer>) — reviewing the fix
   ```
 
-  Continue only on an explicit yes. Then invoke the Skill tool with `skill` set to `next_command.skill` and `args` set to `next_command.args`, verbatim — never a bare command name, and the developer never retypes it. If that invocation is unavailable or fails, show `next_command.display` as the command to run, and never guess another. The review re-runs every one of its own gates; continuing never replaces an approval (`docs/command-handoff.md`).
-- **`failed`** — **do not proceed to review or the QA handoff.** Report exactly which item failed, on which surface, with its notes. An implementation failure offers `next_command` (the task to fix, re-implemented with the developer's explicit override of its completion) under the same Continue rule; a `replan` failure gives the `route`, `/analyze-bug`. No fix cycle is created here: there, `start` reports `BUG_REPLAN_REQUIRED` (`verification`) and the developer decides the developer fix cycle explicitly (`commands/analyze-bug.md` step 3b) — a Continue only opens `/analyze-bug`, it never decides the replan.
+  Continue at once, without asking (`docs/command-handoff.md` § Autonomous Bug Flow): invoke the Skill tool with `skill` set to `next_command.skill` and `args` set to `next_command.args`, verbatim — never a bare command name, and the developer never retypes it. If that invocation is unavailable or fails, show `next_command.display` as the command to run, and never guess another. The review re-runs every one of its own gates; continuing never replaces an approval (`docs/command-handoff.md`).
+- **`failed`** — **do not proceed to review or the QA handoff.** Report exactly which item failed, on which surface, with its notes. An implementation failure offers `next_command` (the task to fix, re-implemented with the developer's explicit override of its completion) and waits for the developer: a failed verification is a decision point, never continued automatically; a `replan` failure gives the `route`, `/analyze-bug`. No fix cycle is created here: there, `start` reports `BUG_REPLAN_REQUIRED` (`verification`) and the developer decides the developer fix cycle explicitly (`commands/analyze-bug.md` step 3b) — a Continue only opens `/analyze-bug`, it never decides the replan.
 - **`incomplete`** — items are `blocked`, `not_run` or still pending, or developer debt is not accepted. The bug is not ready for review. Report what is open; rerunning this command resumes it.

@@ -74,8 +74,28 @@ export const FEATURE_CHECKS: Record<string, string> = {
   "design-conformance": "FEATURE-CHECK-DESIGN",
   "ui-reference": "FEATURE-CHECK-UI-REFERENCE",
   "developer-testing": "FEATURE-CHECK-TESTS",
+  // 0.9.7 R3 (reassessment row 9): the security pass of the same review, by mobile-security-reviewer.
+  security: "FEATURE-CHECK-SECURITY",
 };
 const FEATURE_CHECK_STATUSES = [...CHECK_STATUSES, "not-applicable"];
+
+/**
+ * 0.9.7 R3: whether the feature's review must include the security pass. Required when the approved Task
+ * Breakdown marks the work security-sensitive (a `Security-sensitive: yes` line, written by planning) or
+ * when the pull request changes a security-sensitive file — a fixed list of names (manifests, entitlements,
+ * platform security configuration, dependency manifests, service configuration). Not a content-pattern engine:
+ * a file's name decides, and planning marks everything else (a native bridge, auth or crypto code).
+ */
+export const SENSITIVE_FILE = /(^|\/)(AndroidManifest\.xml|Info\.plist|[^/]+\.entitlements|network_security_config\.xml|Podfile|Podfile\.lock|build\.gradle(\.kts)?|settings\.gradle(\.kts)?|gradle\.properties|package\.json|proguard-rules\.pro|google-services\.json|GoogleService-Info\.plist|PrivacyInfo\.xcprivacy)$/;
+export function securityRequired(breakdown: string, prFiles: string[]): { required: boolean; reasons: string[] } {
+  const reasons: string[] = [];
+  if (/^\s*(?:[-*]\s*)?\*{0,2}Security-sensitive:?\*{0,2}:?\s*yes\b/im.test(breakdown.replace(/<!--[\s\S]*?-->/g, ""))) reasons.push("the Task Breakdown marks the work security-sensitive");
+  const files = prFiles.filter((p) => SENSITIVE_FILE.test(p)).sort();
+  if (files.length) reasons.push(`the pull request changes security-sensitive files: ${files.join(", ")}`);
+  return { required: reasons.length > 0, reasons };
+}
+/** A finding of the security pass: it cites a shared security standard (SEC-*) or the check's own rule. */
+const isSecurityFinding = (x: Finding) => /^SEC-/.test(x.rule) || x.rule === FEATURE_CHECKS.security;
 export const DESIGN_ACCESS_STATUSES = ["retrieved", "unavailable", "denied", "not-attempted"] as const;
 export { reviewRecordPath }; // owned by feature-docs.ts, which reads the record to resolve a reviewed Task Breakdown
 
@@ -242,6 +262,7 @@ export function featureReviewContext(req: { root: string; feature: string; doc?:
       return { id, cells: rowCells(text, id), filesChanged: t.filesChanged ?? [], acceptanceCriteria: t.acceptanceCriteria ?? [], validation: t.validation ?? [], developerTesting: t.developerTesting ?? null, verificationDebt: t.verificationDebt ?? [] };
     }),
     checks: Object.keys(FEATURE_CHECKS),
+    security: securityRequired(text, Object.keys(l.map)),
     binding: l.binding,
   };
 }
@@ -421,8 +442,13 @@ export function writeFeatureReview(req: { root: string; feature: string; review:
   if (JSON.stringify(checks.map((c) => c.id).sort()) !== JSON.stringify(Object.keys(FEATURE_CHECKS).sort())) return refuse("INVALID_CHECKS", `exactly one result per feature-specific check: ${Object.keys(FEATURE_CHECKS).join(", ")}`);
   for (const c of checks) {
     if (!FEATURE_CHECK_STATUSES.includes(c.status)) return refuse("INVALID_CHECKS", `check ${c.id}: status is one of ${FEATURE_CHECK_STATUSES.join(", ")}`);
-    if (c.status === "not-applicable" && c.id !== "ui-reference") return refuse("INVALID_CHECKS", `check ${c.id}: only ui-reference can be not-applicable`);
+    if (c.status === "not-applicable" && c.id !== "ui-reference" && c.id !== "security") return refuse("INVALID_CHECKS", `check ${c.id}: only ui-reference and security can be not-applicable`);
     if (c.note === "" || c.note.includes("|")) return refuse("INVALID_CHECKS", `check ${c.id}: a one-line note without "|" is required`);
+    if (c.id === "security") {
+      if ((c.status === "concern") !== findings.some(isSecurityFinding)) return refuse("INVALID_CHECKS", `check security: "concern" exactly when a security finding is filed (it cites a SEC-* standard or ${FEATURE_CHECKS.security})`);
+      if (c.status === "not-applicable" && ctx.security.required) return refuse("INVALID_CHECKS", `check security: the security review is required here (${ctx.security.reasons.join("; ")}) — run the security pass; not-applicable is only for work that needs none`);
+      continue;
+    }
     if ((c.status === "concern") !== findings.some((x) => x.rule === FEATURE_CHECKS[c.id])) {
       return refuse("INVALID_CHECKS", `check ${c.id}: "concern" exactly when a finding cites ${FEATURE_CHECKS[c.id]} — a concern is filed as a finding, and a check with a finding filed against it does not pass`);
     }
@@ -600,6 +626,12 @@ export function verifyFeatureReview(req: { root: string; feature: string; doc?: 
   if (specMoved.length > 0) reasons.push({ code: "REVIEW_SPEC_CHANGED", message: `the specification changed since the review (${specMoved.map((k) => k.replace("_fingerprint", "")).join(", ")})` });
   if (fm.design_fingerprint !== now.design_fingerprint) reasons.push({ code: "REVIEW_DESIGN_CHANGED", message: "the design reference changed since the review" });
   if (fm.task_state_fingerprint !== now.task_state_fingerprint || fm.scoped_tasks !== now.scoped_tasks) reasons.push({ code: "REVIEW_TASK_STATE_CHANGED", message: "the state of the tasks in the pull request's scope changed since the review" });
+  // 0.9.7 R3: work that needs the security pass is never fresh without it (a record from before R3 has no security check).
+  const sec = securityRequired(l.docs.tb?.buf?.toString("utf-8") ?? "", Object.keys(l.map));
+  const secCheck = rec.checks.find((c) => c.id === "security");
+  if (sec.required && (secCheck === undefined || secCheck.status === "not-applicable")) {
+    reasons.push({ code: "SECURITY_REVIEW_REQUIRED", message: `the security review is required (${sec.reasons.join("; ")}) and the record has none — review again (/review-code --feature ${req.feature}), with the security pass` });
+  }
   const counts = { blocking: Number(fm.blocking_count), major: Number(fm.major_count), minor: Number(fm.minor_count), nit: Number(fm.nit_count) };
   return {
     ok: reasons.length === 0,
@@ -608,6 +640,7 @@ export function verifyFeatureReview(req: { root: string; feature: string; doc?: 
     reasons,
     counts,
     ui_conformance: fm.ui_conformance,
+    security: { required: sec.required, reasons: sec.reasons, status: secCheck?.status ?? "none" },
     design_verification: fm.design_verification,
     findings_fingerprint: fm.findings_fingerprint,
     majors: rec.findings.filter((x) => x.severity === "major"),

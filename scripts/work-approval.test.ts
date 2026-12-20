@@ -325,14 +325,17 @@ try {
     for (const [f, h] of Object.entries(TEMPLATES)) check(`28 ${f} is unchanged`, createHash("sha256").update(readFileSync(join(REPO_ROOT, "templates", f))).digest("hex") === h);
     const dir = join(HERE, "fixtures/planning-docs");
     const digest = sha(readdirSync(dir).sort().map((f) => `${f}\0${createHash("sha256").update(readFileSync(join(dir, f))).digest("hex")}`).join("\n"));
-    // Re-pinned for the 0.9.6 release (2026-12-17): only the fixtures' migrated_by stamp moved, as it follows PLUGIN_VERSION.
-    check("29 existing migration fixtures are byte-identical", digest === "sha256:e91de14b2eff20a81d36d88d53fa6891c1c7b9a8bf388a57c0f7834a5c9a2efb", digest);
+    // Re-pinned for the 0.9.7 release (2026-12-20): only the fixtures' migrated_by stamp moved, as it follows PLUGIN_VERSION.
+    check("29 existing migration fixtures are byte-identical", digest === "sha256:57ecf2e07a6d5db1ec030d67ba422250d818c07380d258267a8280753432b428", digest);
     const bwpDir = join(HERE, "fixtures/bug-work-plans");
     check("29 the bug-work-plan fixtures are still drafts (approval tests work on copies)", ["bwp-cycle1.md", "bwp-cycle2.md"].every((f) => readFileSync(join(bwpDir, f), "utf-8").includes("status: draft\n")));
     // Step 4 added /analyze-bug, which approves through this helper; no other command calls it.
     // Step 5: /implement-task verifies (never writes) approval through its bug gate; only /analyze-bug approves.
     const others = readdirSync(join(REPO_ROOT, "commands")).filter((f) => f !== "analyze-bug.md" && f !== "implement-task.md").map((f) => read(`commands/${f}`)).join("\n");
-    check("30 only /analyze-bug approves; /implement-task only verifies", !/work-approval/.test(others) && /scripts\/work-approval\.ts" approve/.test(read("commands/analyze-bug.md")) && !/work-approval\.ts" approve/.test(read("commands/implement-task.md")));
+    // 0.9.7 R1 (owner-approved: one confirmation per decision): /analyze-bug approves the plan together with its
+    // cycle — edit-approval.ts approve --plan-fingerprint, which approves through approveWorkPackage — after reading
+    // the fingerprint with work-approval.ts verify. Still no other command approves a plan.
+    check("30 only /analyze-bug approves the plan (with its cycle, bound to the presented fingerprint); /implement-task never does", !/work-approval/.test(others) && /scripts\/edit-approval\.ts" approve bug:<bug_key> [^\n]*--plan-fingerprint "<approval_fingerprint>"/.test(read("commands/analyze-bug.md")) && /scripts\/work-approval\.ts" verify/.test(read("commands/analyze-bug.md")) && !/--plan-fingerprint|work-approval\.ts" approve/.test(read("commands/implement-task.md")));
     for (const f of ["scripts/task-state.ts", "scripts/task-resume.ts"]) check(`31 ${f} does not reference work-approval`, !/work-approval/.test(read(f)));
     check("the suite is registered with the check harness", read("scripts/check.ts").includes('"work-approval"'));
     const contract = read("docs/bug-work-plan-contract.md");

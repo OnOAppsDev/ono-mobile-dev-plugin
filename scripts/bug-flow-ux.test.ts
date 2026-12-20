@@ -227,7 +227,8 @@ try {
   const sections = bugSections();
   {
     for (const [file, text] of Object.entries(sections)) {
-      check(`5 ${file}: chaining needs an explicit yes`, /only on an explicit yes/i.test(text) && /Continue\?/.test(text), file);
+      // 0.9.7 R1 (owner-approved): inside authorised bug work the next step runs without asking (§ Autonomous Bug Flow).
+      check(`5 ${file}: inside authorised bug work, chaining runs without asking`, /§ Autonomous Bug Flow/.test(text) && /(without asking|at once)/i.test(text), file);
       check(`2/3 ${file}: chaining invokes the Skill tool with next_command.skill and next_command.args, verbatim`, /Skill tool with `skill` set to `next_command\.skill` and `args` set to `next_command\.args`, verbatim/.test(text));
       check(`6 ${file}: the fallback is next_command.display, and nothing is guessed`, /show `next_command\.display`/.test(text) && /never (guess|improvise)/i.test(text));
       check(`5 ${file}: the next command re-runs its own preconditions; chaining never replaces an approval`, /re-runs every one of its own (gates|preconditions)/i.test(text) && /never (skips|replaces) (a|an) (human )?approval/i.test(text));
@@ -235,8 +236,9 @@ try {
     const ab = sections["commands/analyze-bug.md"];
     // P0.3 changed this on purpose: the offer after plan approval is now the fix cycle's one
     // implementation approval, "Implement Fix Cycle <n>?" (pinned by edit-approval.test.ts).
-    check("5 /analyze-bug offers to continue only after the plan approval succeeds", /after `work-approval\.ts approve` succeeds/i.test(ab) && ab.indexOf("Approve this Bug Work Plan for <bug_key>?") < ab.indexOf("Bug Work Plan approved.\n"));
-    check("the offer is short: what finished, the cycle and its scope, then one question", /Bug Work Plan approved\.\n\n  Cycle <n>:[\s\S]*Planned implementation scope:[\s\S]*Implement Fix Cycle <n>\?/.test(ab));
+    // 0.9.7 R1: the plan and its cycle are one decision (one native confirmation); continuing follows only its success.
+    check("5 /analyze-bug continues only after the decision succeeds", /Only after `CYCLE_APPROVED`/.test(ab) && ab.indexOf("--plan-fingerprint") < ab.indexOf("## 10. Continue without asking"));
+    check("the decision is short: at most 12 lines, the cycle and its scope, ending with the delivery", /Present the decision in at most 12 lines/.test(ab) && /the planned scope \(files\) and non-goals/.test(ab) && /Delivery when ready: one commit, push of `<branch>`, draft PR to `<base>`/.test(ab));
   }
 
   /* ── 7–10. subagent execution and the output policy ───────────────────── */
@@ -257,9 +259,11 @@ try {
   /* ── 12–15. gates and feature behaviour unchanged ─────────────────────── */
   {
     const ab = read("commands/analyze-bug.md");
-    check("12 the human plan approval remains", ab.includes("Approve this Bug Work Plan for <bug_key>?") && /scripts\/work-approval\.ts" approve "<absolute plan path>" --by "<approver>"/.test(ab) && /Never write `status` or any `approved_\*` field yourself/.test(ab));
-    check("12 the QA handoff approval remains", read("commands/create-dev-qa-notes.md").includes("Hand this bug fix to QA?"));
-    check("13 commits stay a human act", /never creates a git commit/i.test(read("commands/implement-task.md")) && /never creates a git commit/i.test(read("commands/create-dev-qa-notes.md")) && /never creates a git commit/i.test(read("commands/review-code.md")));
+    // 0.9.7 R1: both human decisions remain — each one native confirmation of a content-bound decision call.
+    check("12 the human plan approval remains (one native confirmation)", /scripts\/edit-approval\.ts" approve bug:<bug_key> [^\n]*--plan-fingerprint "<approval_fingerprint>"/.test(ab) && /That confirmation is the authorisation/.test(ab) && /Never write `status` or any `approved_\*` field yourself/.test(ab));
+    const qa = read("commands/create-dev-qa-notes.md");
+    check("12 the QA handoff approval remains (the ready decision)", qa.includes('scripts/qa-handoff-gate.ts" approve bug:<bug_key>') && /the developer's Yes is the ready decision/i.test(qa));
+    check("13 no command commits before the ready decision", /never creates a git commit/i.test(read("commands/implement-task.md")) && /never creates a git commit/i.test(read("commands/review-code.md")) && qa.indexOf("git commit -m") > qa.indexOf("the developer's Yes is the ready decision"));
     const HOOKS: Record<string, string> = {
       "hooks/require-approval-before-code.json": "37f5f2e5dbe97ccac0f432a7b3eacc6f8595b0d2a60ade3674df0f6ec69db043",
       // hooks/require-approval-before-code.sh: P0.3 changed it on purpose (one approval per Bug Fix Cycle); pinned by edit-approval.test.ts and hooks.test.ts.
@@ -285,9 +289,14 @@ try {
       // 0.8.0 Feature Flow continuity: the feature planning commands end with the Continue step (feature-flow.test.ts pins it) — re-pinned on purpose.
       // Re-pinned for 0.9.6 DEV-16 B2 (2026-12-09): the feature planning commands ask for approval in the chat and record it through the helper, on purpose; planning-approval.test.ts (D3/D4) pins the new steps.
       // Re-pinned for 0.9.6 DEV-41 B2q (2026-12-13), owner-authorised: the three feature planning commands record open questions, read their stage's answers (analyze-feature 6a, dev-design-start 1/2c/5, dev-feature-start 1/3a) and handle questions-blocking, pointing to docs/command-handoff.md § Feature open questions; no Bug Flow step changed. feature-questions.test.ts (K1–K12) pins the new steps.
-      "commands/analyze-feature.md": "ea99db7347aa075dbc2f74e95f44e3ee6d7b0a9304ed5a326911ddfd0454aaee",
-      "commands/dev-design-start.md": "a7d72a99d488016d78ac42b49a5aa466cd75630ad2dda1009877b8a43fe5f64c",
-      "commands/dev-feature-start.md": "567b1d0abf6e859c6b08e4c80af30d37b5ae17707559eb6be8598e99fcf76475",
+      // Re-pinned for 0.9.7 R2 (2026-12-19), owner-approved Feature Flow: first-time drafts are approved together as one planning decision (a native confirmation, no typed name), and the next planning step runs without asking; no Bug Flow step changed. feature-flow.test.ts (R2 set, § 7) pins the new steps.
+      // Re-pinned for 0.9.7 R3 (2026-12-19), owner-authorised: multi-platform features (the lead platform plus `## Platforms in scope`, one architect run per lane, sensitive files, the Security-sensitive marker) and consolidated questions; no Bug Flow step changed. feature-review.test.ts and the R3 prose checks pin them.
+      // Re-pinned for 0.9.7 R4 (2026-12-20), owner-authorised final validation: the Feature Flow tool discipline also forbids inline code (node -e, python -c), after a live run raised one inline-code prompt; no Bug Flow step changed.
+      "commands/analyze-feature.md": "e7bd329f6e75f0ab8b207be6c6ee43a9b2d436cbc57bc69d9f79c10e538646f7",
+      // Re-pinned for 0.9.7 R4 (2026-12-20), owner-authorised final validation: the Feature Flow tool discipline also forbids inline code (node -e, python -c), after a live run raised one inline-code prompt; no Bug Flow step changed.
+      "commands/dev-design-start.md": "e072daeeaffd8e9c6ee5cf04222a5a5922d461c88ffb66c79cef6f03bf5f7c4d",
+      // Re-pinned for 0.9.7 R4 (2026-12-20), owner-authorised final validation: the Feature Flow tool discipline also forbids inline code (node -e, python -c), after a live run raised one inline-code prompt; no Bug Flow step changed.
+      "commands/dev-feature-start.md": "b25451026b4975811d51e285f0ffb03ae8f3fbc1ce5141f0364453cc89601e92",
     };
     for (const [f, h] of Object.entries(FEATURE)) check(`15 ${f} is unchanged`, sha(withoutPreflight(readFileSync(join(REPO_ROOT, f)))) === h);
     const it = read("commands/implement-task.md");
