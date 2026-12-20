@@ -7,13 +7,27 @@ and this plugin adheres to [Semantic Versioning](https://semver.org/). The
 version below is the plugin's own `version` in
 [`plugin.json`](.claude-plugin/plugin.json).
 
-## [Unreleased]
+## [0.9.7] - 2026-12-20
 
-0.9.7 (in progress, not released):
-- **R1:** autonomous Bug Flow, one native confirmation per material decision.
-- **R2:** autonomous Feature Flow — one planning approval, in-scope edits without asking.
-- **R3:** security review and multi-platform integration; feature delivery under advance authorisation.
-- **R4:** final validation — fixes and hardening found by it, listed under R4 below.
+Autonomous execution by default, with a human only for material decisions:
+- **Bug Flow:** routing plus two native decisions, the plan and fix cycle, then the ready decision.
+- **Feature Flow:** one planning decision for the Analysis, Design and plan; in-scope code edits without asking; review, Pre-PR and the QA handoff in one run.
+- **Delivery for both flows:** one commit, a push and a draft PR after the ready decision, authorised in advance. Merge and release stay separate.
+- **Complex integrations:** a lead platform plus `## Platforms in scope`, per-platform tasks, adaptive planning depth, consolidated questions answered under one decision, and a mandatory security review where it applies.
+- **R4 final validation:** real draft PRs, Windows CI including the decision guard, mutation testing (16/16), 0.9.6 → 0.9.7 migration (9/9), and live recovery from a failing test and from Blocking and Major review findings.
+
+### Compatibility
+- **Guardian:** no Guardian change is required. Guardian 0.9.3 still asks on decision calls, on commit and on push, and denies a push to a protected branch.
+  - Its commit and push confirmations still apply at delivery: two prompts.
+  - It doesn't know the newer `feature-questions answer` forms. The plugin's own confirmation covers them, and denies them in modes without a prompt.
+  - The QA handoff that 0.9.7 now commits is already in Guardian's `requiredInPr`.
+- **Migration:** work started or approved under 0.9.6 continues unchanged. Approved planning stays approved, a plan in mid-planning keeps the one-document approval, and 0.9.6 drafts get the one planning decision.
+
+### Known limitations
+- **L1:** fixing review findings in Feature Flow, after every task is complete, raises one code-edit prompt per file, as in 0.9.6. No task scope is in progress. Bug Flow is not affected.
+- **The 8-line final summary** is required by the command text only; the model sometimes exceeds it.
+- **Agent delegation (for evaluation in 0.9.8).** The model sometimes does the planning or implementation itself instead of using the specialised agents, and once stopped after Pre-PR instead of continuing to the QA handoff. Every approval gate, the edit gate, review, readiness and delivery still applied.
+- **With Guardian installed,** delivery adds Guardian's commit and push confirmations. A live run with Guardian loaded needs an inspected repository; the 0.9.7 evidence is R1's live check plus a hook-level replay.
 
 ### Added
 - **`confirm-decision-calls` hook** (`hooks/confirm-decision-calls.sh`, `hooks/lib/decision-call-guard.mjs`; tests `scripts/decision-call-guard.test.ts`).

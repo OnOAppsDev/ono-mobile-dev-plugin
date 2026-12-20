@@ -278,8 +278,8 @@ const SECTIONS = [
   // Existing migration fixtures and templates are byte-identical to before this step.
   const dir = join(HERE, "fixtures/planning-docs");
   const digest = sha(readdirSync(dir).sort().map((f) => `${f}\0${createHash("sha256").update(readFileSync(join(dir, f))).digest("hex")}`).join("\n"));
-  // Re-pinned for the 0.9.6 release (2026-12-17): only the fixtures' migrated_by stamp moved, as it follows PLUGIN_VERSION.
-  check("22 existing migration fixtures are byte-identical", digest === "sha256:e91de14b2eff20a81d36d88d53fa6891c1c7b9a8bf388a57c0f7834a5c9a2efb", digest);
+  // Re-pinned for the 0.9.7 release (2026-12-20): only the fixtures' migrated_by stamp moved, as it follows PLUGIN_VERSION.
+  check("22 existing migration fixtures are byte-identical", digest === "sha256:57ecf2e07a6d5db1ec030d67ba422250d818c07380d258267a8280753432b428", digest);
   // Re-pinned for 0.9.6 DEV-16 B2 (2026-12-09): the four feature templates gained null approval keys and helper-only approval comments, on purpose; planning-approval.test.ts (D6) pins the new content.
   const TEMPLATES: Record<string, string> = {
     "feature-analysis-template.md": "812f9124fdc61b4c7294f8929213926769d1ac7af6ecae39b102032cb02ef5d8",
