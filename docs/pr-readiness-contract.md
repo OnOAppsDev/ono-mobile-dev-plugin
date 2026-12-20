@@ -73,8 +73,8 @@ It **always exits 0** and prints **one JSON object**. It writes nothing — not 
 
 | Work | Required in the pull request |
 |---|---|
-| Feature | the Feature Analysis, Detailed Design, Task Breakdown and Dev Plan (wherever the repository keeps them — resolved from their link fields), and the internal review record `docs/reviews/<feature>/review.md` |
-| Bug | the Bug Report snapshot `docs/bugs/<key>/bug-report.json`, the Bug Fix Plan `docs/bugs/<key>/bug-work-plan.md`, and the internal review record `docs/bugs/<key>/review-c<cycle>.md` |
+| Feature | the Feature Analysis, Detailed Design, Task Breakdown and Dev Plan (wherever the repository keeps them — resolved from their link fields), the internal review record `docs/reviews/<feature>/review.md`, and, once it exists, the QA handoff (`qa_handoff_link`, by default `docs/qa/<feature>-qa-handoff.md`; 0.9.7 R1-F5) |
+| Bug | the Bug Report snapshot `docs/bugs/<key>/bug-report.json`, the Bug Fix Plan `docs/bugs/<key>/bug-work-plan.md`, the internal review record `docs/bugs/<key>/review-c<cycle>.md`, and, once it exists, the QA handoff `docs/qa/bug-<key>-qa-handoff.md` (0.9.7 R1-F5) |
 
 Acceptance criteria live in the Task Breakdown (feature) and the Bug Fix Plan (bug), and are listed in the pull request description. External references — Figma, a hosted specification, a tracker — are **references**, never copied into the repository. Not required, and not judged, by this contract: the task-state store (`docs/tasks/**`, committed under the existing task-state contract), cycle approvals, and atomic-write `*.tmp` files. Pre-PR output is never in the repository: it lives in the plugin's data directory.
 

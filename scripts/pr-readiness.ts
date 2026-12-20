@@ -40,6 +40,8 @@ import { readDisposition, dispositionPath, committedBlobs } from "./bug-disposit
 import { snapshotRel } from "./work-approval.ts";
 import { readSnapshot } from "./bug-evidence.ts";
 import { bugWorkPlanPath } from "./bug-work-plan.ts";
+import { handoffPathFor } from "./qa-handoff-gate.ts";
+import { defaultHandoffPath } from "./feature-qa-handoff.ts";
 import { bugKeyOf, BUG_WORK_ID } from "./task-state.ts";
 import { verifyPrePr, resolveDataDir, workState } from "./pre-pr.ts";
 import { buildMetadata, parseRemote, type DocStatus, type RequiredDoc } from "./pr-metadata.ts";
@@ -222,6 +224,10 @@ function evaluate(root: string, work: string, base: string | null, data: string 
       }
     }
     need("internal-review", "Internal review", review.record_path);
+    // 0.9.7 R1-F5 (owner decision): the QA handoff travels with the pull request so QA receives it.
+    // Required once it exists; before that, the ready decision (feature-qa-handoff.ts) is what gates delivery.
+    const qaRel = docs.tb?.fm.qa_handoff_link || defaultHandoffPath(f);
+    if (existsSync(join(root, qaRel))) need("qa-handoff", "QA handoff", qaRel);
   } else {
     const key = w.id;
     reviewCmd = nextCommand("review-code", `--bug ${key}`);
@@ -258,6 +264,8 @@ function evaluate(root: string, work: string, base: string | null, data: string 
     const snapRel = fpNow === null ? null : snapshotRel(key, fpNow);
     if (snapRel !== null && existsSync(join(root, snapRel))) need("approved-snapshot", "Approved plan snapshot", snapRel);
     need("internal-review", "Internal review", review.record_path);
+    // 0.9.7 R1-F5 (owner decision): the bug's QA handoff travels with the pull request once it exists.
+    if (existsSync(join(root, handoffPathFor(key)))) need("qa-handoff", "QA handoff", handoffPathFor(key));
     const state = readState(root, key);
     acceptance = Object.entries((state?.tasks ?? {}) as Record<string, any>).flatMap(([id, t]) => (t.acceptanceCriteria ?? []).map((c: any) => ({ task: id, criterion: String(c.criterion ?? "") })));
     // The bug review record's own reader (bug-review.ts) — one parser for its findings.

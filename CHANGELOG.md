@@ -78,10 +78,15 @@ version below is the plugin's own `version` in
   - The checklist is the result. The one-page PDF is built when Python and a Chromium browser are available; otherwise `/pre-pr` records the checklist without `--pdf` (`pdf: "unavailable"`, with its notices) and never stops.
   - A lost PDF leaves the Pre-PR `fresh`. A PDF that is given must still be a valid one-page PDF.
   - `PRE_PR_PDF_MISSING` is no longer produced; the code stays reserved for existing consumers.
+- **The QA handoff is part of the pull request** (R1-F5, owner decision). Once it exists, `pr-readiness` lists the bug's or feature's QA handoff among the required documents, so delivery commits it and QA receives it. It is the same file Platform Guardian already lists as `requiredInPr`. Verification records and task state stay out.
+- **The final report has a fixed line template** (R1-F3): `PR`, `Changed`, `Tests`, `Review`, `Not verified`, `Next`, within 8 lines.
+- **Tool discipline** forbids inline code (`node -e`, `python -c`, an interpreter heredoc) in the Feature Flow commands and in the bug subagents, after live runs raised inline-code prompts. Files are changed with Write and Edit.
+- **The feature ready decision's prompt** names what it authorises (the commit, the push and the draft PR).
 
 #### Fixed
 - **Windows: the one planning decision** (`approvePlanningSet`) resolves the repository with the native real path. An 8.3 short path such as `C:\Users\RUNNER~1\…` was refused as "not inside the repository". Found by the Windows CI job.
 - **Windows: the decision guard** recognises the plugin path in Git Bash form (`/c/Users/…`) and with a lower-case drive letter.
+- **Windows: the decision hook script** finds its directory from a backslash-only path. Before, it fell back to its fail-closed `ask`, even for routine calls.
 
 #### Security
 - **No prompt, no decision** (R1-F6): in `bypassPermissions` and `dontAsk` modes, where Claude Code shows no confirmation prompt, a decision call is denied, as Platform Guardian does. The routine helpers and the delivery rule are unchanged. The permission modes are documented in `docs/command-handoff.md`.

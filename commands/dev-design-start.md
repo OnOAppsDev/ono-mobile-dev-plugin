@@ -5,7 +5,7 @@ argument-hint: [feature-name]
 
 **Node.js preflight — first, before any plugin script.** Run `node "${CLAUDE_PLUGIN_ROOT}/scripts/node-preflight.mjs"`. If it exits non-zero, stop: show the developer its `message` verbatim and run nothing else — this command's helper scripts cannot run on that Node.js (README § Requirements).
 
-**Tool discipline** (`docs/command-handoff.md` § Autonomous Feature Flow): write documents with the Write tool and read files with Read, Grep and Glob; run each helper call as its own Bash command in its simple form — never a heredoc, a shell variable, `| head` or a second command — so the flow raises no needless prompt. Subagent prompts carry the same rule.
+**Tool discipline** (`docs/command-handoff.md` § Autonomous Feature Flow): write documents with the Write tool and read files with Read, Grep and Glob; run each helper call as its own Bash command in its simple form — never a heredoc, a shell variable, `| head` or a second command, and never inline code (`node -e`, `python -c`): reason from the code, or run the repository's own tests — so the flow raises no needless prompt. Subagent prompts carry the same rule.
 
 Turn an approved feature analysis into a Detailed Design (DD).
 
