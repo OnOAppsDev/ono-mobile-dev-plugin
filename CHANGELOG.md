@@ -7,9 +7,28 @@ and this plugin adheres to [Semantic Versioning](https://semver.org/). The
 version below is the plugin's own `version` in
 [`plugin.json`](.claude-plugin/plugin.json).
 
-## [Unreleased]
+## [0.9.8] - 2026-12-21
 
-0.9.8 (in progress, not released): **Security Hardening and Guardian Compatibility.** It came from Guardian 0.9.4's review of 0.9.7 (OnO-platform-guardian PR #74). No workflow, approval or prompt changes on the normal path.
+**Security Hardening and Guardian Compatibility.** These are the fixes from Guardian 0.9.4's review of 0.9.7 (OnO-platform-guardian PR #74), plus independent merge and release approval. Workflows, approvals and prompts on the normal path are unchanged.
+
+**Validation:**
+- Strict: 70 suites, 7,876 assertions.
+- Mutation: 27/27.
+- Migration from 0.9.7: 9/9.
+- An independent adversarial review, with all findings fixed.
+- CI: 8/8, Windows included.
+- A live macOS check with Guardian 0.9.4 (Tom's checklist): steps 1, 2, 4, 5 and 6 pass; step 3 is partial (RC-F1); step 7 (Windows live) is pending.
+
+### Known limitations
+- **RC-F1 (scheduled for 0.9.9).** The pre-authorised delivery commit is exactly `git commit -m "<message>"`, parsed strictly. A message with an escaped character (`\$`) or a second `-m` (for example a `Co-Authored-By` trailer) falls outside it, so with Guardian 0.9.4 active the commit is asked once. Security is unaffected.
+- **Merge and release coverage** is listed above; scripts, aliases made beforehand and other programs' HTTP calls are not covered.
+- **Windows live validation** is pending on a Windows machine (checklist in the release notes); Windows CI is green.
+- **Model behaviour observed in live runs**, enforced by the guard, not caused by it:
+  - inline-code commands (`node -e`, piped shell);
+  - subagents writing scratch or repro files;
+  - a chat "Do you approve?" before the native decision call.
+
+  Each raised the guard's normal confirmation; none bypassed it.
 
 ### Security
 - **P0-1 — decision helpers in any letter case.** On a case-insensitive disk (macOS, Windows), `scripts/Work-Approval.ts` runs the real helper, but 0.9.7's guard gave it no decision.
