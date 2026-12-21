@@ -7,6 +7,56 @@ and this plugin adheres to [Semantic Versioning](https://semver.org/). The
 version below is the plugin's own `version` in
 [`plugin.json`](.claude-plugin/plugin.json).
 
+## [Unreleased]
+
+0.9.8 (in progress, not released): **Security Hardening and Guardian Compatibility.** It came from Guardian 0.9.4's review of 0.9.7 (OnO-platform-guardian PR #74). No workflow, approval or prompt changes on the normal path.
+
+### Security
+- **P0-1 — decision helpers in any letter case.** On a case-insensitive disk (macOS, Windows), `scripts/Work-Approval.ts` runs the real helper, but 0.9.7's guard gave it no decision.
+  - Detection is now case-insensitive.
+  - Only the exact lower-case helper name and verb are asked; any other spelling of a decision helper is **denied**, naming the canonical form.
+  - On macOS and Windows the plugin root is compared case-folded, so a legitimate call is never denied for how its root is written.
+  - No new command becomes approvable.
+- **P0-2 — the push is judged by its effective destination.** In 0.9.7 the authorised `git push [-u] origin <branch>` could land on `main` through `remote.origin.push` (`refs/heads/<b>:refs/heads/main`) or `push.default=upstream` with an upstream of `main`, or on another repository through a `pushurl`.
+  - Every `git push` is now resolved offline from git configuration.
+  - **Refused (fail closed):**
+    - a protected destination: `main`, `master` or `.platform-guardian.json` `centralBranch`, compared case-insensitively;
+    - a configured push refspec;
+    - an upstream mapping to another branch;
+    - a push URL to another repository;
+    - a mirror;
+    - a `pushInsteadOf` rewrite;
+    - inline `-c` or environment push settings;
+    - `--all`, `--mirror`, `--prune` or a pattern refspec;
+    - a push that can't be read exactly;
+    - a remote that isn't configured.
+  - A safe push outside the advance authorisation gets Claude Code's normal confirmation. The delivery itself is unchanged.
+- **Merge and release keep their own approval (D9),** with or without Guardian. They are asked, and denied where no prompt can show.
+  - **Covered:**
+    - `gh pr merge` / `glab mr merge`;
+    - `gh` / `glab release create|delete|edit|upload`;
+    - `gh alias set|import`;
+    - the GitHub / Bitbucket / GitLab merge and release endpoints through `gh api`, `curl`, `wget` or `http`, and GraphQL `mergePullRequest`.
+  - **Not covered, and stated:**
+    - scripts or aliases made beforehand;
+    - other programs' HTTP calls;
+    - a local `git merge`, though its push to a protected branch is refused.
+
+- **Independent review hardening.**
+  - Detection now reads the command as the shell does (quotes and escapes removed, continued lines joined, any `git` path), so a split name, a backslash, a line break or a glob can't hide a push, a decision helper or a merge.
+  - Repository identity includes the host.
+  - Every `url.*.insteadOf` and `pushInsteadOf` rewrite is resolved, a remote with several URLs is refused, and `heads/<name>` refspecs are normalised.
+  - Any inline `-c` on a push, and a variable in its arguments, is refused.
+  - Read-only pipes that mention `push` (`git log | grep push`) stay undecided.
+
+### Compatibility
+- **Guardian 0.9.4 contract kept and pinned:**
+  - the guard's module path, `hook <root>` interface and output format;
+  - the reason prefix "Delivery authorised in advance".
+- **Delivery check bounded:** at most 200 task-state files, only those naming the branch, with 10-second helper timeouts, so it answers within Guardian's 25-second budget.
+- **Documentation:** `docs/guardian-integration.md` § 12 covers 0.9.7 and 0.9.8, and the QA-handoff instructions now say Guardian 0.9.4+ adds no prompt for the authorised delivery (older Guardian asks once each).
+- **Guardian's `tests/dev-plugin-integration.sh`:** 33 of 35 against 0.9.8. The two differences are stricter Dev behaviour: a mis-spelled helper is denied by the plugin, and its fixture has no `origin`, so the push is unresolvable.
+
 ## [0.9.7] - 2026-12-20
 
 Autonomous execution by default, with a human only for material decisions:
