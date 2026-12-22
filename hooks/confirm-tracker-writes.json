@@ -1,0 +1,16 @@
+{
+  "description": "One native confirmation per Jira / Atlassian write (0.9.9): asks with the operation, target and full payload; denies writes to projects the repository has not authorised, unconfigured transitions, payloads with secrets or local paths, and any write where no prompt can show. Reads get no decision.",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "mcp__.*([Aa]tlassian|[Jj]ira|[Cc]onfluence).*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/confirm-tracker-writes.sh\""
+          }
+        ]
+      }
+    ]
+  }
+}

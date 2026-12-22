@@ -236,7 +236,7 @@ part is listed separately and is a **release** requirement, not an implementatio
 **Delivery authorised in advance (0.9.7).**
 - After a current ready decision, exactly these forms are allowed:
   - `git add -- <paths>`;
-  - `git commit -m "<message>"`;
+  - `git commit -m "<message>"`, with more `-m "<paragraph>"` allowed since 0.9.9 (RC-F1). Inside double quotes `\$`, `` \` ``, `\"` and `\\` are read as the literal characters bash passes; an unescaped `$`, a substitution or any other option is never part of the delivery;
   - `git push [-u] origin <current branch>`;
   - `gh pr create --draft …`.
 - The reason always starts **"Delivery authorised in advance"**.
@@ -271,6 +271,16 @@ part is listed separately and is a **release** requirement, not an implementatio
   - For a decision call, Guardian adds nothing when this guard answers `ask` or `deny`.
   - For delivery, Guardian adds nothing when this guard answers `allow` with the reason prefix "Delivery authorised in advance", after Guardian's own refusals.
 - **Timing:** the guard answers within Guardian's 25-second budget. Since 0.9.8, `readyState` reads at most 200 task-state files, only those naming the branch, with 10-second helper timeouts.
+
+**0.9.9 additions (no Guardian change required).**
+- **RC-F1:** the pre-authorised commit is `git commit -m <message> [-m <paragraph>]…`. Inside double quotes `\$`, `` \` ``, `\"` and `\\` are literal; an unescaped `$`, a substitution or any other option is never allowed. With Guardian 0.9.4, a commit with a `$` in its message or a `Co-Authored-By` trailer now gets no second prompt.
+- **Jira writes:** a separate hook, `hooks/confirm-tracker-writes.json` → `hooks/lib/tracker-write-guard.mjs`, on `mcp__*atlassian|jira|confluence*` tools.
+  - Every write is asked with the full payload and its sha256.
+  - Denied: bypass/dontAsk, a project not in `.platform-guardian.json` `jira.projects`, a project that can't be determined, an unconfigured transition, a secret or a local path, a payload too long to show.
+  - Reads get no decision.
+  - Jira writes from the shell (REST API, acli) are denied by the decision guard.
+  - The decision guard's contract above is unchanged.
+- **New records** live under `docs/bugs/**` and `docs/reviews/**`, which Guardian's commit allowlist already covers: `plan-premises.json`, `clarification.json`, `discoveries.json`.
 
 **Older Guardian (0.9.3 and earlier).**
 - It asks on its known decision helpers, and on every commit and push, as before. Claude Code merges simultaneous asks into one dialog, so there are two prompts at delivery.

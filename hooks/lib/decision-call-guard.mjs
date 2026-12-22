@@ -58,8 +58,10 @@ const WHAT = {
 const slash = (x) => x.replace(/\\/g, "/").replace(/^\/([A-Za-z])\//, "$1:/").replace(/^([a-z]):\//, (_, d) => `${d.toUpperCase()}:/`);
 
 /** Shell words of a command, or null when it holds anything but plain words, quotes and one `&&`. */
-export function words(cmd, tolerant = false) {
+export function words(cmd, tolerant = false, escapes = false) {
   // tolerant (routine calls only): also `;` and plain parameter expansions ($NAME, ${NAME}, $?).
+  // escapes (0.9.9 RC-F1: delivery and push reading only, never a decision call): inside double quotes,
+  // \$ \` \" \\ are the literal characters bash passes. A backslash-newline is still refused.
   const EXP = /^\$(\?|[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\})/;
   const out = [];
   let cur = null, i = 0;
@@ -79,7 +81,11 @@ export function words(cmd, tolerant = false) {
         if (cmd[j] === "`") return null;
         // bash keeps a backslash literal inside double quotes unless it escapes $ ` " \\ or a newline
         // (Windows paths); an escaping backslash is refused.
-        if (cmd[j] === "\\") { if ('$`"\\\n'.includes(cmd[j + 1] ?? "")) return null; s += "\\"; continue; }
+        if (cmd[j] === "\\") {
+          if (escapes && '$`"\\'.includes(cmd[j + 1] ?? "")) { s += cmd[j + 1]; j++; continue; }
+          if ('$`"\\\n'.includes(cmd[j + 1] ?? "")) return null;
+          s += "\\"; continue;
+        }
         if (cmd[j] === "$") {
           if (cmd.startsWith("${CLAUDE_PLUGIN_ROOT}", j)) { s += "${CLAUDE_PLUGIN_ROOT}"; j += 20; continue; }
           const m = tolerant ? EXP.exec(cmd.slice(j)) : null;
@@ -208,6 +214,33 @@ export function answersBatch(call, cwd) {
   }
 }
 
+/**
+ * 0.9.9 (FR-A5, C3): for a bug plan or fix-cycle decision, the expected result and where it comes from,
+ * read from the bug's canonical evidence snapshot — display only; the helpers enforce EXPECTED_UNRESOLVED.
+ */
+export function expectedLines(call, cwd) {
+  try {
+    const { readFileSync } = process.getBuiltinModule("fs");
+    const { resolve, join } = process.getBuiltinModule("path");
+    const { f, pos } = flagsOf(call.args);
+    const base = call.cwd ?? cwd ?? process.cwd();
+    let root = null, key = null;
+    if (call.script === "edit-approval" && call.verb === "approve" && /^bug:/.test(pos[0] ?? "")) { key = pos[0].slice(4); root = resolve(base, f.root ? f.root[f.root.length - 1] : "."); }
+    const m = call.script === "work-approval" && call.verb === "approve" ? /^(.*?)[\\/]?docs[\\/]bugs[\\/]([^\\/]+)[\\/]bug-work-plan\.md$/.exec(pos[0] ?? "") : null;
+    if (m) { key = m[2]; root = resolve(base, m[1] || "."); }
+    if (!key || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(key)) return [];
+    let ev;
+    try { ev = JSON.parse(readFileSync(join(root, "docs", "bugs", key, "bug-report.json"), "utf-8"))?.evidence; } catch { return [`Expected: NOT VERIFIED — no evidence snapshot (docs/bugs/${key}/bug-report.json), so where the expected result comes from is unknown; approve only if you know the expected behaviour`]; }
+    const flat = (v) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, 300);
+    const basis = typeof ev?.expected_basis === "string" ? ev.expected_basis : "legacy";
+    const src = ev?.expected_source ? ` — ${flat(ev.expected_source)}` : "";
+    if (basis === "unknown" || basis === "ambiguous") return [`Expected: [unknown] (basis: ${basis}${src}) — this can't be approved until QA or the owner states it`];
+    return [`Expected: ${flat(ev?.expected)} (basis: ${basis === "legacy" ? "legacy — provenance not recorded" : `${basis}${src}`})`];
+  } catch {
+    return [];
+  }
+}
+
 function summary(call, extra = []) {
   const { f, pos } = flagsOf(call.args);
   const one = (k) => (f[k] ? f[k][f[k].length - 1] : "");
@@ -244,14 +277,15 @@ const SAFE_PATH = /^[A-Za-z0-9_./@+,=:-][A-Za-z0-9_./@+,=: -]*$/;
 
 /** The delivery step a command is, in its one allowed form, or null. */
 export function deliveryForm(cmd) {
-  const w = words(cmd.trim());
+  const w = words(cmd.trim(), false, true);
   if (!w || !w.length) return null;
   let k = 0, cwd = null;
   if (w[0] === "cd" && typeof w[1] === "string" && w[2]?.op === "&&") { cwd = w[1]; k = 3; }
   const r = w.slice(k);
   if (r.some((x) => typeof x !== "string")) return null;
   if (r[0] === "git" && r[1] === "add" && r[2] === "--" && r.length > 3 && r.slice(3).every((p) => SAFE_PATH.test(p) && p !== "." && !p.startsWith("-") && !p.split("/").includes(".."))) return { step: "add", cwd, paths: r.slice(3) };
-  if (r[0] === "git" && r[1] === "commit" && r[2] === "-m" && r.length === 4 && r[3].trim() !== "") return { step: "commit", cwd };
+  // 0.9.9 RC-F1: one or more -m <message> (a body, a Co-Authored-By trailer); nothing else.
+  if (r[0] === "git" && r[1] === "commit" && r.length >= 4 && r.length % 2 === 0 && r.slice(2).every((x, i) => (i % 2 === 0 ? x === "-m" : x.trim() !== ""))) return { step: "commit", cwd };
   if (r[0] === "git" && r[1] === "push" && ((r[2] === "-u" && r[3] === "origin" && r.length === 5) || (r[2] === "origin" && r.length === 4))) {
     const branch = r[r.length - 1];
     if (!/^[A-Za-z0-9._/-]+$/.test(branch) || branch.includes(":") || PROTECTED.has(branch)) return null;
@@ -379,7 +413,7 @@ export function gitPushes(cmd, cwd) {
   if (typeof cmd !== "string") return null;
   const flat = flatten(cmd), flatP = flattenPath(cmd);
   if (!PUSH_HINT.test(flat) && !PUSH_HINT.test(flatP)) return null;
-  const w = words(cmd.trim().replace(OUTPUT_FILTERS, ""), true);
+  const w = words(cmd.trim().replace(OUTPUT_FILTERS, ""), true, true);
   const { resolve } = process.getBuiltinModule("path");
   if (!w) return pushAtCommandPosition(flat) || pushAtCommandPosition(flatP) ? { unresolved: "the command can't be read exactly (a wrapper, substitution, pipe, line break or escape)" } : null;
   const segs = [[]];
@@ -536,6 +570,31 @@ export function mergeOrRelease(cmd) {
   return null;
 }
 
+/* ---- 0.9.9 (FR-S3, D7): a Jira write from the shell can't be checked ----------------------------
+ * Jira writes go through the Atlassian MCP tools, where hooks/lib/tracker-write-guard.mjs checks the
+ * project's authorisation, the transition and the payload and shows it in full. A write through the
+ * Jira REST API (curl, wget, http, gh api) or acli can't be checked that way, so it is denied. */
+const JIRA_REST = /((atlassian\.net|jira\.[a-z0-9.-]+)\S*\/rest\/(api\/(2|3|latest)|agile\/[0-9.]+|servicedeskapi)\/|api\.atlassian\.com\/ex\/(jira|confluence)\/)/i;
+const SHELL_WRITE_FLAGS = /(^| )(-X|--method|--request)[ =]*(PUT|POST|PATCH|DELETE)\b|(^| )(-d|--data[a-z-]*|--json|-F|--form|-f|--field|--raw-field|--input|-T|--upload-file|--post-data|--post-file|--body-data|--body-file|--method=(PUT|POST|PATCH|DELETE))\b|(^| )(PUT|POST|PATCH|DELETE)( |$)/i;
+/** Review 0.9.9: judged per command (after a separator), never on text that only mentions acli or a URL. */
+export function jiraShellWrite(cmd) {
+  for (const flat of [flatten(cmd), flattenPath(cmd)]) {
+    for (const chunk of flat.split(/[;&|()`\n]|\$\(/)) {
+      let w = chunk.trim().split(/\s+/).filter(Boolean);
+      while (w.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(w[0]) || WRAPPERS.test(w[0]))) w.shift();
+      const head = (w[0] ?? "").replace(/^.*[\\/]/, "").replace(/\.exe$/i, "").toLowerCase();
+      const c = w.join(" ");
+      if (head === "acli" && /\bjira\b/i.test(c) && /\b(create|edit|update|transition|comment|delete|assign|link|clone|archive|move)\b/i.test(c)) return "A Jira write through acli";
+      const client = ["curl", "wget", "http", "https", "xh"].includes(head) || (head === "gh" && (w[1] ?? "").toLowerCase() === "api");
+      if (!client || !JIRA_REST.test(c)) continue;
+      const write = SHELL_WRITE_FLAGS.test(c);
+      const getOnly = /(^| )(-G|--get)( |$)/.test(c) && !/(-X|--method|--request)[ =]*(PUT|POST|PATCH|DELETE)\b/i.test(c);
+      if (write && !getOnly) return "A Jira write through the REST API";
+    }
+  }
+  return null;
+}
+
 const NO_PROMPT_MODES = new Set(["bypassPermissions", "dontAsk"]);
 const APPROVER = /^[A-Za-z0-9][A-Za-z0-9 ._@+-]{0,99}$/;
 const PLACEHOLDERS = new Set(["null", "none", "n/a", "na", "tbd", "todo", "true", "false", "yes", "no"]);
@@ -549,6 +608,9 @@ export function decide(cmd, root, ctx = {}) {
     if (NO_PROMPT_MODES.has(ctx.mode)) return { decision: "deny", reason: `${mr} is a separate decision only the developer makes, and permission mode ${ctx.mode} shows no confirmation prompt — nothing was run. Switch to the default or auto mode (Shift+Tab) if you want it.` };
     return { decision: "ask", reason: `${mr} — a separate decision. It is never part of the delivery authorised in advance (commit, push, draft PR). Approve only if you asked for exactly this.` };
   }
+  // 0.9.9 (FR-S3): a Jira write from the shell bypasses the tracker guard's checks — refused.
+  const jw = jiraShellWrite(cmd);
+  if (jw) return { decision: "deny", reason: `${jw} can't be checked by the Dev Plugin — the project's authorisation, the workflow transition and the full payload are checked only for the Atlassian MCP tools (createJiraIssue, addCommentToJiraIssue, editJiraIssue, transitionJiraIssue). Nothing was sent. Use those tools, or make the change in Jira yourself.` };
   // 0.9.8 (P0-2): every push is judged by its effective destination before anything else.
   const pv = pushVerdict(cmd, ctx.cwd ?? process.cwd());
   if (pv?.deny) return { decision: "deny", reason: pv.reason };
@@ -584,7 +646,7 @@ export function decide(cmd, root, ctx = {}) {
       if (!b.ok) return { decision: "deny", reason: `${b.why} — nothing was asked or recorded. Write the answers file again (a JSON array of { id, expect, answer, impact }), pass --expect with its sha256, and make the call again.` };
       return { decision: "ask", reason: summary(call, b.lines) };
     }
-    return { decision: "ask", reason: summary(call) };
+    return { decision: "ask", reason: summary(call, expectedLines(call, ctx.cwd)) };
   }
   if (call) {
     return { decision: "allow", reason: `Ono Dev Plugin routine helper (${call.script} ${call.verb}): reads or records the plugin's own state; never a human decision.` };

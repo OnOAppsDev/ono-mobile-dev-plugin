@@ -52,7 +52,7 @@ const PLAN = PLAN_FIXTURE.replace("| T1 | S | T1's test passes; existing totals 
 const MAIN = "app/src/main/java/com/acme/checkout/CheckoutTotals.kt";
 const TEST = "app/src/test/java/com/acme/checkout/CheckoutTotalsTest.kt";
 const CMD = "./gradlew test --tests CheckoutTotalsTest";
-const EVIDENCE = { title: "Checkout total ignores coupon", steps: ["Add an item to the cart", "Apply coupon SAVE10", "Open checkout"], expected: "Total shows the 10% discount", actual: "Total shows the full price" };
+const EVIDENCE = { title: "Checkout total ignores coupon", steps: ["Add an item to the cart", "Apply coupon SAVE10", "Open checkout"], expected: "Total shows the 10% discount", actual: "Total shows the full price", expected_basis: "stated", expected_source: "Expected result", source_text: "Expected result: Total shows the 10% discount" };
 
 const TMP = realpathSync(mkdtempSync(join(tmpdir(), "qa-handoff-")));
 let n = 0;
@@ -382,16 +382,18 @@ try {
     const split = body.indexOf("\n## Bug handoff");
     // 2026-12-19, 0.9.7 R4 — re-pinned on purpose (owner-authorised final validation, R1-F3): the 8-line report gets a fixed line template (PR, Changed, Tests, Review, Not verified, Next) after a live run ended with ~25 lines; 2026-12-20: at most two `Note:` lines, 8 lines in total, after a run appended a notes block; nothing else changed.
     // 2026-12-21, 0.9.8 security release (owner-approved): the Guardian sentence at delivery now says 0.9.4+ adds no prompt and older Guardian asks once each, and names the push-destination refusal (docs/guardian-integration.md § 12); nothing else changed.
-    check("1 the feature command body is byte-identical, first", sha(body.slice(0, split)) === "e27000b9c23c6244643a6fc1af8f8037597bd0794fe8f833c6d4103ac29d9c75");
+    // 2026-12-22, 0.9.9 RC-F1 (owner-approved scope) — re-pinned on purpose: step 11's commit allows more -m paragraphs (a Co-Authored-By trailer) and a literal \$; nothing else changed.
+    check("1 the feature command body is byte-identical, first", sha(body.slice(0, split)) === "e21332827ec232accf02b9e043f97e5c9ca56215f61dc77fb921728255a19bd3", sha(body.slice(0, split)));
     const bug = body.slice(split);
     // 2026-12-16, 0.9.6 DEV-44 — the bug section gains exactly one paragraph, the decision-call rule (bug-decision-calls.test.ts RULE,
     // pinned there verbatim); without it the section is still its pre-B4b content byte for byte.
+    // 2026-12-22, 0.9.9 RC-F1 (owner-approved scope) — re-pinned on purpose: step 6's commit allows more -m paragraphs and a literal \$; nothing else changed.
     // 2026-12-21, 0.9.8 — re-pinned on purpose: step 6's Guardian sentence (0.9.4+ adds no prompt; older asks once each; push-destination refusal); nothing else changed.
     // 2026-12-19, 0.9.7 R4 — re-pinned on purpose (R1-F3): step 7's 8-line report gets the same fixed line template (2026-12-20: with at most two `Note:` lines, 8 in total); nothing else changed.
     // 2026-12-18, 0.9.7 R1 — re-pinned on purpose (owner-approved: one native confirmation per decision, autonomous Bug Flow):
     // steps 4–7 present the ready decision, make the decision call at once (no chat question, --by the git identity), then deliver
     // (one commit, push, draft PR) as authorised in advance. Pinned below by "R1 …" checks; the DEV-44 rule is unchanged.
-    check("1 the bug section is byte-identical to its 0.9.7 R1 content, apart from the DEV-44 decision-call rule", bug.includes(`\n${DECISION_RULE}\n`) && sha(bug.replace(`\n${DECISION_RULE}\n`, "")) === "c84eb93f088dd5978a772288d76428188490d49f769bf2932f04ffa95e0d7171", sha(bug.replace(`\n${DECISION_RULE}\n`, "")));
+    check("1 the bug section is byte-identical to its 0.9.7 R1 content, apart from the DEV-44 decision-call rule", bug.includes(`\n${DECISION_RULE}\n`) && sha(bug.replace(`\n${DECISION_RULE}\n`, "")) === "7f4a3684b4b5d5d320ec799fe4b9be78bd1faade11a3c5aaa8fc77504aae0e5e", sha(bug.replace(`\n${DECISION_RULE}\n`, "")));
     check("1 the bug section applies only to bug:<bug_key>", /^\n## Bug handoff \(`bug:<bug_key>`\)\n/.test(bug) && /Without a `bug:` prefix, nothing in this section applies/.test(bug));
     check("argument-hint documents the bug form", /^argument-hint: .*bug:<bug_key>/m.test(cmd));
     for (const s of ['scripts/qa-handoff-gate.ts" check bug:<bug_key>', 'scripts/qa-handoff-gate.ts" generate bug:<bug_key>', 'scripts/qa-handoff-gate.ts" approve bug:<bug_key>']) check(`the bug section runs ${s.split('" ')[1].split(" ")[0]}`, bug.includes(s));
@@ -409,7 +411,8 @@ try {
     check("the template has no feature fields", !/^(feature|dd_link|task_breakdown_link):/m.test(tpl) && /^work_type: bug/m.test(tpl));
     const PINNED: Record<string, string> = {
       // 2026-12-16, 0.9.6 DEV-16 B4b — re-pinned on purpose: the status comment says ready-for-qa comes only from the handoff approval; sections unchanged.
-      "templates/qa-handoff-template.md": "69156fc68e29f95114e1122ff17678f4e4494f6c1cf72ba3e858e00a0f339de2",
+      // 2026-12-22, 0.9.9 — re-pinned on purpose (FR-B7, owner-approved scope): Known Limitations' guidance also lists other bugs found during this work (discoveries.ts); every other line is unchanged (discoveries.test.ts).
+      "templates/qa-handoff-template.md": "57dfa06a02681e497e0997b36120ef55977e2bd05fd379f7a7f98310a7da8e16",
       // 2026-12-16, 0.9.6 DEV-16 B4b — re-pinned on purpose: QA-FILE-1 says ready-for-qa comes only from the approval.
       "standards/shared/qa-handoff.md": "0fbbf517e0c2765138e6c155614f116a66184e85f1d01905b2bfeaf5fe5018bb",
       "skills/mobile-testing-and-qa-handoff/SKILL.md": "7d69cad27d8b143750966c717b8220b92a5acc0372c73b149414821362b38448",

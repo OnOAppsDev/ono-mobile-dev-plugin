@@ -48,6 +48,7 @@ import { buildMetadata, parseRemote, type DocStatus, type RequiredDoc } from "./
 import { readFrontmatter } from "./task-resume.ts";
 import { PLUGIN_NAME, nextCommand, type NextCommand } from "./next-command.ts";
 import { writeStdout } from "./write-output.ts";
+import { discoveriesPath, discoveryLines } from "./discoveries.ts";
 
 export const CONTRACT = "ono-pr-readiness";
 export const SUPPORTED_VERSIONS = [1];
@@ -274,6 +275,10 @@ function evaluate(root: string, work: string, base: string | null, data: string 
     majors = (parsed?.findings ?? []).filter((f) => f.severity === "major").map((f) => ({ path: f.path, line: f.line, rule: f.rule, description: f.description }));
   }
 
+  // 0.9.9 (FR-B7): the record of other bugs found during this work travels with the PR once it exists.
+  const discRel = discoveriesPath(work);
+  if (discRel !== null && existsSync(join(root, discRel))) need("discoveries", "Related issues found during this work", discRel);
+
   // The internal review.
   if (review.status === "missing") blockers.push({ code: "REVIEW_MISSING", message: "no internal code review is recorded", next_command: reviewCmd });
   else if (review.status !== "fresh") blockers.push({ code: "REVIEW_STALE", message: `the internal review is ${review.status}: ${(review.reasons ?? []).map((r: any) => r.code).join(", ")}`, next_command: reviewCmd });
@@ -308,6 +313,7 @@ function evaluate(root: string, work: string, base: string | null, data: string 
     designVerification: w.type === "feature" ? (review.design_verification ?? null) : null,
     acceptance, review: { status: review.status, counts: review.counts, ui_conformance: review.ui_conformance, majors },
     prePr: { status: pp.status, must: pp.counts?.must ?? null, should: pp.counts?.should ?? null }, statusOf,
+    discoveries: discoveryLines(root, work),
   });
   for (const x of md.warnings) if (!warnings.some((y) => y.code === x.code && y.message === x.message)) warnings.push(x);
 

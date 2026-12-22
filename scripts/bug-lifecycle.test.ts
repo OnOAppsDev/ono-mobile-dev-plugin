@@ -844,7 +844,7 @@ try {
     check("QA-5 unavailable QA state with verified evidence is partial context: allowed with a warning, exactly as the contract and 0.9.4's gate", g.ok === true && g.context_level === "partial" && part.status === "written", JSON.stringify([g.context_level, part.status]));
     // No QA at all: a dev-testing bug — no QA repository, no QA Plugin needed.
     const rep = join(TMP, "dev-report.json");
-    writeFileSync(rep, JSON.stringify({ title: "Badge count is stale", steps: ["Apply SAVE10", "Open the cart"], expected: "Badge shows 1", actual: "Badge shows 0" }));
+    writeFileSync(rep, JSON.stringify({ title: "Badge count is stale", steps: ["Apply SAVE10", "Open the cart"], expected: "Badge shows 1", actual: "Badge shows 0", expected_basis: "stated", expected_source: "Expected result", source_text: "Expected: Badge shows 1" }));
     const itDev = normalizeBug({ ...JSON.parse(readFileSync(rep, "utf-8")), origin: "dev-testing" }, { source: "report-file", path: rep });
     const keyDev = itDev.identity.bug_key as string;
     const rd = qaRepo(keyDev, itDev);

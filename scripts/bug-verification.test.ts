@@ -25,6 +25,7 @@ import { reproductionEvidence, reviewContext, writeReviewRecord } from "./bug-re
 import { handoffCheck, generateHandoff } from "./qa-handoff-gate.ts";
 import { bugWorkStatus } from "./bug-implementation.ts";
 import { PLUGIN_NAME } from "./next-command.ts";
+import { addDiscovery } from "./discoveries.ts";
 
 const HERE = import.meta.dirname ?? __dirname;
 const REPO_ROOT = dirname(HERE);
@@ -445,7 +446,8 @@ try {
       // 2026-12-17, 0.9.6 — re-pinned on purpose (B-S2-1, owner-authorised release fix): deriveScope compares the plan read with and without its HTML comments (commentDisagreement) and is PLAN_UNREADABLE when they name different paths. scope-nongoals.test.ts E-32…E-34 pin it.
       // 2026-12-18, 0.9.7 R1 — re-pinned on purpose (owner-approved: one confirmation per decision): approve takes --plan-fingerprint, approving the plan and its cycle as one decision only after the cycle's preconditions hold. edit-approval.test.ts PF-0…PF-7 pin it.
       // 2026-12-19, 0.9.7 R2 — re-pinned on purpose: MIN_DIR_SEGMENTS, scopePath and testsFor are exported (unchanged) for the feature task scope; no bug behaviour changed.
-      "scripts/edit-approval.ts": "f6ab875df5f8f318216fb57b975c0b10de94484d01b9ee41e9ddec25fb0de96e",
+      // 2026-12-22, 0.9.9 — re-pinned on purpose (FR-A4, owner-approved scope): approveCycle refuses EXPECTED_UNRESOLVED / EVIDENCE_SNAPSHOT_REQUIRED (expected-result.ts); scope, records and verdicts are unchanged (bug-intake-integrity.test.ts).
+      "scripts/edit-approval.ts": "8185612d3f4074291cf5b8741f4647d6101916547cfd518dc3ea3ed651aad5f2",
       "agents/feature-implementer.md": "052fec8ac10f83b1b78a94eca52a0260be977fcd4c92c629db91fd66d7b49991",
     };
     for (const [f, h] of Object.entries(PINS)) check(`41 ${f} is unchanged (P0.3 and the shared implementer)`, sha(readFileSync(join(REPO_ROOT, f))) === h);
@@ -513,6 +515,40 @@ try {
     writeFileSync(join(r.root, MAIN), "fun total() = changedAfterTheChecklist()\n");
     const stale = AUTO(r);
     check("AV-5 code changed after the checklist: refused (stale)", stale?.ok === false && /STALE/.test(String(stale.code)), JSON.stringify(stale));
+  }
+
+  /* ── 0.9.9 PE: a pre-existing defect found while verifying (FR-B2/B3, YSV-430) ── */
+  {
+    const r = repo();
+    git(r.root, "branch", "develop");
+    const centralCommit = git(r.root, "rev-parse", "develop");
+    implemented(r);
+    const g = GEN(r);
+    const repro = g.items.find((it: any) => it.kind === "reproduction");
+    const other = g.items.find((it: any) => it.kind !== "reproduction" && it.kind !== "failed-retest");
+    const finding = (reproduced: boolean, title: string, item: string) => ({ title, steps: ["Open checkout", "Rotate the device"], expected: "The banner stays", expected_basis: "developer", expected_source: "dana", actual: "The banner disappears", severity: "minor", surfaces: ["android"], found_during: { stage: "verification", item }, central: { branch: "develop", commit: centralCommit, reproduced, steps: ["git switch develop", "Repeat"] } });
+    const d1 = addDiscovery({ root: r.root, work: W, finding: finding(true, "Checkout: the promo banner disappears on rotation", other.id) });
+    const d2 = addDiscovery({ root: r.root, work: W, finding: finding(false, "Checkout: the total flickers", other.id) });
+    const d3 = addDiscovery({ root: r.root, work: W, finding: finding(true, "Checkout: found at the reproduction item", repro.id) });
+    check("PE setup: pre-existing and regression discoveries", d1.classification === "pre_existing" && d2.classification === "regression" && d3.classification === "pre_existing", JSON.stringify([d1, d2, d3]));
+    const at = (it: any) => ({ id: it.id, surface: it.surfaces[0] });
+    const noDisc = REC(r, [{ ...at(other), result: "pre_existing" }]);
+    check("PE pre_existing without its discovery is refused (DISCOVERY_REQUIRED)", noDisc?.ok === false && noDisc.code === "DISCOVERY_REQUIRED", JSON.stringify(noDisc));
+    const reg = REC(r, [{ ...at(other), result: "pre_existing", discovery: d2.id }]);
+    check("PE a regression can't be recorded as pre_existing (NOT_PRE_EXISTING)", reg?.ok === false && reg.code === "NOT_PRE_EXISTING", JSON.stringify(reg));
+    const rp = REC(r, [{ ...at(repro), result: "pre_existing", discovery: d3.id }]);
+    check("PE review P0: the reproduction item (the bug being fixed) can never be pre_existing", rp?.ok === false && rp.code === "PRE_EXISTING_NOT_ALLOWED", JSON.stringify(rp));
+    const all = REC(r, pairs(g).map((p) => ({ ...p, result: "pre_existing", discovery: d1.id })));
+    check("PE review P0: one discovery can't answer every item (the fix can't be skipped)", all?.ok === false, JSON.stringify(all));
+    const mism = REC(r, [{ ...at(other), result: "pre_existing", discovery: d3.id }]);
+    check("PE a discovery found at another item is refused (DISCOVERY_ITEM_MISMATCH)", mism?.ok === false && mism.code === "DISCOVERY_ITEM_MISMATCH", JSON.stringify(mism));
+    const ok = REC(r, pairs(g).map((p) => (p.id === other.id ? { ...p, result: "pre_existing", discovery: d1.id, notes: "pre-existing on develop" } : { ...p, result: "pass" })));
+    check("PE a pre-existing item doesn't block: the cycle passes (FR-B3, the original work continues)", ok?.ok === true && ok.status === "passed" && ok.counts.pre_existing >= 1, JSON.stringify([ok?.code, ok?.reason, ok?.counts]));
+    check("PE the checklist says so, with its discovery", /pre-existing \(not caused by this fix\)/.test(readFileSync(artifact(r), "utf-8")) && ok.results[`${other.id}@${other.surfaces[0]}`].discovery === d1.id);
+    const blocked = REC(r, [{ ...at(other), result: "blocked", discovery: d1.id, notes: "the banner covers the total, so the fix can't be checked" }]);
+    check("PE B2: a discovery that prevents verifying the item leaves it blocked, citing it — the cycle doesn't pass", blocked?.status === "incomplete" && (blocked.open ?? []).some((o: any) => o.result === "blocked"), JSON.stringify(blocked?.open));
+    writeFileSync(join(r.root, "docs/bugs/BUG-43/discoveries.json"), readFileSync(join(r.root, "docs/bugs/BUG-43/discoveries.json"), "utf-8").replace('"classification": "regression"', '"classification": "pre_existing"'));
+    check("PE review P0: a hand-edited discovery record is refused", REC(r, [{ ...at(other), result: "pre_existing", discovery: d2.id }])?.ok === false);
   }
 } finally {
   rmSync(TMP, { recursive: true, force: true });

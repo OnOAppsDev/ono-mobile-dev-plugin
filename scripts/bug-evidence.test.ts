@@ -49,7 +49,7 @@ const read = (rel: string): string => readFileSync(join(REPO_ROOT, rel), "utf-8"
 const sha = (s: string | Buffer) => createHash("sha256").update(s).digest("hex");
 const git = (root: string, ...args: string[]) => execFileSync("git", ["-C", root, ...args], { encoding: "utf-8" }).trim();
 
-const EVIDENCE = { title: "Checkout total ignores coupon", steps: ["Add an item to the cart", "Apply coupon SAVE10", "Open checkout"], expected: "Total shows the 10% discount", actual: "Total shows the full price", surfaces: ["android"], found_in_build: "and-201" };
+const EVIDENCE = { title: "Checkout total ignores coupon", steps: ["Add an item to the cart", "Apply coupon SAVE10", "Open checkout"], expected: "Total shows the 10% discount", actual: "Total shows the full price", expected_basis: "stated", expected_source: "Expected result", source_text: "Expected result: Total shows the 10% discount", surfaces: ["android"], found_in_build: "and-201" };
 const REPRO = "The reported reproduction path no longer fails: with SAVE10 applied, checkout shows the discounted total";
 const PLAN_QA = readFileSync(join(HERE, "fixtures/bug-work-plans/bwp-cycle1.md"), "utf-8").replace("| T1 | S | T1's test passes; existing totals tests pass |", `| T1 | S | ${REPRO}; T1's test passes |`);
 const PLAN_EXT = PLAN_QA.replace("# Bug Work Plan — BUG-43:", "# Bug Work Plan — PAY-1182:").replace("bug_key: BUG-43", "bug_key: PAY-1182").replace("qa_bug_id: BUG-43", "qa_bug_id: null").replace("origin: qa-standalone", "origin: external").replace("related_feature: checkout-coupons", "related_feature: null");
@@ -153,14 +153,14 @@ try {
   {
     const w = workspace();
     ab.persistEvidence?.({ root: w.root, external: "PAY-1182", report: report(EVIDENCE) });
-    const reformatted = report({}, `{\r\n  "found_in_build": "and-201",\r\n  "actual": "  Total shows the full price  ",\r\n  "surfaces": ["android", "android"],\r\n  "expected": "Total shows the 10% discount\\r\\n",\r\n  "steps": ["Add an item to the cart", "", "Apply coupon SAVE10", "Open checkout  "],\r\n  "title": "Checkout total ignores coupon",\r\n  "exported_at": "2026-10-12T09:00:00Z"\r\n}\r\n`);
+    const reformatted = report({}, `{\r\n  "found_in_build": "and-201",\r\n  "actual": "  Total shows the full price  ",\r\n  "surfaces": ["android", "android"],\r\n  "expected": "Total shows the 10% discount\\r\\n",\r\n  "steps": ["Add an item to the cart", "", "Apply coupon SAVE10", "Open checkout  "],\r\n  "title": "Checkout total ignores coupon",\r\n  "expected_basis": "stated",\r\n  "expected_source": "Expected result",\r\n  "source_text": "Expected result: Total shows the 10% discount",\r\n  "exported_at": "2026-10-12T09:00:00Z"\r\n}\r\n`);
     const cmp = (rp: string, extra: Record<string, unknown> = {}) => ab.compareEvidence?.({ root: w.root, external: "PAY-1182", report: rp, ...extra });
     const same = cmp(reformatted);
     check("16 differently formatted input with the same semantics has the same fingerprint", same?.outcome === "SAME_EVIDENCE", JSON.stringify(same));
     check("17 different source bytes, same evidence: not drift, and the snapshot stays as it was", ab.persistEvidence?.({ root: w.root, external: "PAY-1182", report: reformatted })?.outcome === "UNCHANGED" && snap(w.root, "PAY-1182").provenance.source_fingerprint !== `sha256:${sha(readFileSync(reformatted))}`);
     for (const [num, field, change] of [
       ["18", "steps", { steps: ["Add an item to the cart", "Apply coupon SAVE20", "Open checkout"] }],
-      ["19", "expected", { expected: "Total shows the 20% discount" }],
+      ["19", "expected", { expected: "Total shows the 20% discount", source_text: "Expected result: Total shows the 20% discount" }],
       ["20", "actual", { actual: "Checkout crashes" }],
       ["21", "surfaces", { surfaces: ["android", "android-tv"] }],
       ["22", "found_in_build", { found_in_build: "and-205" }],
@@ -313,7 +313,8 @@ try {
       // 2026-12-17, 0.9.6 — re-pinned on purpose (B-S2-1, owner-authorised release fix): deriveScope compares the plan read with and without its HTML comments (commentDisagreement) and is PLAN_UNREADABLE when they name different paths. scope-nongoals.test.ts E-32…E-34 pin it.
       // 2026-12-18, 0.9.7 R1 — re-pinned on purpose: approve --plan-fingerprint (the plan and its cycle as one decision); edit-approval.test.ts PF-0…PF-7.
       // 2026-12-19, 0.9.7 R2 — re-pinned on purpose: MIN_DIR_SEGMENTS, scopePath and testsFor are exported (unchanged) for the feature task scope; no bug behaviour changed.
-      "scripts/edit-approval.ts": "f6ab875df5f8f318216fb57b975c0b10de94484d01b9ee41e9ddec25fb0de96e",
+      // 2026-12-22, 0.9.9 — re-pinned on purpose (FR-A4, owner-approved scope): approveCycle refuses EXPECTED_UNRESOLVED / EVIDENCE_SNAPSHOT_REQUIRED (expected-result.ts); scope, records and verdicts are unchanged (bug-intake-integrity.test.ts).
+      "scripts/edit-approval.ts": "8185612d3f4074291cf5b8741f4647d6101916547cfd518dc3ea3ed651aad5f2",
       "agents/feature-implementer.md": "052fec8ac10f83b1b78a94eca52a0260be977fcd4c92c629db91fd66d7b49991",
     };
     for (const [f, h] of Object.entries(PINS)) check(`37 ${f} is unchanged`, sha(readFileSync(join(REPO_ROOT, f))) === h);

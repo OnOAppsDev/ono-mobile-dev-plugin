@@ -122,7 +122,7 @@ const BEFORE_OLD = snapshot(QA_OLD);
 }
 
 /* ── 7–10. external, dev-review, dev-testing, production ──────────────── */
-const EVIDENCE = { title: "Checkout total ignores coupon", steps: ["Add an item to the cart", "Apply coupon SAVE10", "Open checkout"], expected: "Total shows the 10% discount", actual: "Total shows the full price" };
+const EVIDENCE = { title: "Checkout total ignores coupon", steps: ["Add an item to the cart", "Apply coupon SAVE10", "Open checkout"], expected: "Total shows the 10% discount", actual: "Total shows the full price", expected_basis: "stated", expected_source: "Expected result", source_text: "Expected result: Total shows the 10% discount" };
 {
   const e = N({ origin: "external", external_ref: "PAY-1182", ...EVIDENCE, environment: "Pixel 8, staging", surfaces: ["android"] });
   check("7 external-only bug is ready_for_dev without a QA id", e?.status === "ready_for_dev" && e.identity.qa_bug_id === null && e.identity.external_ref === "PAY-1182");
@@ -399,10 +399,10 @@ const codes = (r: any): string[] => (r?.warnings ?? []).map((w: any) => w.code);
   const v = cli(["validate", "BUG-43", "--qa-repo", QA]);
   check("CLI validate reports the contract and integrity verdict", v.code === 0 && v.json?.status === "valid", JSON.stringify(v.json));
   const n = cli(["normalize", "--origin", "external", "--external", "PAY-1182", "--title", EVIDENCE.title, "--step", EVIDENCE.steps[0], "--step", EVIDENCE.steps[1], "--step", EVIDENCE.steps[2],
-    "--expected", EVIDENCE.expected, "--actual", EVIDENCE.actual, "--surfaces", "android", "--found-in-build", "and-201"]);
+    "--expected", EVIDENCE.expected, "--expected-basis", "stated", "--expected-source", "Expected result", "--source-text", `Expected result: ${EVIDENCE.expected}`, "--actual", EVIDENCE.actual, "--surfaces", "android", "--found-in-build", "and-201"]);
   check("CLI normalize from flags matches the QA bug's fingerprint", n.json?.bug_evidence_fingerprint === L("BUG-43")?.bug_evidence_fingerprint, JSON.stringify(n.json?.status));
   const tmp = realpathSync(mkdtempSync(join(tmpdir(), "bug-intake-report-")));
-  writeFileSync(join(tmp, "report.json"), JSON.stringify({ title: EVIDENCE.title, steps: EVIDENCE.steps, expected: EVIDENCE.expected, actual: EVIDENCE.actual, environment: "prod, v2.4.0" }));
+  writeFileSync(join(tmp, "report.json"), JSON.stringify({ title: EVIDENCE.title, steps: EVIDENCE.steps, expected: EVIDENCE.expected, expected_basis: "developer", expected_source: "Dana Dev", actual: EVIDENCE.actual, environment: "prod, v2.4.0" }));
   const rep = cli(["normalize", "--origin", "production", "--report", join(tmp, "report.json")], tmp);
   check("CLI normalize from a report file works", rep.json?.status === "ready_for_dev" && rep.json.evidence.environment === "prod, v2.4.0");
   check("CLI the report file is recorded as the evidence source", rep.json?.provenance?.evidence?.source === "report-file" && rep.json.provenance.evidence.path === join(tmp, "report.json"));

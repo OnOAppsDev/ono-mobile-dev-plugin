@@ -506,6 +506,37 @@ external bug source  →  canonical evidence snapshot  →  Bug Work Plan  →  
 
 **Future trackers.** A Jira (or any tracker) connector is an adapter in front of this boundary: it reads the issue, normalizes it through `normalizeBug`, sets `source_type`, `source_ref` (the issue key) and a deterministic `source_fingerprint` (the issue's revision), and persists the same snapshot. Nothing downstream changes, and nothing downstream knows which tracker it came from.
 
+## Expected result, premises and discoveries (0.9.9)
+
+**The expected result's basis (FR-A1–A5, C1–C3).**
+- Every report declares `expected_basis`, with `expected_source`:
+  - `stated`: the ticket states it. An external ticket also gives `source_text`, which must contain it.
+  - `developer`: a named developer stated it.
+  - `clarified`: QA or the owner answered.
+  - `unknown`: none is stated, and `expected` is empty.
+  - `ambiguous`: the wording allows more than one behaviour.
+- A report without a basis is refused (`EXPECTED_BASIS_REQUIRED`), and so is a `stated` result missing from the ticket's text (`EXPECTED_NOT_IN_SOURCE`).
+- The snapshot records the basis and source, sealed with the rest. A snapshot written before 0.9.9 has neither and reads as `legacy`: provenance not recorded, never verified. A report can't claim `legacy`.
+- The basis is part of the evidence fingerprint only when it isn't `stated`/`legacy`, so a stated ticket fingerprints exactly as before.
+- **The plan:** Observed vs Expected carries the basis. An open expected behaviour is `[unknown]`, and Open Questions then holds `**Behaviour decision (blocking):**` with at least two indented candidates. The same decision is required when Root Cause calls deliberate-looking code the defect.
+- **Approval:** while the basis is `unknown` or `ambiguous` (in the snapshot or in the plan), `check`, `work-approval.ts approve` and `edit-approval.ts approve` refuse with `EXPECTED_UNRESOLVED`, and `start` reports `BUG_EXPECTED_UNRESOLVED`. The way out is the clarification (`scripts/bug-clarification.ts`): the answer is new evidence (`clarified`), and the draft is regenerated.
+- The native decision prompt shows `Expected: … (basis: …)`.
+
+**Premises (C4).** `docs/bugs/<bug_key>/plan-premises.json` holds the sha256 of each file in the plan's scope (absent recorded as `null`) and HEAD, bound to the plan body.
+- `check` records them the first time it sees each version of the plan, and compares them on every later check.
+- The approval refuses `PLAN_PREMISE_CHANGED`. This is before implementation only.
+
+**Evidence paths (C5).** An `[evidence: …]` path that is absolute, temporary or outside the repository is `EVIDENCE_PATH_INVALID`. A repository path that doesn't exist (yet) is the warning `EVIDENCE_PATH_MISSING`. A new plan cites the canonical snapshot, never the `--report` file.
+
+**Legacy resume (C6).** A valid plan with no snapshot and no source resumes from its own recorded evidence (`evidence_snapshot: missing (legacy)`). Nothing is persisted from it.
+
+**Build strings (C7).** `found_in_build` takes tracker build strings (`1.8.14 (24413)` → `1.8.14-24413`, the original kept). A string it can't record is the warning `BUILD_VERSION_FORMAT`, never insufficient evidence.
+
+**Discoveries (FR-B).** `docs/bugs/<bug_key>/discoveries.json` (or `docs/reviews/<feature>/discoveries.json`) is written only by `scripts/discoveries.ts`, outside the plan.
+- The classification is derived from central-branch evidence that the helper verifies: `pre_existing`, `regression` or `unclassified`.
+- Verification accepts `pre_existing` only with its pre-existing discovery, and it doesn't block. A `blocked` item may cite a discovery.
+- pr-readiness requires the record once it exists. The bug QA handoff (Known Limitations) and the PR description list it.
+
 ## Consolidated verification (`/verify-fix-cycle bug:<bug_key>`)
 
 Verification is split by what can prove it. **Per task, automatically:** each task runs every deterministic check it can — build, compile, lint, unit and integration tests, its regression test — and an automated failure blocks the task, exactly as before. **Per fix cycle, manually:** a criterion only a person can verify is recorded `deferred_to_cycle_verification` (`docs/task-state-contract.md` § *Bug work*) and nothing manual is asked per task. Once every task of the cycle is complete, `scripts/bug-verification.ts generate` writes one checklist, `docs/bugs/<bug_key>/verification-c<fix_cycle>.md`:
