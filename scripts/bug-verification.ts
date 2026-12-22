@@ -18,7 +18,8 @@
  *             checklist is kept with its results; a stale one is replaced with no results.
  *   check     read-only. missing | invalid | stale | incomplete | failed | passed, with the
  *             counts, the failed items, and the next command.
- *   record    records results — pass | fail | blocked | not_run, with notes, the surface and
+ *   record    records results — pass | fail | blocked | not_run | pre_existing (0.9.9: a defect this fix
+ *             didn't cause, proven on the central branch through its discovery D<n>; it doesn't block), with notes, the surface and
  *             evidence — merging them into the checklist. A fail names where it goes back to:
  *             `implementation` (a task of the cycle) or `replan` (/analyze-bug). Never on a
  *             stale checklist.
@@ -58,9 +59,10 @@ import { writeStdout } from "./write-output.ts";
 import { isRenderedForm, matchesSomeLineEndingForm } from "./line-endings.ts";
 import { lifecycleStop } from "./bug-lifecycle.ts";
 import { withBugLocks } from "./lifecycle-lock.ts";
+import { listDiscoveries } from "./discoveries.ts";
 
 export const VERIFICATION_SCHEMA = 1;
-export const RESULTS = ["pass", "fail", "blocked", "not_run"] as const;
+export const RESULTS = ["pass", "fail", "blocked", "not_run", "pre_existing"] as const;
 const ROUTES = ["implementation", "replan"] as const;
 const MARKER = "<!-- verification-state";
 
@@ -71,7 +73,8 @@ const norm = (s: string) => s.toLowerCase().replace(/\s+/g, " ").replace(/[.\s]+
 const isRepro = (c: string) => c.toLowerCase().startsWith(BUG_REPRO_CRITERION.toLowerCase());
 
 export type Item = { id: string; kind: "reproduction" | "failed-retest" | "developer-replan" | "verification-delta" | "criterion" | "scope-expansion" | "incorporated"; title: string; detail: string[]; sources: string[]; surfaces: string[] };
-type Result = { result: (typeof RESULTS)[number]; notes: string | null; evidence: string | null; route: (typeof ROUTES)[number] | null; task: string | null; by: string };
+/** 0.9.9 (FR-B2/B3): `discovery` (D<n> in docs/bugs/<key>/discoveries.json) and its `ticket`, on a pre_existing or blocked item only. */
+type Result = { result: (typeof RESULTS)[number]; notes: string | null; evidence: string | null; route: (typeof ROUTES)[number] | null; task: string | null; by: string; discovery?: string; ticket?: string | null };
 type State = {
   schema: number; bug_key: string; fix_cycle: number;
   binding: { bug_work_plan_fingerprint: string; task_state_fingerprint: string; code_fingerprint: string };
@@ -216,7 +219,7 @@ function buildState(l: Loaded, binding: State["binding"]): State {
 const pairKeys = (s: State) => s.items.flatMap((it) => it.surfaces.map((surface) => `${it.id}@${surface}`));
 
 function summarize(s: State) {
-  const counts = { pass: 0, fail: 0, blocked: 0, not_run: 0, pending: 0 };
+  const counts: Record<string, number> = { pass: 0, fail: 0, blocked: 0, not_run: 0, pending: 0 };
   const failed: Array<Record<string, unknown>> = [];
   const open: Array<Record<string, unknown>> = [];
   for (const k of pairKeys(s)) {
@@ -224,9 +227,10 @@ function summarize(s: State) {
     const [id, surface] = k.split("@");
     const title = s.items.find((i) => i.id === id)?.title;
     if (!r) { counts.pending++; open.push({ id, surface, title, result: "pending" }); continue; }
-    counts[r.result]++;
+    counts[r.result] = (counts[r.result] ?? 0) + 1;
     if (r.result === "fail") failed.push({ id, surface, title, notes: r.notes, route: r.route, task: r.task });
-    else if (r.result !== "pass") open.push({ id, surface, title, result: r.result, notes: r.notes });
+    // 0.9.9 (FR-B3): a pre-existing defect, proven on the central branch and recorded, doesn't block the cycle.
+    else if (r.result !== "pass" && r.result !== "pre_existing") open.push({ id, surface, title, result: r.result, notes: r.notes, ...(r.ticket ? { ticket: r.ticket } : {}) });
   }
   const reasons: Array<{ code: string; message: string }> = [];
   if (s.developer_debt.length && s.accepted_debt === null) reasons.push({ code: "DEBT_NOT_ACCEPTED", message: "outstanding VERIFY-4 developer debt has not been accepted explicitly" });
@@ -274,7 +278,7 @@ function render(s: State): string {
     "## Result", "",
     "| Item | Surface | Result | Notes | Evidence |", "|---|---|---|---|---|",
     ...pairKeys(s).map((k) => { const [id, surface] = k.split("@"); const r = s.results[k]; return `| ${id} | ${surface} | ${r ? r.result : "pending"} | ${cell(r?.notes)} | ${cell(r?.evidence)} |`; }), "",
-    `**Overall:** ${sum.status} — ${sum.counts.pass} pass, ${sum.counts.fail} fail, ${sum.counts.blocked} blocked, ${sum.counts.not_run} not run, ${sum.counts.pending} pending`, "",
+    `**Overall:** ${sum.status} — ${sum.counts.pass} pass, ${sum.counts.fail} fail, ${sum.counts.blocked} blocked, ${sum.counts.not_run} not run, ${sum.counts.pending} pending${sum.counts.pre_existing ? `, ${sum.counts.pre_existing} pre-existing (not caused by this fix)` : ""}`, "",
     MARKER, json, "-->", "",
   ].join("\n");
 }
@@ -433,7 +437,22 @@ export function recordVerification(req: { root: string; work: string; results: u
         task = x.task;
       }
     }
-    next[k] = { result: x.result, notes: x.notes ? oneLine(x.notes) : null, evidence: x.evidence ? oneLine(x.evidence) : null, route, task, by: (req.by as string).trim() };
+    // 0.9.9 (FR-B2/B3): pre_existing needs its discovery, classified pre_existing from central-branch
+    // evidence (discoveries.ts verified the commit is on the central branch); a blocked item may cite one.
+    let found: Record<string, any> | null = null;
+    if (x.result === "pre_existing" || (x.result === "blocked" && x.discovery !== undefined)) {
+      const ds = listDiscoveries({ root: l.root, work: `bug:${l.key}` });
+      found = ds.ok === true ? (ds.discoveries as any[]).find((d) => d.id === x.discovery) ?? null : null;
+      if (found === null) return refuse("DISCOVERY_REQUIRED", `${k}: ${x.result === "pre_existing" ? "pre_existing" : "a blocked item citing a discovery"} names its discovery (discoveries.ts add — D<n>), and ${JSON.stringify(x.discovery ?? null)} is not one`);
+      if (x.result === "pre_existing" && found.classification !== "pre_existing") return refuse("NOT_PRE_EXISTING", `${k}: discovery ${found.id} is ${found.classification} — only a defect reproduced on the central branch is pre-existing; ${found.classification === "regression" ? "a regression is a fail" : "check it on the central branch first"}`);
+      if (x.result === "pre_existing") {
+        // Review 0.9.9 (P0): pre_existing never stands in for the bug being fixed, and one discovery answers one item.
+        const kind = s.items.find((it) => it.id === x.id)?.kind;
+        if (kind === "reproduction" || kind === "failed-retest") return refuse("PRE_EXISTING_NOT_ALLOWED", `${k}: this item checks the reported bug itself (${kind}) — it passes or fails; another defect found here is blocked (citing its discovery), never pre_existing`);
+        if (found.found_during?.item !== x.id) return refuse("DISCOVERY_ITEM_MISMATCH", `${k}: discovery ${found.id} was found at ${JSON.stringify(found.found_during?.item ?? null)}, not ${x.id} — record the discovery for the item it was found at`);
+      }
+    }
+    next[k] = { result: x.result, notes: x.notes ? oneLine(x.notes) : null, evidence: x.evidence ? oneLine(x.evidence) : null, route, task, by: (req.by as string).trim(), ...(found ? { discovery: found.id, ticket: found.ticket?.key ?? null } : {}) };
   }
   const updated: State = { ...s, results: Object.fromEntries(Object.entries(next).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))), accepted_debt: req.acceptDebt ? { by: (req.by as string).trim() } : s.accepted_debt };
   try {

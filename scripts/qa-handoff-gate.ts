@@ -49,6 +49,7 @@ import { checkVerification, verificationPath } from "./bug-verification.ts";
 import { readSnapshot } from "./bug-evidence.ts";
 import { writeStdout } from "./write-output.ts";
 import { lineEndingForms, matchesSomeLineEndingForm } from "./line-endings.ts";
+import { discoveryLines } from "./discoveries.ts";
 
 const sha = (s: string | Buffer): string => `sha256:${createHash("sha256").update(s).digest("hex")}`;
 const ALGORITHM = "qa-handoff/bug/v1";
@@ -533,6 +534,8 @@ function render(i: Inputs, k: Record<string, any>, buildInstructions: string, da
     "## Known Limitations",
     "",
     ...nonGoalLines(ctx.non_goals),
+    // 0.9.9 (FR-B7): other bugs found during this work — listed only when there are any.
+    ...((d) => (d.length ? ["- **Related issues found during this work (not fixed here):**", ...d.map((l) => `  ${l}`)] : []))(discoveryLines(i.root, `bug:${i.key}`)),
     ...(devDebt.length ? ["- **Outstanding developer verification (VERIFY-4) — the developer's, never QA's:**", ...devDebt.map((l) => `  ${l}`)] : ["- **Outstanding developer verification (VERIFY-4):** none"]),
     "",
     "## Pending Verification (owed to QA)",

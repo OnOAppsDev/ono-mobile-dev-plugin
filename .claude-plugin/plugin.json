@@ -10,6 +10,7 @@
     "./hooks/protect-secrets.json",
     "./hooks/require-approval-before-code.json",
     "./hooks/confirm-decision-calls.json",
+    "./hooks/confirm-tracker-writes.json",
     "./hooks/block-main-branch-changes.json",
     "./hooks/review-pr-guard.json"
   ],

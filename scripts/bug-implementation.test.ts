@@ -437,7 +437,8 @@ try {
       // Step 6 extended /review-code with --bug; bug-review.test.ts pins its original body verbatim.
       // Step 7 extended /create-dev-qa-notes with bug:<key>; qa-handoff-gate.test.ts pins its feature body verbatim.
       // 2026-12-16, 0.9.6 DEV-16 B4b — re-pinned on purpose: the status comment says ready-for-qa comes only from the handoff approval; sections unchanged.
-      "templates/qa-handoff-template.md": "69156fc68e29f95114e1122ff17678f4e4494f6c1cf72ba3e858e00a0f339de2",
+      // 2026-12-22, 0.9.9 — re-pinned on purpose (FR-B7, owner-approved scope): Known Limitations' guidance also lists other bugs found during this work (discoveries.ts); every other line is unchanged (discoveries.test.ts).
+      "templates/qa-handoff-template.md": "57dfa06a02681e497e0997b36120ef55977e2bd05fd379f7a7f98310a7da8e16",
       // RN AI coding guidelines (#52) changed the code-comment constraint on purpose; re-pinned.
       "agents/feature-implementer.md": "052fec8ac10f83b1b78a94eca52a0260be977fcd4c92c629db91fd66d7b49991",
       // 0.8.0 Feature Flow continuity: the feature planning commands end with the Continue step (feature-flow.test.ts pins it) — re-pinned on purpose.

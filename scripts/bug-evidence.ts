@@ -33,13 +33,13 @@
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "path";
 import { createHash } from "crypto";
-import { DEV_ORIGINS, deriveBugKey, evidenceFingerprint, externalUrlProblem, isSafeKey, lookupQaBug, normalizeBug } from "./bug-intake.ts";
+import { DEV_ORIGINS, EXPECTED_BASES, UNRESOLVED_BASES, deriveBugKey, evidenceFingerprint, externalUrlProblem, isSafeKey, lookupQaBug, normalizeBug } from "./bug-intake.ts";
 import { canonical } from "./qa-release-gate.ts";
 
 export const SNAPSHOT_SCHEMA = "bug-evidence-snapshot/v1";
 export const SOURCE_TYPES = ["qa-ledger", "json-report", "document", "manual"] as const;
 const ORIGINS = ["qa-execution", "qa-standalone", ...DEV_ORIGINS];
-const EVIDENCE_FIELDS = ["title", "steps", "expected", "actual", "surfaces", "found_in_build"] as const;
+const EVIDENCE_FIELDS = ["title", "steps", "expected", "actual", "surfaces", "found_in_build", "expected_basis"] as const;
 
 const sha = (s: string | Buffer) => `sha256:${createHash("sha256").update(s).digest("hex")}`;
 const text = (v: unknown) => String(v ?? "").replace(/\r\n?/g, "\n").trim();
@@ -53,7 +53,8 @@ export interface Snapshot {
   schema: string;
   bug_key: string;
   identity: { qa_bug_id: string | null; external_ref: string | null; origin: string; found_in_build: string | null; surfaces: string[]; capability: string | null; related_feature: string | null };
-  evidence: { title: string; description: string | null; steps: string[]; expected: string; actual: string; environment: string | null };
+  /** expected_basis / expected_source: 0.9.9 (FR-A1). Absent in a snapshot written before 0.9.9 — read as `legacy` (provenance not recorded). */
+  evidence: { title: string; description: string | null; steps: string[]; expected: string; actual: string; environment: string | null; expected_basis?: string; expected_source?: string | null };
   bug_evidence_fingerprint: string;
   provenance: Source;
   snapshot_fingerprint: string;
@@ -76,6 +77,8 @@ export function buildSnapshot(intake: Record<string, any>, source: Source): Snap
       title: text(ev.title), description: ev.description === null || ev.description === undefined ? null : text(ev.description),
       steps: (ev.steps ?? []).map(text).filter(Boolean), expected: text(ev.expected), actual: text(ev.actual),
       environment: ev.environment === null || ev.environment === undefined ? null : text(ev.environment),
+      // 0.9.9: provenance of the expected result — sealed with the rest, so it can't be stripped to look legacy.
+      ...(typeof ev.expected_basis === "string" && ev.expected_basis !== "legacy" ? { expected_basis: ev.expected_basis, expected_source: ev.expected_source ?? null } : {}),
     },
     bug_evidence_fingerprint: intake.bug_evidence_fingerprint,
     // DEV-30: provenance only — outside the identity and the evidence fingerprint, so a URL never
@@ -104,7 +107,9 @@ export function readSnapshot(root: string, key: string): { status: "missing" } |
   const id = s.identity, ev = s.evidence, pv = s.provenance;
   const strOrNull = (v: unknown) => v === null || typeof v === "string";
   if (!id || !ORIGINS.includes(id.origin) || !strOrNull(id.qa_bug_id) || !strOrNull(id.external_ref) || !strOrNull(id.found_in_build) || !strOrNull(id.capability) || !strOrNull(id.related_feature) || !Array.isArray(id.surfaces)) return bad("IDENTITY", "the identity is incomplete");
-  if (!ev || !text(ev.title) || !Array.isArray(ev.steps) || ev.steps.length === 0 || !ev.steps.every((x: unknown) => typeof x === "string" && text(x)) || !text(ev.expected) || !text(ev.actual)) return bad("EVIDENCE", "required evidence (title, steps, expected, actual) is missing");
+  if (ev && ev.expected_basis !== undefined && (!(EXPECTED_BASES as readonly string[]).includes(ev.expected_basis) || !strOrNull(ev.expected_source ?? null))) return bad("EVIDENCE", `expected_basis ${JSON.stringify(ev.expected_basis)} is not a recorded basis`);
+  const unresolved = UNRESOLVED_BASES.has(ev?.expected_basis);
+  if (!ev || !text(ev.title) || !Array.isArray(ev.steps) || ev.steps.length === 0 || !ev.steps.every((x: unknown) => typeof x === "string" && text(x)) || (!text(ev.expected) && !unresolved) || !text(ev.actual)) return bad("EVIDENCE", "required evidence (title, steps, expected, actual) is missing");
   if (!pv || !(SOURCE_TYPES as readonly string[]).includes(pv.source_type) || !strOrNull(pv.source_ref) || !strOrNull(pv.source_fingerprint)) return bad("PROVENANCE", "the provenance is incomplete");
   if (pv.external_url !== undefined && externalUrlProblem(pv.external_url) !== null) return bad("PROVENANCE", `the recorded external_url is not valid: ${externalUrlProblem(pv.external_url)}`);
   const derived = deriveBugKey({ qa_bug_id: id.qa_bug_id, external_ref: id.external_ref, origin: id.origin, title: text(ev.title), steps: ev.steps.map(text) });
@@ -149,11 +154,17 @@ export function saveSnapshot(root: string, intake: Record<string, any>, source: 
   let changed: string[] = [];
   if (cur.status === "valid") {
     const c = compareEvidence(cur.snapshot, intake);
-    if (c.outcome === "SAME_EVIDENCE") return { ok: true, outcome: "UNCHANGED", changed: false, path: rel, bug_key: key, bug_evidence_fingerprint: cur.snapshot.bug_evidence_fingerprint, reason: "same evidence — the snapshot and its provenance are kept as they are" };
+    // 0.9.9 (D3): a pre-0.9.9 snapshot gains the expected result's provenance when the same evidence is read
+    // again from its source — the evidence fingerprint is unchanged, so no plan or approval moves.
+    const addsProvenance = cur.snapshot.evidence.expected_basis === undefined && typeof intake.evidence?.expected_basis === "string" && intake.evidence.expected_basis !== "legacy";
+    if (c.outcome === "SAME_EVIDENCE" && !addsProvenance) return { ok: true, outcome: "UNCHANGED", changed: false, path: rel, bug_key: key, bug_evidence_fingerprint: cur.snapshot.bug_evidence_fingerprint, reason: "same evidence — the snapshot and its provenance are kept as they are" };
+    if (c.outcome === "SAME_EVIDENCE") outcome = "PROVENANCE_ADDED";
+    else {
     if (c.outcome !== "NEW_EVIDENCE") return { ok: false, outcome: c.outcome, changed: c.changed, path: rel, reason: c.reason };
     if (o.plan === "unreconciled") return { ok: false, outcome: "NEW_EVIDENCE", changed: c.changed, path: rel, reason: `${c.reason} — the Bug Work Plan has not reconciled to it, so the snapshot is kept; /analyze-bug decides` };
     outcome = "REPLACED";
     changed = c.changed;
+    }
   } else if (o.plan === "unreconciled") {
     return { ok: false, outcome: "EVIDENCE_NOT_RECONCILED", path: rel, reason: "the Bug Work Plan records different evidence — reconcile it through /analyze-bug before the snapshot is written" };
   } else if (cur.status === "invalid") outcome = "REPLACED";
@@ -220,7 +231,7 @@ export function intakeFromSnapshot(root: string, key: string): { missing: true }
         ],
         provenance: { evidence: where, state: null },
         identity: { work_type: "bug", bug_key: s.bug_key, ...s.identity },
-        evidence: { ...s.evidence, severity: null, linked_cases: [], related_scopes: [] },
+        evidence: { ...s.evidence, expected_basis: s.evidence.expected_basis ?? "legacy", expected_source: s.evidence.expected_source ?? null, severity: null, linked_cases: [], related_scopes: [] },
         bug_evidence_fingerprint: s.bug_evidence_fingerprint,
         qa: null, reopened: null,
       },
@@ -228,6 +239,8 @@ export function intakeFromSnapshot(root: string, key: string): { missing: true }
     };
   }
   // Not a QA bug: bug-intake's own normalization, run on the snapshot — the fingerprint is recomputed, never copied.
-  const result = normalizeBug({ origin: s.identity.origin, external_ref: s.identity.external_ref, ...s.evidence, surfaces: s.identity.surfaces, found_in_build: s.identity.found_in_build, related_feature: s.identity.related_feature }, where);
+  // A pre-0.9.9 snapshot has no expected_basis: it reads as `legacy` (D3), never as stated. A stated basis
+  // was checked against the ticket's text when it was recorded, so that check is not repeated here.
+  const result = normalizeBug({ origin: s.identity.origin, external_ref: s.identity.external_ref, ...s.evidence, surfaces: s.identity.surfaces, found_in_build: s.identity.found_in_build, related_feature: s.identity.related_feature }, where, { legacy: true, recorded: true });
   return { result, evidence_source: "snapshot", evidenceRef: r.path };
 }

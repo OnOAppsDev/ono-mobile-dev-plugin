@@ -236,7 +236,7 @@ try {
     for (const [v, ok] of [[URL1, true], ["http://jira.local/browse/PAY-1", true], ["PAY-1182", false], ["ftp://x/y", false], ["javascript:alert(1)", false], ["https://user:pw@acme.atlassian.net/x", false], ["https://acme.atlassian.net/browse/PAY 1", false], [" https://a.b/c", false], [42, false]] as Array<[unknown, boolean]>) {
       check(`U-1 externalUrlProblem(${JSON.stringify(v)}) ${ok ? "accepts" : "refuses"}`, (externalUrlProblem(v) === null) === ok, String(externalUrlProblem(v)));
     }
-    const base = { origin: "external", external_ref: "PAY-1182", title: "Checkout total ignores coupon", steps: ["Apply SAVE10", "Open checkout"], expected: "Discounted", actual: "Full price" };
+    const base = { origin: "external", external_ref: "PAY-1182", title: "Checkout total ignores coupon", steps: ["Apply SAVE10", "Open checkout"], expected: "Discounted", actual: "Full price", expected_basis: "stated", expected_source: "Expected result", source_text: "Expected: Discounted" };
     const withUrl = normalizeBug({ ...base, external_url: URL1 }, { source: "report-file", path: "r.json" });
     const without = normalizeBug(base, { source: "report-file", path: "r.json" });
     check("U-2 a valid URL is carried by intake, outside identity and evidence", withUrl.ok === true && withUrl.external_url === URL1 && withUrl.identity.external_ref === "PAY-1182" && !JSON.stringify(withUrl.identity).includes("atlassian") && !JSON.stringify(withUrl.evidence).includes("atlassian"));

@@ -7,6 +7,46 @@ and this plugin adheres to [Semantic Versioning](https://semver.org/). The
 version below is the plugin's own `version` in
 [`plugin.json`](.claude-plugin/plugin.json).
 
+## [Unreleased] — 0.9.9
+
+**Bug Intake and Bug Discovery.** A bug with no stated expected behaviour is never implemented, and goes back to QA with one confirmed comment. Other bugs found during the work are checked against the central branch, searched for duplicates and ticketed with one confirmation, and the work carries on. Alex's verified findings C1–C8 are resolved (C9 is pending evidence). RC-F1 is fixed. Normal-path prompts are unchanged.
+
+### Added
+- **Expected result provenance (C1–C3).**
+  - Every report declares `expected_basis`: `stated` (checked against the ticket's `source_text`), `developer`, `clarified`, `unknown` or `ambiguous`, with `expected_source`.
+  - A report without a basis is refused, and an invented expected result can't be recorded as stated.
+  - The plan shows `[unknown]` and a blocking behaviour decision with its candidate behaviours.
+  - Plan and cycle approval refuse `EXPECTED_UNRESOLVED`. The native prompt shows `Expected: … (basis: …)`.
+  - A plan becomes approved only on a valid evidence snapshot with a recorded basis. A legacy (pre-0.9.9) snapshot is read again with its basis first (`EXPECTED_PROVENANCE_REQUIRED`, then `PROVENANCE_ADDED`, fingerprint unchanged). Already-approved plans and their cycles continue unchanged (D3).
+  - The decision guard denies, rather than asks, the approval of a never-approved bug plan whose snapshot is missing or unreadable.
+- **Return to QA** (`scripts/bug-clarification.ts`): the "what is missing" note and the exact Jira operations.
+  - The comment.
+  - Reassignment, only to the ticket's reporter or the configured QA owner.
+  - A transition, only the project's configured one.
+  - Each is recorded with its payload hash. The answer re-enters as `clarified` evidence.
+- **Jira write guard** (`hooks/confirm-tracker-writes.json`): every Atlassian MCP write is asked with the full payload and its sha256.
+  - Denied: bypass/dontAsk, unauthorised or undeterminable projects (`.platform-guardian.json` `jira.projects`, D7), unconfigured transitions (D1), secrets, local paths.
+  - Jira writes from the shell are denied.
+- **Bug discovery** (`scripts/discoveries.ts`), in the Bug and Feature flows:
+  - pre-existing vs regression, derived from a central-branch commit the helper verifies;
+  - at most 3 duplicate candidates;
+  - a ticket draft in the QA plugin's bug-writing standard;
+  - one guarded create, recorded with its payload hash.
+- **Verification result `pre_existing`**, which doesn't block. The discovery record travels with the PR, and is listed in the QA handoff and the PR description.
+- **C4:** plan premises (`plan-premises.json`); `PLAN_PREMISE_CHANGED` at check and approval.
+- **C5:** `EVIDENCE_PATH_INVALID` for absolute or temporary evidence paths. New plans cite the canonical snapshot.
+- **C6:** a legacy plan without a snapshot resumes from its own evidence.
+- **C7:** tracker build strings (`1.8.14 (24413)`) are normalised.
+- **C8:** `.gitignore`, Android `assets/` and build.gradle edits that touch no target line are routine. With a corroborating ticket (D4), the single target is routed without asking.
+
+### Fixed
+- **RC-F1:** the pre-authorised commit accepts several `-m` (a `Co-Authored-By` trailer) and literal `\$`/`` \` ``/`\"`/`\\` inside double quotes. An unescaped `$`, a substitution, any other option or a second command is still never allowed. With Guardian 0.9.4 there is no second prompt.
+
+### Compatibility (D3)
+- 0.9.7 and 0.9.8 snapshots and approved plans continue unchanged, and read as `legacy` (provenance not recorded). Fingerprints are unchanged.
+- Re-reading the same evidence with its basis adds provenance (`PROVENANCE_ADDED`).
+- The Guardian 0.9.4 contract is unchanged.
+
 ## [0.9.8] - 2026-12-21
 
 **Security Hardening and Guardian Compatibility.** These are the fixes from Guardian 0.9.4's review of 0.9.7 (OnO-platform-guardian PR #74), plus independent merge and release approval. Workflows, approvals and prompts on the normal path are unchanged.

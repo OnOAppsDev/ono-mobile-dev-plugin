@@ -32,7 +32,8 @@
  *   node --no-warnings scripts/bug-intake.ts validate <bug-ref> --qa-repo <path>
  *   node --no-warnings scripts/bug-intake.ts normalize --origin <external|production|dev-review|dev-testing>
  *        [--external <key>] [--report <file.json>] [--title …] [--description …] [--step …]…
- *        [--expected …] [--actual …] [--surfaces a,b] [--found-in-build <id>] [--environment …]
+ *        [--expected …] [--expected-basis stated|developer|clarified|unknown|ambiguous] [--expected-source …]
+ *        [--source-text …] [--actual …] [--surfaces a,b] [--found-in-build <id>] [--environment …]
  *        [--related-feature <dev-feature-id>]
  *
  * <bug-ref> is `BUG-27`, `bug:BUG-27`, `qa=BUG-27`, `external=PAY-1182`, or
@@ -118,6 +119,10 @@ const text = (v: unknown): string => String(v ?? "").replace(/\r\n?/g, "\n").tri
 export function evidenceFingerprint(e: Record<string, unknown>): string {
   const steps = Array.isArray(e.steps) ? (e.steps as unknown[]).map(text) : [];
   const surfaces = Array.isArray(e.surfaces) ? [...new Set((e.surfaces as unknown[]).map(text))].sort() : [];
+  // 0.9.9 (FR-A1, plan P7): the expected result's basis is part of the evidence only when it is not the
+  // ticket's own statement — so a stated ticket fingerprints exactly as before (no re-approval), and a
+  // developer's or QA's answer, or an unknown expected result, is a different evidence state.
+  const basis = typeof e.expected_basis === "string" && !QUIET_BASES.has(e.expected_basis) ? { expected_basis: e.expected_basis } : {};
   return sha(
     canonical({
       title: text(e.title),
@@ -126,8 +131,88 @@ export function evidenceFingerprint(e: Record<string, unknown>): string {
       actual: text(e.actual),
       surfaces,
       found_in_build: e.found_in_build === undefined || e.found_in_build === null ? null : text(e.found_in_build),
+      ...basis,
     }),
   );
+}
+
+/* ------------------------------------------------- expected result (0.9.9) */
+
+/**
+ * 0.9.9 (FR-A1/A2, C1): where the expected result comes from. Nothing a model writes becomes the
+ * expected behaviour by itself:
+ *   stated      the ticket (or QA's report) states it — for an external ticket the ticket's own text is
+ *               given as source_text and must contain it
+ *   developer   a named developer stated it (expected_source: their name)
+ *   clarified   QA or the owner answered a clarification (expected_source: the comment or person)
+ *   unknown     the ticket states none — expected stays empty and the bug can't be approved
+ *   ambiguous   the ticket's wording allows more than one behaviour — it can't be approved either
+ *   legacy      (read-only) evidence recorded before 0.9.9 without provenance — never "verified", and
+ *               never accepted from a new report (owner D3: no migration bypass)
+ */
+export const EXPECTED_BASES = ["stated", "developer", "clarified", "unknown", "ambiguous"] as const;
+export const UNRESOLVED_BASES = new Set(["unknown", "ambiguous"]);
+const QUIET_BASES = new Set(["stated", "legacy"]);
+const PLAIN_NAME = /^[A-Za-z0-9][A-Za-z0-9 ._@+-]{0,99}$/;
+/** Comparable text for the stated-expected check: lower case, words only. */
+const comparable = (s: string) => s.toLowerCase().normalize("NFKC").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+
+/** The expected result is in the source text, as words, and not negated just before it ("not", "never", "doesn't" …). */
+function statedIn(source: string, expected: string): boolean {
+  const s = ` ${comparable(source)} `, e = comparable(expected);
+  if (e === "") return false;
+  const NEG = /(^| )(not|no|never|neither|nor|cannot|(can|won|don|doesn|isn|shouldn|wasn|aren|didn|couldn|wouldn) t)$/;
+  for (let at = s.indexOf(` ${e} `); at >= 0; at = s.indexOf(` ${e} `, at + 1)) {
+    const before = s.slice(0, at).trim().split(" ").slice(-3).join(" ");
+    if (!NEG.test(before) && !/(^| )(not|no|never)( [a-z]+)?$/.test(before)) return true;
+  }
+  return false;
+}
+
+/** The expected result's provenance from a report, or a refusal. `legacy` only when the caller reads pre-0.9.9 evidence. */
+export function expectedProvenance(input: Record<string, unknown>, origin: string, o: { legacy?: boolean; recorded?: boolean } = {}): { basis: string; source: string | null; expected: string } | { code: string; reason: string; missing?: string[] } {
+  const expected = text(input.expected);
+  const raw = input.expected_basis;
+  if (raw === undefined || raw === null || raw === "") {
+    if (o.legacy) return { basis: "legacy", source: null, expected };
+    return { code: "EXPECTED_BASIS_REQUIRED", reason: "the report must say where the expected result comes from: expected_basis stated | developer | clarified | unknown | ambiguous (with expected_source). Never fill in an expected result the ticket does not state — use unknown", missing: ["expected_basis"] };
+  }
+  if (typeof raw !== "string" || !(EXPECTED_BASES as readonly string[]).includes(raw)) {
+    return { code: "EXPECTED_BASIS_INVALID", reason: `expected_basis ${JSON.stringify(raw)} is not one of ${EXPECTED_BASES.join(", ")}` };
+  }
+  const source = input.expected_source === undefined || input.expected_source === null || text(input.expected_source) === "" ? null : text(input.expected_source).replace(/\s+/g, " ");
+  if (source !== null && (source.length > 200 || /[\u0000-\u001f\u007f]/.test(source))) return { code: "EXPECTED_SOURCE_INVALID", reason: "expected_source must be one line of at most 200 characters" };
+  if (raw === "unknown") {
+    if (expected !== "") return { code: "EXPECTED_BASIS_CONFLICT", reason: "expected_basis unknown means the ticket states no expected result — leave expected empty, or name its basis" };
+    return { basis: raw, source, expected };
+  }
+  if (raw === "ambiguous") return { basis: raw, source, expected };
+  if (expected === "") return { code: "MISSING_EVIDENCE", reason: `expected_basis ${raw} needs the expected result itself`, missing: ["expected"] };
+  if (source === null) return { code: "EXPECTED_SOURCE_REQUIRED", reason: `expected_basis ${raw} needs expected_source: ${raw === "stated" ? "the ticket field or section that states it" : raw === "developer" ? "the developer's name" : "the clarification comment or the person who answered"}`, missing: ["expected_source"] };
+  if (raw === "developer" && !PLAIN_NAME.test(source)) return { code: "EXPECTED_SOURCE_INVALID", reason: "expected_source for a developer-stated expected result is the developer's plain name" };
+  if (raw === "stated") {
+    const st = input.source_text === undefined || input.source_text === null ? null : text(input.source_text);
+    // Review 0.9.9 (P1): every origin — a production report or a developer's finding states its expected result in its own text too.
+    if (!o.recorded && (st === null || st === "")) {
+      return { code: "SOURCE_TEXT_REQUIRED", reason: "an expected result stated by the source needs the source's own text as source_text (copied verbatim), so the statement can be checked — or record it as developer (a named person said it)", missing: ["source_text"] };
+    }
+    if (st !== null && st !== "" && !statedIn(st, expected)) {
+      return { code: "EXPECTED_NOT_IN_SOURCE", reason: "the expected result is not in the ticket's text, so the ticket does not state it — record it as developer (a named person said it), clarified (QA answered) or unknown, never stated" };
+    }
+  }
+  return { basis: raw, source, expected };
+}
+
+/**
+ * 0.9.9 (C7): a tracker build string — `1.8.14 (24413)`, `v2.4.0-rc1` — kept as written for display and
+ * normalised to a safe id for identity. Null when it is not a build string (BUILD_VERSION_FORMAT).
+ */
+export function normalizeBuild(v: string): { id: string; original: string } | null {
+  const s = v.trim();
+  if (s === "" || s.length > 64 || /[\u0000-\u001f\u007f/\\]/.test(s) || s.includes("..")) return null;
+  if (isSafeKey(s)) return { id: s, original: s };
+  const id = s.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/-+/g, "-").replace(/^[-.]+|[-.]+$/g, "");
+  return isSafeKey(id) ? { id, original: s } : null;
 }
 
 /* ------------------------------------------------------------------ result */
@@ -151,11 +236,12 @@ function invalid(code: string, reason: string, extra: Record<string, unknown> = 
 }
 
 /** The evidence Dev needs to analyze a bug at all. Surfaces and found-in build may be unknown. */
-function missingEvidence(e: { title: string; steps: string[]; expected: string; actual: string }): string[] {
+function missingEvidence(e: { title: string; steps: string[]; expected: string; actual: string; expected_basis?: string }): string[] {
   return [
     ...(text(e.title) ? [] : ["title"]),
     ...(e.steps.map(text).filter(Boolean).length ? [] : ["steps"]),
-    ...(text(e.expected) ? [] : ["expected"]),
+    // 0.9.9 (FR-A1): an unknown or ambiguous expected result is declared, not missing — it blocks approval instead.
+    ...(text(e.expected) || UNRESOLVED_BASES.has(e.expected_basis ?? "") ? [] : ["expected"]),
     ...(text(e.actual) ? [] : ["actual"]),
   ];
 }
@@ -166,7 +252,7 @@ function missingEvidence(e: { title: string; steps: string[]; expected: string; 
  * Normalize an external, production or developer-discovered bug. No QA id, no QA scope and
  * no feature is required — and none is invented.
  */
-export function normalizeBug(input: Record<string, unknown>, source: Record<string, unknown> = { source: "input" }): Record<string, any> {
+export function normalizeBug(input: Record<string, unknown>, source: Record<string, unknown> = { source: "input" }, o: { legacy?: boolean; recorded?: boolean } = {}): Record<string, any> {
   const origin = input.origin;
   if (typeof origin !== "string" || !(DEV_ORIGINS as readonly string[]).includes(origin)) {
     return invalid("INVALID_ORIGIN", `origin must be one of ${DEV_ORIGINS.join(", ")} (a QA bug is read with \`lookup\`)`);
@@ -186,6 +272,7 @@ export function normalizeBug(input: Record<string, unknown>, source: Record<stri
   }
 
   const steps = Array.isArray(input.steps) ? (input.steps as unknown[]).map(text).filter((s) => s !== "") : [];
+  const prov = expectedProvenance(input, origin, o);
   const evidence = {
     title: text(input.title),
     description: input.description === undefined || input.description === null ? null : text(input.description),
@@ -196,16 +283,27 @@ export function normalizeBug(input: Record<string, unknown>, source: Record<stri
     environment: input.environment === undefined || input.environment === null ? null : text(input.environment),
     linked_cases: [] as string[],
     related_scopes: [] as string[],
+    expected_basis: "basis" in prov ? prov.basis : undefined,
+    expected_source: "basis" in prov ? prov.source : null,
   };
   const missing = missingEvidence(evidence);
   if (missing.length) return invalid("MISSING_EVIDENCE", `required evidence missing: ${missing.join(", ")}`, { missing });
+  if (!("basis" in prov)) return invalid(prov.code, prov.reason, prov.missing ? { missing: prov.missing } : {});
 
   const surfaces = Array.isArray(input.surfaces) ? [...new Set((input.surfaces as unknown[]).map(text).filter(Boolean))] : [];
-  const found = input.found_in_build === undefined || input.found_in_build === null || input.found_in_build === "" ? null : text(input.found_in_build);
+  const foundRaw = input.found_in_build === undefined || input.found_in_build === null || input.found_in_build === "" ? null : text(input.found_in_build);
   const related = input.related_feature === undefined || input.related_feature === null || input.related_feature === "" ? null : text(input.related_feature);
-  for (const [what, v] of [["surface", surfaces], ["found_in_build", found === null ? [] : [found]], ["related_feature", related === null ? [] : [related]]] as const) {
+  for (const [what, v] of [["surface", surfaces], ["related_feature", related === null ? [] : [related]]] as const) {
     const bad = (v as string[]).find((x) => !isSafeKey(x));
     if (bad !== undefined) return invalid("UNSAFE_IDENTITY", `${what} ${JSON.stringify(bad)} is not a safe id`);
+  }
+  // 0.9.9 (C7): a tracker build string is normalised, never a reason to call the evidence insufficient.
+  const warnings: Array<{ code: string; message: string }> = [];
+  const build = foundRaw === null ? null : normalizeBuild(foundRaw);
+  if (foundRaw !== null && build === null) warnings.push({ code: "BUILD_VERSION_FORMAT", message: `found-in build ${JSON.stringify(foundRaw.slice(0, 80))} is not a build string this plugin can record (at most 64 printable characters, no path separators) — recorded as unknown` });
+  const found = build?.id ?? null;
+  if (UNRESOLVED_BASES.has(evidence.expected_basis as string)) {
+    warnings.push({ code: "EXPECTED_UNRESOLVED", message: `the expected result is ${evidence.expected_basis} — the bug can be analysed, but no plan or fix cycle can be approved until QA or the owner states the expected behaviour` });
   }
 
   const identity: Identity = {
@@ -228,10 +326,12 @@ export function normalizeBug(input: Record<string, unknown>, source: Record<stri
     context_level: "full",
     qa_state: null,
     qa_state_verified: false,
-    warnings: [],
+    warnings,
+    expected_unresolved: UNRESOLVED_BASES.has(evidence.expected_basis as string),
     provenance: { evidence: source, state: null },
     identity,
     evidence,
+    ...(build !== null && build.original !== build.id ? { found_in_build_original: build.original } : {}),
     bug_evidence_fingerprint: evidenceFingerprint({ ...evidence, surfaces, found_in_build: found }),
     ...(extUrl !== null ? { external_url: extUrl as string } : {}),
     qa: null,
@@ -692,6 +792,9 @@ export function lookupQaBug(qaRoot: string, ref: string): Record<string, any> {
     environment: null,
     linked_cases: rec.linked_cases,
     related_scopes: rec.related_scopes,
+    // 0.9.9: QA's own hash-verified report states it.
+    expected_basis: "stated",
+    expected_source: `QA report (qa-ledger/scopes/bug/${id}.jsonl)`,
   };
   const context = {
     identity,
@@ -804,6 +907,9 @@ function main(): void {
       description: value("description"),
       steps: values("step").length ? values("step") : undefined,
       expected: value("expected"),
+      expected_basis: value("expected-basis"),
+      expected_source: value("expected-source"),
+      source_text: value("source-text"),
       actual: value("actual"),
       surfaces: value("surfaces")?.split(",").map((s) => s.trim()).filter(Boolean),
       found_in_build: value("found-in-build"),

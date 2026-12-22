@@ -438,6 +438,8 @@ When the work uncovers a question that must be answered before the task can be f
    That task still goes through every gate (§5, §6). When in doubt, record `implementation` and stop.
 5. **When the question is resolved**, resume the task (`--mode resume`). The gate re-checks its questions, and the approval of any document the answer changed, at that moment.
 
+**Found another bug during this task?** Follow `docs/command-handoff.md` § Found another bug?. It never widens this task: record it, ticket it with one confirmation, and continue the task.
+
 ## 7d. When the code-edit hook refuses an edit (feature work)
 
 During a feature task the code-edit hook can **deny** an edit (`docs/task-state-contract.md` § Feature work: the code-edit hook):

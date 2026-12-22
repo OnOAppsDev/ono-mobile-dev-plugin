@@ -489,6 +489,36 @@ export interface RoutingFreshness {
   routingChangeCount: number;
   /** How many changed paths were judged ordinary (counts only — never routing). */
   ordinaryChangeCount: number;
+  /**
+   * 0.9.9 (C8, owner D4): routine changes that add or remove no target — a .gitignore, an Android
+   * assets/ file, a build.gradle edit that touches no target line. They leave routing CLEAN, and the
+   * single-target exception then also needs the ticket to corroborate the target. "path — why".
+   */
+  routineChanges?: string[];
+}
+
+/** 0.9.9 (C8): build.gradle lines that can add, remove or change a target — any of them on a changed line keeps it routing-relevant. */
+const GRADLE_TARGET_LINE = /\b(applicationId(Suffix)?|productFlavors|flavorDimensions|dimension|missingDimensionStrategy|namespace|(target|min|compile)Sdk(Version)?|include|sourceSets|buildTypes|com\.android\.(application|library|dynamic-feature|test)|kotlin\(["']multiplatform|plugins\s*\{|apply\s+plugin|android\s*\{|leanback|television)\b/i;
+
+/**
+ * 0.9.9 (C8): is a change that classifyChange called routing-relevant only routine — it can add or
+ * remove no target? Null when it stays relevant. Fails closed: anything unreadable stays relevant.
+ */
+export function routineChange(targetRoot: string, knowledgeHead: string, rel: string, why: string): string | null {
+  const p = comparablePath(rel);
+  const base = p.split("/").pop() ?? p;
+  if (why === "not a recognised source, resource or documentation file" && base === ".gitignore") return "ignore rules only";
+  if (why === "not a recognised source, resource or documentation file" && /(^|\/)src\/[^/]+\/assets\//.test(p)) return "an Android asset file";
+  if (why === "build or target configuration" && /^build\.gradle(\.kts)?$/.test(base)) {
+    if (git(targetRoot, ["cat-file", "-e", `${knowledgeHead}:${rel}`]) === null || !existsSync(join(targetRoot, rel))) return null; // added or removed: a module may have come or gone
+    const diff = gitRaw(targetRoot, ["diff", "--no-ext-diff", "--unified=0", knowledgeHead, "--", rel]);
+    if (diff === null) return null;
+    // Diff content lines, not a path listing (paths come NUL-delimited through gitPaths).
+    const changed = diff.split(/\r?\n/).filter((l) => /^[+-]/.test(l) && !/^(\+\+\+|---)\s/.test(l));
+    if (changed.length === 0 || changed.some((l) => GRADLE_TARGET_LINE.test(l))) return null;
+    return "a build.gradle change that touches no target line (dependencies, versions)";
+  }
+  return null;
 }
 
 /** Build and target configuration, by file name — wherever it is in the repository. */
@@ -928,6 +958,7 @@ export function computeRoutingFreshness(targetRoot: string, knowledgeHead: strin
   const before = new Set(topBefore), now = new Set(topNow);
 
   const relevant = new Map<string, string>();
+  const routine: string[] = [];
   let ordinary = 0;
   const seen = new Set<string>();
   for (const c of changes) {
@@ -942,7 +973,11 @@ export function computeRoutingFreshness(targetRoot: string, knowledgeHead: strin
       buildInputs,
     });
     if (why === null) ordinary++;
-    else relevant.set(c.path, why);
+    else {
+      const r = c.why === null ? routineChange(targetRoot, knowledgeHead, c.path, why) : null;
+      if (r !== null) routine.push(`${c.path} — ${r}`);
+      else relevant.set(c.path, why);
+    }
   }
   // A surface's evidence that no longer exists: the surface itself may be gone.
   for (const ref of [...model.surfaces.flatMap((s) => s.evidence), ...model.sharedCode.flatMap((c) => c.evidence)]) {
@@ -954,7 +989,7 @@ export function computeRoutingFreshness(targetRoot: string, knowledgeHead: strin
   if (list.length > 0) {
     return { status: "ROUTING_CHANGED", reason: `${list.length} routing-relevant change(s) since the knowledge was generated (committed or not)`, routingChanges: list.slice(0, MAX_LISTED_FILES), routingChangeCount: list.length, ordinaryChangeCount: ordinary };
   }
-  return { status: "CLEAN", reason: ordinary === 0 ? "nothing changed since the knowledge was generated" : `${ordinary} ordinary source change(s), none routing-relevant`, routingChanges: [], routingChangeCount: 0, ordinaryChangeCount: ordinary };
+  return { status: "CLEAN", reason: ordinary === 0 && routine.length === 0 ? "nothing changed since the knowledge was generated" : `${ordinary} ordinary source change(s)${routine.length ? ` and ${routine.length} routine change(s) that add or remove no target` : ""}, none routing-relevant`, routingChanges: [], routingChangeCount: 0, ordinaryChangeCount: ordinary, ...(routine.length ? { routineChanges: routine.sort().slice(0, MAX_LISTED_FILES) } : {}) };
 }
 
 /** Git output kept byte-exact (no trimming), or null on failure — for reading a file at a revision. */
@@ -1535,7 +1570,7 @@ export const FORM_FACTOR_DEVICE: Readonly<Record<string, "mobile" | "tv">> = { h
 export const SINGLE_TARGET_PAIRS = ["android/mobile", "android/tv", "ios/mobile", "ios/tv", "react-native/mobile"] as const;
 
 export type SingleTarget =
-  | { status: "single"; platform: string; device_type: string; surfaces: string[]; knowledgeHead: string; mapping: Array<{ surface: string; platform: string | null; formFactor: string | null }> }
+  | { status: "single"; platform: string; device_type: string; surfaces: string[]; knowledgeHead: string; mapping: Array<{ surface: string; platform: string | null; formFactor: string | null }>; routineChanges?: string[] }
   | { status: "none"; reason: string };
 
 /**
@@ -1594,7 +1629,7 @@ export function singleRoutingTarget(r: KnowledgeResult): SingleTarget {
     const shared = (r.sharedCode ?? []).some((c) => ids.every((id) => c.sharedBy.includes(id)));
     if (!linked || !shared) return none("the React Native surfaces are not proven to be one application (sharedWith and one shared-code root shared by every surface)");
   }
-  return { status: "single", platform, device_type, surfaces: [...ids].sort(), knowledgeHead, mapping };
+  return { status: "single", platform, device_type, surfaces: [...ids].sort(), knowledgeHead, mapping, ...(rf.routineChanges?.length ? { routineChanges: rf.routineChanges } : {}) };
 }
 
 /**

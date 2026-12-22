@@ -55,6 +55,8 @@ import { containedPath, writeOnce } from "./atomic-file.ts";
 import { withBugLocks } from "./lifecycle-lock.ts";
 import { canonicalLineEndings, lineEndingForms, matchesSomeLineEndingForm } from "./line-endings.ts";
 import { writeStdout } from "./write-output.ts";
+import { expectedUnresolved } from "./expected-result.ts";
+import { premiseProblem } from "./plan-premises.ts";
 
 const sha = (b: string | Buffer): string => `sha256:${createHash("sha256").update(b).digest("hex")}`;
 
@@ -372,6 +374,18 @@ export function approveWorkPackage(path: string, options: { by?: string; kind?: 
     if (stop !== null) return refuse(stop.outcome, stop.reason, { route: stop.route ?? null });
     const h = historyCheck(where.root, where.key, buf, now.recorded.approved_fingerprint ?? null, cycle);
     if (!h.ok) return refuse(h.code, h.message, h.moved ? { moved: h.moved } : {});
+    // 0.9.9 (FR-A4): a bug whose expected behaviour is unknown or ambiguous is never approved.
+    // A plan becoming approved (new or changed) needs verified provenance; re-approving the approved content doesn't.
+    const open = expectedUnresolved(where.root, where.key, canonicalLineEndings((splitDocument(buf) as any).body as Buffer).toString("utf-8"), undefined, { newApproval: now.status !== "approved" });
+    if (open !== null) return refuse(open.code, `${open.message} — nothing was approved`, { route: "/analyze-bug <bug-ref>" });
+    // 0.9.9 (C4): never approve a plan whose repository premises are gone.
+    if (now.status !== "approved") {
+      // A premise that changed refuses; one not recorded for this version of the plan is recorded by `check`,
+      // which the command always runs before approval. (Deleting the record itself is tampering with a helper
+      // record — a stated limitation, like any local record a process could rewrite.)
+      const pp = premiseProblem(where.root, where.key, buf.toString("utf-8"));
+      if (pp !== null && pp.code === "PLAN_PREMISE_CHANGED") return refuse(pp.code, `${pp.message} — nothing was approved`, { route: "/analyze-bug <bug-ref>", ...(pp.changed ? { changed: pp.changed } : {}) });
+    }
   }
 
   const body = (splitDocument(buf) as any).body as Buffer;
