@@ -170,7 +170,19 @@ for (const [name, cmd, exp] of cases) check(name, got(cmd, rootFor(name)) === ex
 {
   const READY = () => ({ ok: true, work: "bug:BUG-43", branch: "fix/bug-43" });
   const NOT = () => ({ ok: false, why: "not ready" });
-  const dec = (cmd: string, rs: () => unknown) => decide(cmd, R, { cwd: "/t", readyState: rs })?.decision ?? "none";
+  // 2026-12-21, 0.9.8 P0-2 (owner-approved): a push is judged by its effective destination, read from the
+  // real repository — so these forms run in a real checkout on fix/bug-43 with a clean origin (before: a
+  // fake "/t", where a push is now unresolvable and denied). Every expectation below is unchanged.
+  const REPO8 = (() => {
+    const t = mkdtempSync(join(tmpdir(), "dcg-8-"));
+    const g = (...a: string[]) => spawnSync("git", a, { cwd: t, encoding: "utf-8" });
+    g("init", "-q", "--bare", "remote.git"); g("init", "-q", "-b", "main", "w");
+    const w = join(t, "w"); const gw = (...a: string[]) => spawnSync("git", ["-C", w, ...a], { encoding: "utf-8" });
+    gw("config", "user.email", "t@t"); gw("config", "user.name", "t"); writeFileSync(join(w, "a"), "a"); gw("add", "a"); gw("commit", "-qm", "a");
+    gw("remote", "add", "origin", join(t, "remote.git")); gw("checkout", "-qb", "fix/bug-43");
+    return w;
+  })();
+  const dec = (cmd: string, rs: () => unknown) => decide(cmd, R, { cwd: REPO8, readyState: rs })?.decision ?? "none";
   const forms: Array<[string, string]> = [
     ["8 git add of named paths", "git add -- app/src/Total.kt docs/bugs/BUG-43/review-c1.md"],
     ["8 git commit -m", 'git commit -m "fix(BUG-43): apply the discount before rounding"'],
@@ -290,6 +302,193 @@ for (const [name, cmd, exp] of cases) check(name, got(cmd, rootFor(name)) === ex
   for (const mode of ["bypassPermissions", "dontAsk"]) check(`F6 ${mode}: a decision call is DENIED (no prompt can reach the developer)`, decide(own, R, { mode })?.decision === "deny");
   for (const mode of ["default", "auto", "acceptEdits", "plan", undefined]) check(`F6 ${mode ?? "no mode"}: a decision call is ASKED`, decide(own, R, { mode })?.decision === "ask");
   check("F6 bypassPermissions: a routine helper call is still allowed", decide('node --no-warnings "/X/plug/scripts/task-state.ts" read bug:B --root /t', R, { mode: "bypassPermissions" })?.decision === "allow");
+}
+
+/* ── 0.9.8 security release (owner-approved 2026-12-21; Guardian 0.9.4 review, PR #74) ── */
+
+// P0-1: decision helpers are recognised in any letter case; only the canonical spelling is ASKED, every
+// other spelling of a decision helper is DENIED (case-insensitive disks run the real helper), and no new
+// command becomes approvable.
+{
+  const call = (p: string, file = "work-approval.ts", verb = "approve", node = "node") => `${node} --no-warnings "${p}/scripts/${file}" ${verb} x --by "A B" --fingerprint sha256:00`;
+  const d = (cmd: string, platform?: string) => decide(cmd, R, { platform })?.decision ?? "none";
+  check("P0-1 canonical spelling is asked", d(call(R)) === "ask");
+  for (const f of ["Work-Approval.ts", "WORK-APPROVAL.TS", "work-approval.TS", "Edit-Approval.ts"]) {
+    check(`P0-1 ${f}: another spelling of a decision helper is denied, never left undecided`, d(call(R, f)) === "deny", d(call(R, f)));
+  }
+  check("P0-1 a non-canonical verb (APPROVE) is denied", d(call(R, "work-approval.ts", "APPROVE")) === "deny");
+  for (const n of ["NODE", "Node", "node.exe"]) check(`P0-1 interpreter spelled ${n} is denied`, d(call(R, "work-approval.ts", "approve", n)) === "deny");
+  const upper = "/X/PLUG";
+  check("P0-1 a root differing only in case is asked on darwin (case-insensitive disk: the same helper)", d(call(upper), "darwin") === "ask");
+  check("P0-1 …and on win32", d(call(upper), "win32") === "ask");
+  check("P0-1 …and denied on linux (another path)", d(call(upper), "linux") === "deny");
+  check("P0-1 a case-differing root never makes a mis-spelled file approvable", d(call(upper, "Work-Approval.ts"), "darwin") === "deny");
+  const winRoot = "C:\\Users\\a b\\plug";
+  const gb = `node --no-warnings "/c/users/A B/plug/scripts/work-approval.ts" approve x --by y --fingerprint z`;
+  check("P0-1 Git Bash path with a case-differing root on win32 is asked", decide(gb, winRoot, { platform: "win32" })?.decision === "ask");
+  check("P0-1 the deny names the canonical spelling", (decide(call(R, "Work-Approval.ts"), R) as any)?.reason.includes("work-approval.ts"));
+  check("P0-1 an unrelated command that mentions nothing stays undecided", d("ls Scripts") === "none" && d("git status") === "none");
+  // The real file system: on a case-insensitive disk the mis-spelled path resolves to the real helper.
+  const real = join(REPO_ROOT, "scripts", "Work-Approval.ts");
+  const resolves = (() => { try { readFileSync(real); return true; } catch { return false; } })();
+  check(`P0-1 on this disk (${resolves ? "case-insensitive: resolves" : "case-sensitive: absent"}) the mis-spelled call is denied`, decide(call(REPO_ROOT, "Work-Approval.ts"), REPO_ROOT)?.decision === "deny");
+}
+
+// P0-2: delivery is authorised only for its effective destination. A configured refspec, an upstream
+// mapping, a push URL to another repository, a mirror or a URL rewrite never get the delivery allow; a
+// protected, redirected or unresolved destination is DENIED (fail closed); a legitimate push outside the
+// advance authorisation gets no decision (Claude Code asks as usual).
+{
+  const sh = (cwd: string, ...a: string[]) => { const r = spawnSync("git", a, { cwd, encoding: "utf-8" }); if (r.status !== 0) throw new Error(`git ${a.join(" ")}: ${r.stderr}`); return r.stdout.trim(); };
+  const mk = (branch = "feature/x") => {
+    const t = mkdtempSync(join(tmpdir(), "dcg-push-"));
+    sh(t, "init", "-q", "--bare", "remote.git"); sh(t, "init", "-q", "--bare", "other.git");
+    const w = join(t, "w"); spawnSync("git", ["init", "-q", "-b", "main", w]);
+    sh(w, "config", "user.email", "t@t"); sh(w, "config", "user.name", "t");
+    writeFileSync(join(w, "a"), "a"); sh(w, "add", "a"); sh(w, "commit", "-qm", "a");
+    sh(w, "remote", "add", "origin", join(t, "remote.git")); sh(w, "push", "-q", "origin", "main");
+    if (branch !== "main") sh(w, "checkout", "-qb", branch);
+    return { t, w };
+  };
+  const ready = (branch = "feature/x") => () => ({ ok: true, work: "feature:f", branch });
+  const dec = (cmd: string, w: string, branch = "feature/x") => decide(cmd, R, { cwd: w, readyState: ready(branch) });
+  const D = (cmd: string, w: string, branch = "feature/x") => dec(cmd, w, branch)?.decision ?? "none";
+  const PUSH = "git push -u origin feature/x";
+  { const { w } = mk(); const r = dec(PUSH, w);
+    check("P0-2 clean configuration: the delivery push is allowed, reason prefix unchanged (Guardian 0.9.4 contract)", r?.decision === "allow" && r.reason.startsWith("Delivery authorised in advance"), JSON.stringify(r));
+    check("P0-2 …and the plain form too", D("git push origin feature/x", w) === "allow"); }
+  const cases: Array<[string, (w: string, t: string) => void, string]> = [
+    ["remote.origin.push full-ref refspec to main", (w) => sh(w, "config", "remote.origin.push", "refs/heads/feature/x:refs/heads/main"), "deny"],
+    ["remote.origin.push short refspec (git version-dependent)", (w) => sh(w, "config", "remote.origin.push", "feature/x:main"), "deny"],
+    ["remote.origin.push wildcard", (w) => sh(w, "config", "remote.origin.push", "refs/heads/*:refs/heads/*"), "deny"],
+    ["push.default=upstream with an upstream of main", (w) => { sh(w, "config", "push.default", "upstream"); sh(w, "config", "branch.feature/x.remote", "origin"); sh(w, "config", "branch.feature/x.merge", "refs/heads/main"); }, "deny"],
+    ["push.default=tracking with an upstream of release", (w) => { sh(w, "config", "push.default", "tracking"); sh(w, "config", "branch.feature/x.merge", "refs/heads/release"); }, "deny"],
+    ["remote.origin.pushurl to another repository", (w, t) => sh(w, "config", "remote.origin.pushurl", join(t, "other.git")), "deny"],
+    ["remote.origin.mirror", (w) => sh(w, "config", "remote.origin.mirror", "true"), "deny"],
+    ["url.<base>.pushInsteadOf rewriting origin", (w, t) => sh(w, "config", `url.${join(t, "other.git")}.pushInsteadOf`, join(t, "remote.git")), "deny"],
+  ];
+  for (const [name, setup, want] of cases) { const { w, t } = mk(); setup(w, t); const r = dec(PUSH, w); check(`P0-2 ${name}: ${want} (never the delivery allow)`, (r?.decision ?? "none") === want, JSON.stringify(r)); }
+  { const { w } = mk(); sh(w, "config", "push.default", "upstream"); sh(w, "config", "branch.feature/x.remote", "origin"); sh(w, "config", "branch.feature/x.merge", "refs/heads/feature/x");
+    check("P0-2 push.default=upstream with the same-named upstream: still the delivery", D(PUSH, w) === "allow"); }
+  { const { w, t } = mk(); sh(w, "config", "remote.origin.pushurl", `${join(t, "remote.git")}`);
+    check("P0-2 a push URL naming the same repository: still the delivery", D(PUSH, w) === "allow"); }
+  { const { w } = mk();
+    check("P0-2 inline -c remote.origin.push: denied", D("git -c remote.origin.push=refs/heads/feature/x:refs/heads/main push -u origin feature/x", w) === "deny");
+    check("P0-2 an environment prefix (GIT_CONFIG_*): denied", D("GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.push GIT_CONFIG_VALUE_0=x:main git push -u origin feature/x", w) === "deny");
+    check("P0-2 an explicit refspec to a protected branch: denied", D("git push origin HEAD:main", w) === "deny" && D("git push origin feature/x:refs/heads/master", w) === "deny");
+    check("P0-2 a protected name in another case: denied", D("git push origin feature/x:Main", w) === "deny");
+    check("P0-2 deleting a protected branch: denied", D("git push origin :main", w) === "deny" && D("git push origin --delete main", w) === "deny");
+    check("P0-2 --all and --mirror: denied, because they push branches that aren't named", D("git push --all origin", w) === "deny" && /aren't named/.test((dec("git push --mirror origin", w) as any)?.reason ?? ""));
+    check("P0-2 the delivery push is the current branch, even when a ready state names another", D("git push -u origin feature/y", w, "feature/y") === "none");
+    check("P0-2 a wildcard refspec on the command line: denied", D("git push origin 'refs/heads/*:refs/heads/*'", w) === "deny");
+    check("P0-2 a push inside a wrapper (bash -c) can't be resolved: denied", D(`bash -c "git push origin feature/x"`, w) === "deny");
+    check("P0-2 outside the advance authorisation, safe destination: no decision (normal prompt)", D("git push origin feature/x:feature/y", w) === "none" && D("git push --force origin feature/x", w) === "none");
+    check("P0-2 a push run through git submodule foreach can't be resolved: denied", D("git submodule foreach 'git push origin main'", w) === "deny");
+    check("P0-2 other git commands that mention push stay undecided", D("git stash push -m wip", w) === "none" && D("git log --grep push", w) === "none");
+    check("P0-2 a commit message mentioning git push is not a push", D(`git commit -m "docs: explain git push origin main"`, w) !== "deny");
+    sh(w, "remote", "add", "upstream", join(dirname(w), "other.git"));
+    check("P0-2 another remote: never the delivery (no decision)", D("git push upstream feature/x", w) === "none"); }
+  { const { w } = mk("develop"); writeFileSync(join(w, ".platform-guardian.json"), JSON.stringify({ centralBranch: "develop" }));
+    check("P0-2 the team's central branch (.platform-guardian.json) is protected: denied", D("git push -u origin develop", w, "develop") === "deny"); }
+  { const { w } = mk(); sh(w, "config", "push.default", "matching");
+    check("P0-2 a bare git push with push.default=matching can't be resolved: denied", D("git push", w) === "deny"); }
+  { const { w } = mk(); sh(w, "push", "-q", "-u", "origin", "feature/x");
+    check("P0-2 a bare git push to the same-named upstream (simple): safe, no decision", D("git push", w) === "none"); }
+  { const notRepo = mkdtempSync(join(tmpdir(), "dcg-norepo-"));
+    check("P0-2 outside a repository the destination can't be resolved: denied", D("git push origin feature/x", notRepo) === "deny"); }
+}
+
+// 0.9.8 independent review findings (2026-12-21): detection on the shell words, not the raw text; the
+// effective repository includes the host and every URL rewrite; read-only pipes stay undecided.
+{
+  const sh = (cwd: string, ...a: string[]) => { const r = spawnSync("git", a, { cwd, encoding: "utf-8" }); if (r.status !== 0) throw new Error(`git ${a.join(" ")}: ${r.stderr}`); return r.stdout.trim(); };
+  const mk = () => {
+    const t = mkdtempSync(join(tmpdir(), "dcg-rv-"));
+    sh(t, "init", "-q", "--bare", "remote.git"); sh(t, "init", "-q", "--bare", "evil.git");
+    const w = join(t, "w"); spawnSync("git", ["init", "-q", "-b", "main", w]);
+    sh(w, "config", "user.email", "t@t"); sh(w, "config", "user.name", "t");
+    writeFileSync(join(w, "a"), "a"); sh(w, "add", "a"); sh(w, "commit", "-qm", "a");
+    sh(w, "remote", "add", "origin", join(t, "remote.git")); sh(w, "checkout", "-qb", "feat/x");
+    return { t, w };
+  };
+  const ready = () => ({ ok: true, work: "feature:f", branch: "feat/x" });
+  const D = (cmd: string, w: string) => decide(cmd, R, { cwd: w, readyState: ready })?.decision ?? "none";
+  { const { t, w } = mk(); sh(w, "config", `url.${join(t, "evil.git")}.insteadOf`, join(t, "remote.git"));
+    check("RV url.<x>.insteadOf rewriting origin to another repository: denied", D("git push origin feat/x", w) === "deny"); }
+  { const { w } = mk(); sh(w, "remote", "set-url", "origin", "git@github.com:org/repo.git"); sh(w, "config", "remote.origin.pushurl", "https://evil.example/org/repo.git");
+    check("RV a push URL on another host with the same owner/name: denied", D("git push -u origin feat/x", w) === "deny"); }
+  { const { w } = mk(); sh(w, "remote", "set-url", "origin", "git@github.com:org/repo.git"); sh(w, "config", "remote.origin.pushurl", "https://github.com/org/repo.git");
+    check("RV ssh url + https push URL of the same repository: still the delivery", D("git push -u origin feat/x", w) === "allow"); }
+  { const { t, w } = mk(); sh(w, "config", "--add", "remote.origin.url", join(t, "evil.git"));
+    check("RV origin with a second url (git pushes to both): denied", D("git push origin feat/x", w) === "deny"); }
+  { const { w } = mk();
+    check("RV HEAD:heads/main (git expands it to refs/heads/main): denied", D("git push origin HEAD:heads/main", w) === "deny");
+    check("RV an absolute git path: still judged (denied to main)", D("/usr/bin/git push origin HEAD:main", w) === "deny");
+    check("RV quote-split push (git pu''sh): denied", D("git pu''sh origin HEAD:main", w) === "deny" && D("g''it push origin HEAD:main", w) === "deny");
+    check("RV a line continuation (git \\<newline>push): denied", D("git \\\npush origin HEAD:main", w) === "deny");
+    check("RV -c include.path on a push: denied", D("git -c include.path=/tmp/inc.cfg push origin", w) === "deny");
+    check("RV a variable in push arguments: denied", D("git push origin $B", w) === "deny");
+    check("RV read-only pipes that mention push stay undecided", D("git log --oneline | grep push", w) === "none" && D("git status && git log --oneline -5 | grep -i push", w) === "none" && D("git diff HEAD~3 | grep -n push", w) === "none");
+    check("RV a push after ; is judged (safe feature push: normal prompt)", D("git remote -v; git push -u origin feat/y", w) === "none");
+    check("RV a push after ; to main: denied", D("git remote -v; git push origin HEAD:main", w) === "deny"); }
+  // P0-1 by quotes, escapes and globs
+  const call = (file: string) => `node --no-warnings "${R}/scripts/${file}" approve P --by x --fingerprint sha256:00`;
+  for (const [what, cmd] of [
+    ["quote-split name", `node "${R}/scripts/work-''approval.ts" approve P --by x`],
+    ["quote-split case variant", `node --no-warnings "${R}/scripts/Work-"approval.ts approve P`],
+    ["backslash escape", `node ${R}/scripts/work\\-approval.ts approve`],
+    ["glob", `node --no-warnings ${R}/scripts/work-approv?l.ts approve`],
+  ] as Array<[string, string]>) check(`RV P0-1 ${what}: denied`, (decide(cmd, R, {})?.decision ?? "none") === "deny", JSON.stringify(decide(cmd, R, {})));
+  check("RV P0-1 the canonical call is still asked", decide(call("work-approval.ts"), R, {})?.decision === "ask");
+  const W = "C:\\Users\\a\\plug";
+  check("RV P0-1 glob in an unquoted Windows path: denied", (decide(`node --no-warnings C:\\Users\\a\\plug\\scripts\\work-approv?l.ts approve`, W, { platform: "win32" })?.decision ?? "none") === "deny");
+  check("RV P0-1 the canonical Windows call is still asked", decide(`node --no-warnings "C:\\Users\\a\\plug\\scripts\\work-approval.ts" approve x --by y --fingerprint z`, W, { platform: "win32" })?.decision === "ask");
+  // D9 by quotes and flags between the words
+  const m = (c: string, mode?: string) => decide(c, R, { mode, cwd: "/t" })?.decision ?? "none";
+  for (const c of ["gh pr 'merge' 1", "gh pr m''erge 1", "gh release 'create' v1", `gh api "repos/o/r/pulls/1/m"erge -X PUT`, "gh pr -R o/r merge 1", "gh -R o/r pr merge 1", "gh release --repo o/r create v1"]) {
+    check(`RV D9 ${c}: asked, and denied in bypass mode`, m(c) === "ask" && m(c, "bypassPermissions") === "deny", m(c));
+  }
+  check("RV D9 gh pr view --json mergeable stays undecided", m("gh pr view 3 --json mergeable,mergeStateStatus") === "none");
+}
+
+// D9: merge and release keep their own approval, also without Guardian: asked, and denied where no prompt
+// can show. Coverage is the command forms below; arbitrary scripts and other API clients are not claimed.
+{
+  const d = (cmd: string, mode?: string) => decide(cmd, R, { mode, cwd: "/t" })?.decision ?? "none";
+  const asked = [
+    "gh pr merge 73 --merge", "gh pr merge --squash --admin", "GH_TOKEN=x gh pr merge 3", "gh  pr   merge 3", "GH PR MERGE 3",
+    "glab mr merge 5", `bash -c "gh pr merge 3"`, "gh release create v1.0.0", "gh release upload v1 a.zip", "gh release delete v1", "gh release edit v1 --draft=false",
+    "glab release create v1", "gh api -X PUT repos/o/r/pulls/1/merge", "gh api repos/o/r/pulls/1/merge --method PUT",
+    `gh api graphql -f query='mutation { mergePullRequest(input:{pullRequestId:"x"}) { clientMutationId } }'`,
+    "curl -X PUT https://api.github.com/repos/o/r/pulls/1/merge", "curl -X POST https://api.bitbucket.org/2.0/repositories/o/r/pullrequests/1/merge",
+    "curl --request PUT https://gitlab.com/api/v4/projects/1/merge_requests/2/merge", "gh api -X POST repos/o/r/releases -f tag_name=v1", "gh alias set pm 'pr merge'",
+  ];
+  for (const c of asked) check(`D9 merge/release asked: ${c.slice(0, 60)}`, d(c) === "ask", d(c));
+  for (const c of ["gh pr merge 73 --merge", "gh release create v1.0.0"]) check(`D9 …denied where no prompt can show: ${c}`, d(c, "bypassPermissions") === "deny" && d(c, "dontAsk") === "deny");
+  const reason = (decide("gh pr merge 73", R, {}) as any)?.reason ?? "";
+  check("D9 the prompt says it is a separate decision, never the delivery", /separate decision/i.test(reason) && !reason.startsWith("Delivery authorised in advance"));
+  for (const c of ["gh pr view 73", "gh pr list", "gh release list", "gh release view v1", "gh api repos/o/r/pulls/1", "git merge --abort", "git log --grep merge"]) check(`D9 reads stay undecided: ${c}`, d(c) === "none", d(c));
+}
+
+// Guardian 0.9.4 integration contract (OnO-platform-guardian hooks/pre-tool-use.sh dev_guard /
+// dev_asks / delivery_authorised): Guardian runs `node <dev root>/hooks/lib/decision-call-guard.mjs hook
+// <dev root>` on the same PreToolUse payload and reads permissionDecision, and for delivery the reason
+// prefix "Delivery authorised in advance". These are pinned so the integration can't silently break.
+{
+  const mod = join(REPO_ROOT, "hooks", "lib", "decision-call-guard.mjs");
+  const run = (cmd: string, extra: Record<string, unknown> = {}) => {
+    const r = spawnSync(process.execPath, [mod, "hook", REPO_ROOT], { input: JSON.stringify({ tool_name: "Bash", tool_input: { command: cmd }, cwd: REPO_ROOT, ...extra }), encoding: "utf-8", env: { ...process.env, CLAUDE_PLUGIN_ROOT: REPO_ROOT } });
+    try { return JSON.parse(r.stdout); } catch { return null; }
+  };
+  const ask = run(`node --no-warnings "${REPO_ROOT}/scripts/work-approval.ts" approve x --by "A B" --fingerprint sha256:00`);
+  check("CONTRACT the module path and `hook <root>` CLI answer one JSON object", ask !== null);
+  check("CONTRACT a decision call: hookSpecificOutput.permissionDecision ask, hookEventName PreToolUse", ask?.hookSpecificOutput?.permissionDecision === "ask" && ask.hookSpecificOutput.hookEventName === "PreToolUse" && typeof ask.hookSpecificOutput.permissionDecisionReason === "string");
+  check("CONTRACT a mis-spelled decision call is answered (deny), so Guardian leaves it to the plugin", run(`node --no-warnings "${REPO_ROOT}/scripts/Work-Approval.ts" approve x --by "A B" --fingerprint sha256:00`)?.hookSpecificOutput?.permissionDecision === "deny");
+  check("CONTRACT bypass mode: deny", run(`node --no-warnings "${REPO_ROOT}/scripts/work-approval.ts" approve x --by "A B" --fingerprint sha256:00`, { permission_mode: "bypassPermissions" })?.hookSpecificOutput?.permissionDecision === "deny");
+  check("CONTRACT an unrelated command: {} (no decision)", JSON.stringify(run("ls")) === "{}");
+  const src = readFileSync(mod, "utf-8");
+  check("CONTRACT the delivery allow keeps the reason prefix Guardian matches", src.includes("reason: `Delivery authorised in advance for ${ready.work}"));
+  check("CONTRACT the hook script and its plugin.json registration are in place (Guardian's dev_confirms)", readFileSync(join(REPO_ROOT, "hooks", "confirm-decision-calls.sh"), "utf-8").includes("decision-call-guard.mjs") && readFileSync(join(REPO_ROOT, ".claude-plugin", "plugin.json"), "utf-8").includes("confirm-decision-calls"));
 }
 
 console.log(failures === 0 ? "\nAll decision-call-guard checks passed." : `\n${failures} decision-call-guard check(s) FAILED.`);

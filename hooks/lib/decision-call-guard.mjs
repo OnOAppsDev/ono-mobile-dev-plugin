@@ -31,11 +31,14 @@ export const DECISION_VERBS = {
   "feature-questions": ["answer", "accept", "withdraw", "reopen", "clear-mandatory", "import"],
 };
 const NAMES = Object.keys(DECISION_VERBS);
-const MENTION = new RegExp(`(${NAMES.join("|")})`);
+// 0.9.8 (P0-1, Guardian 0.9.4 review): detection is case-insensitive — on a case-insensitive disk
+// `scripts/Work-Approval.ts` runs the real helper. Only the canonical spelling is ever ASKED (simpleCall);
+// any other spelling of a decision helper is DENIED below. No new command becomes approvable.
+const MENTION = new RegExp(`(${NAMES.join("|")})`, "i");
 // A mention that could run or copy a decision helper: any decision verb, an interpreter or exec
 // word, or a copy / link / redirect. Reading (grep, cat, git log, ls) names it harmlessly.
-const DECISION_WORD = new RegExp(`(^|[^A-Za-z0-9_-])(${[...new Set(Object.values(DECISION_VERBS).flat())].join("|")})([^A-Za-z0-9_-]|$)`);
-const RUNS = /(^|[^A-Za-z0-9_-])(node|nodejs|tsx|ts-node|bun|deno|npx|sh|bash|zsh|dash|eval|source|exec|xargs|env|python3?|perl|ruby|cp|mv|ln|rsync|ditto|install|tee|dd)([^A-Za-z0-9_-]|$)|>|\.\s/;
+const DECISION_WORD = new RegExp(`(^|[^A-Za-z0-9_-])(${[...new Set(Object.values(DECISION_VERBS).flat())].join("|")})([^A-Za-z0-9_-]|$)`, "i");
+const RUNS = /(^|[^A-Za-z0-9_-])(node|nodejs|tsx|ts-node|bun|deno|npx|sh|bash|zsh|dash|eval|source|exec|xargs|env|python3?|perl|ruby|cp|mv|ln|rsync|ditto|install|tee|dd)([^A-Za-z0-9_-]|$)|>|\.\s/i;
 const INLINE = /(^|[\s;&|(`])(node|nodejs|tsx|ts-node|bun|deno)(\s+[^\s;&|]*)*\s+(-e|--eval|-p|--print|--input-type\b|eval\b|-)(\s|=|$)|\|\s*(node|nodejs|tsx|bun|deno|sh|bash|zsh|dash)(\s|$)|(^|[\s;&|(])(eval|source)\s|(^|[\s;&|(])(sh|bash|zsh|dash)\s+-c\b|base64\s+(-d|--decode|-D)/;
 const WHAT = {
   "work-approval approve": "Approve the plan",
@@ -97,8 +100,16 @@ export function words(cmd, tolerant = false) {
   return out;
 }
 
-/** The plugin helper a simple command runs: { script, verb, args, cwd } or null. */
-export function simpleCall(cmd, root) {
+/** Case-insensitive disks by default (0.9.8 P0-1): the plugin root may differ only in case there. */
+const CASE_INSENSITIVE = new Set(["darwin", "win32"]);
+/** The root prefix `scriptPath` starts with — compared case-folded on a case-insensitive platform — or undefined. */
+function rootBase(scriptPath, root, platform = process.platform) {
+  const fold = CASE_INSENSITIVE.has(platform) ? (x) => x.toLowerCase() : (x) => x;
+  return [`${slash(root)}/scripts/`, "${CLAUDE_PLUGIN_ROOT}/scripts/"].find((r) => fold(scriptPath).startsWith(fold(r)));
+}
+
+/** The plugin helper a simple command runs: { script, verb, args, cwd } or null. The file name and verb must be canonical. */
+export function simpleCall(cmd, root, platform = process.platform) {
   const w = words(cmd.trim());
   if (!w || !w.length) return null;
   let k = 0, cwd = null;
@@ -107,8 +118,7 @@ export function simpleCall(cmd, root) {
   if (rest.some((x) => typeof x !== "string")) return null;
   if (rest[0] !== "node" || rest[1] !== "--no-warnings" || rest.length < 4) return null;
   const scriptPath = slash(rest[2]);
-  const roots = [`${slash(root)}/scripts/`, "${CLAUDE_PLUGIN_ROOT}/scripts/"];
-  const base = roots.find((r) => scriptPath.startsWith(r));
+  const base = rootBase(scriptPath, root, platform);
   if (!base) return null;
   const file = scriptPath.slice(base.length);
   if (!/^[a-z0-9-]+\.ts$/.test(file)) return null;
@@ -126,7 +136,7 @@ export function simpleCall(cmd, root) {
 /** Read-only output filters a model appends to a routine call: 2>/dev/null, 2>&1, | head/tail -N, | grep [-EinvcF] <pattern>. */
 const FILTERS = /(\s+2>\/dev\/null|\s+2>&1|\s*\|\s*(head|tail)(\s+-n)?\s+-?\d+|\s*\|\s*grep(\s+-[EinvcFwo]+)*\s+('[^'\n]*'|"[^"$`\\\n]*"|[A-Za-z0-9_.:-]+))+\s*$/;
 
-export function routineCall(cmd, root) {
+export function routineCall(cmd, root, platform = process.platform) {
   const bare = cmd.trim().replace(FILTERS, "");
   let w = words(bare, true);
   if (!w || !w.length) return null;
@@ -144,7 +154,7 @@ export function routineCall(cmd, root) {
   const at = rest[1] === "--no-warnings" ? 2 : 1;
   const scriptPath = slash(rest[at] ?? "");
   if (scriptPath.replace("${CLAUDE_PLUGIN_ROOT}", "").includes("$")) return null;
-  const base = [`${slash(root)}/scripts/`, "${CLAUDE_PLUGIN_ROOT}/scripts/"].find((r) => scriptPath.startsWith(r));
+  const base = rootBase(scriptPath, root, platform);
   if (!base) return null;
   const file = scriptPath.slice(base.length);
   const m = /^([a-z0-9-]+)\.(ts|mjs)$/.exec(file);
@@ -281,14 +291,15 @@ export function readyState(dir, root, needReadiness) {
     const keys = entries.filter((f) => f.endsWith(".cycle-approval.json")).map((f) => {
       try { const r = JSON.parse(readFileSync(join(store, f), "utf-8")); return r.branch === branch ? r.bug_key : null; } catch { return null; }
     }).filter(Boolean);
-    const helper = (script, args) => JSON.parse(execFileSync(process.execPath, ["--no-warnings", join(root, "scripts", script), ...args], { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"], timeout: 45000 }));
+    const helper = (script, args) => JSON.parse(execFileSync(process.execPath, ["--no-warnings", join(root, "scripts", script), ...args], { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"], timeout: 10000 }));
     if (keys.length === 0) {
       // 0.9.7 R3 (REQ-097-DEL): feature work — the one feature whose run began on this branch, after its ready decision.
       const tasks = join(top, "docs", "tasks");
       let names = [];
-      try { names = readdirSync(tasks).filter((f) => f.endsWith("-task-state.json")); } catch { names = []; }
+      try { names = readdirSync(tasks).filter((f) => f.endsWith("-task-state.json")).slice(0, 200); } catch { names = []; }
+      // 0.9.8 (Guardian 0.9.4 item 3): bounded — only a file that names this branch is parsed, at most 200.
       const features = names.filter((f) => {
-        try { return Object.values(JSON.parse(readFileSync(join(tasks, f), "utf-8"))?.tasks ?? {}).some((t) => t?.execution?.baseline?.branch === branch); } catch { return false; }
+        try { const raw = readFileSync(join(tasks, f), "utf-8"); return raw.includes(JSON.stringify(branch)) && Object.values(JSON.parse(raw)?.tasks ?? {}).some((t) => t?.execution?.baseline?.branch === branch); } catch { return false; }
       }).map((f) => f.slice(0, -"-task-state.json".length));
       if (features.length !== 1) return { ok: false, why: "no single bug or feature is authorised on this branch" };
       const work = `feature:${features[0]}`;
@@ -306,6 +317,225 @@ export function readyState(dir, root, needReadiness) {
   }
 }
 
+/* ---- 0.9.8 (P0-2): the effective destination of every git push ------------------------------
+ * Advance authorisation covers one push: `git push [-u] origin <current branch>` landing on that same
+ * branch of origin's own repository. Git configuration can send that command elsewhere — a configured
+ * refspec (remote.<r>.push), an upstream mapping (push.default=upstream|tracking), a push URL, a mirror
+ * or a URL rewrite (url.<x>.pushInsteadOf). The destination is resolved offline (git config, no
+ * network): protected, redirected or unresolvable → DENY (fail closed); safe but not the authorised
+ * delivery → no decision (Claude Code's normal confirmation); the delivery itself → allowed below. */
+
+/** The command as the shell would see its words: quotes and backslashes removed, continued lines joined. Detection only — never used to authorise. */
+export const flatten = (c) => String(c).replace(/\\\r?\n/g, " ").replace(/['"\\]/g, "");
+/** The same with backslashes kept as path separators (Windows paths). Detection checks both readings. */
+export const flattenPath = (c) => String(c).replace(/\\\r?\n/g, " ").replace(/['"]/g, "").replace(/\\/g, "/");
+const PUSH_HINT = /\bgit(\.exe)?\b[\s\S]*\bpush\b/i;
+const GIT_CMD = /^(.*[\\/])?git(\.exe)?$/i;
+/** Does any command in the flattened text run `git … push` (by command position: after a separator, a wrapper or env settings)? */
+function pushAtCommandPosition(flat) {
+  for (let chunk of flat.split(/[;&|()`{}\n]|\$\(/)) {
+    let t = chunk.trim().split(/\s+/).filter(Boolean);
+    while (t.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(t[0]) || WRAPPERS.test(t[0]) || (t[0].startsWith("-") && t.length > 1))) t.shift();
+    if (!t.length || !GIT_CMD.test(t[0])) continue;
+    let j = 1;
+    while (j < t.length && t[j].startsWith("-")) j += ["-C", "-c"].includes(t[j]) ? 2 : 1;
+    if ((t[j] ?? "").toLowerCase() === "push") return true;
+    if (/^submodule$/i.test(t[j] ?? "") && t.slice(j + 1).some((x) => /^push$/i.test(x))) return true;
+  }
+  return false;
+}
+const OUTPUT_FILTERS = /(\s+2>\/dev\/null|\s+2>&1|\s*\|\s*(head|tail)(\s+-n)?\s+-?\d+)+\s*$/;
+const WRAPPERS = /^(bash|sh|zsh|dash|eval|env|xargs|sudo|command|exec|nohup|time|timeout|nice)$/i;
+
+function gitIn(dir, args) {
+  const { execFileSync } = process.getBuiltinModule("child_process");
+  return execFileSync("git", ["-C", dir, ...args], { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"], timeout: 5000 }).replace(/\n$/, "");
+}
+
+/** Repository identity of a remote URL: its last two path parts, without .git, lower-case (ssh and https of one repo agree). */
+/** Repository identity of a remote URL: host plus path, without .git — ssh, scp-like and https forms of one repository agree. */
+export function repoId(u) {
+  const s = String(u).trim().replace(/\\/g, "/");
+  let host = "", path = s, m;
+  if ((m = /^[a-z][a-z0-9+.-]*:\/\/(?:[^@/]*@)?([^/:]+)(?::\d+)?(\/.*)?$/i.exec(s))) { host = m[1]; path = m[2] ?? ""; }
+  else if (!/^[A-Za-z]:\//.test(s) && (m = /^(?:[^@/]*@)?([^/:]+):(?!\/)(.*)$/.exec(s))) { host = m[1]; path = m[2]; }
+  return `${host}/${path.replace(/\.git$/i, "").replace(/\/+$/, "").replace(/^\/+/, "")}`.toLowerCase();
+}
+
+/** Protected branch names (case-insensitive): main, master and the team's committed centralBranch — as Guardian reads them. */
+function protectedNames(top) {
+  const out = new Set(["main", "master"]);
+  try {
+    const { readFileSync } = process.getBuiltinModule("fs");
+    const { join } = process.getBuiltinModule("path");
+    const c = JSON.parse(readFileSync(join(top, ".platform-guardian.json"), "utf-8"))?.centralBranch;
+    if (typeof c === "string" && c.trim()) out.add(c.trim().replace(/^refs\/heads\//, "").toLowerCase());
+  } catch { /* none configured */ }
+  return out;
+}
+
+/** The pushes a command makes: null (no push), { unresolved } or { pushes: [{ dir, globals, args }] }. */
+export function gitPushes(cmd, cwd) {
+  if (typeof cmd !== "string") return null;
+  const flat = flatten(cmd), flatP = flattenPath(cmd);
+  if (!PUSH_HINT.test(flat) && !PUSH_HINT.test(flatP)) return null;
+  const w = words(cmd.trim().replace(OUTPUT_FILTERS, ""), true);
+  const { resolve } = process.getBuiltinModule("path");
+  if (!w) return pushAtCommandPosition(flat) || pushAtCommandPosition(flatP) ? { unresolved: "the command can't be read exactly (a wrapper, substitution, pipe, line break or escape)" } : null;
+  const segs = [[]];
+  for (const x of w) { if (typeof x === "string") segs[segs.length - 1].push(x); else segs.push([]); }
+  let dir = cwd, pushes = [];
+  for (const seg of segs) {
+    if (seg[0] === "cd" && seg.length === 2) { dir = resolve(dir, seg[1]); continue; }
+    let i = 0;
+    const env = [];
+    while (i < seg.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(seg[i])) env.push(seg[i++]);
+    const head = seg[i] ?? "";
+    if (WRAPPERS.test(head) && pushAtCommandPosition(flatten(seg.slice(i + 1).join(" ")))) return { unresolved: `git push inside ${head} can't be checked` };
+    if (!GIT_CMD.test(head)) continue;
+    const globals = []; let j = i + 1;
+    while (j < seg.length && seg[j].startsWith("-")) {
+      if (["-C", "-c"].includes(seg[j])) { globals.push([seg[j], seg[j + 1] ?? ""]); j += 2; continue; }
+      globals.push([seg[j], ""]); j++;
+    }
+    if (/^submodule$/i.test(seg[j] ?? "") && seg.slice(j + 1).some((x) => /\bpush\b/i.test(x))) return { unresolved: "a push run inside git submodule can't be checked" };
+    if ((seg[j] ?? "").toLowerCase() !== "push") continue;
+    if (env.length) return { unresolved: `environment settings before git push (${env.map((e) => e.split("=")[0]).join(", ")}) can change where it lands` };
+    if (seg.slice(j + 1).some((a) => a.includes("$"))) return { unresolved: "a variable in the push arguments can't be checked" };
+    pushes.push({ dir, globals, args: seg.slice(j + 1) });
+  }
+  return pushes.length ? { pushes } : null;
+}
+
+/** One push's verdict: { deny, reason } | { safe, delivery } — delivery when it is exactly the authorised form. */
+export function pushDestination(p) {
+  const deny = (why) => ({ deny: true, reason: `This push can't be allowed: ${why}. A push whose destination is protected, redirected or can't be determined is refused (fail closed) — nothing was pushed. Push the current feature branch as \`git push -u origin <branch>\` with no push redirect configured.` });
+  let dir = p.dir;
+  for (const [k, v] of p.globals) {
+    if (k === "-C") { const { resolve } = process.getBuiltinModule("path"); dir = resolve(dir, v); continue; }
+    if (k === "-c") return deny(`the inline setting -c ${v.split("=")[0]} can change where it lands`);
+    if (/^--(git-dir|work-tree|namespace|exec-path|config-env)/.test(k)) return deny(`${k} can redirect it`);
+  }
+  let top, branch, cfg;
+  try {
+    top = gitIn(dir, ["rev-parse", "--show-toplevel"]);
+    branch = gitIn(dir, ["branch", "--show-current"]);
+    cfg = gitIn(dir, ["config", "--list", "--includes"]).split("\n");
+  } catch { return deny("the repository or its configuration can't be read here"); }
+  const get = (key) => { const k = key.toLowerCase(); const v = cfg.filter((l) => { const e = l.indexOf("="); return (e < 0 ? l : l.slice(0, e)).toLowerCase() === k; }).map((l) => l.slice(l.indexOf("=") + 1)); return v; };
+  const one = (key) => { const v = get(key); return v.length ? v[v.length - 1] : null; };
+  const shortRef = (n) => String(n).replace(/^refs\//, "").replace(/^heads\//, "");
+  const isProtected = (name) => protectedNames(top).has(shortRef(name).toLowerCase());
+  const broad = ["--all", "--branches", "--mirror", "--prune"];
+  const known = new Set(["-u", "--set-upstream", "-f", "--force", "-n", "--dry-run", "-q", "--quiet", "-v", "--verbose", "--porcelain", "--no-verify", "--verify", "--progress", "--no-progress", "--atomic", "--no-atomic", "--follow-tags", "--no-follow-tags", "--tags", "--force-if-includes", "--no-force-if-includes", "-4", "-6", "--ipv4", "--ipv6", "--thin", "--no-thin", "-d", "--delete"]);
+  const opts = [], pos = [];
+  for (let i = 0; i < p.args.length; i++) {
+    const a = p.args[i];
+    if (broad.includes(a)) return deny(`${a} pushes branches that aren't named`);
+    if (/^--(receive-pack|exec)/.test(a)) return deny(`${a} runs another program on the remote`);
+    if (/^--force-with-lease/.test(a) || /^--signed/.test(a) || /^--recurse-submodules/.test(a)) { opts.push(a); continue; }
+    if (a === "-o" || a === "--push-option") { i++; continue; }
+    if (/^--push-option=/.test(a)) continue;
+    if (/^--repo=/.test(a)) { pos.unshift(a.slice(7)); continue; }
+    if (a.startsWith("-") && a !== "-") { if (!known.has(a)) return deny(`the option ${a} isn't one this check understands`); opts.push(a); continue; }
+    pos.push(a);
+  }
+  const del = opts.includes("-d") || opts.includes("--delete");
+  const named = pos.length ? pos[0] : one(`branch.${branch}.pushRemote`) ?? one("remote.pushDefault") ?? one(`branch.${branch}.remote`) ?? "origin";
+  const isUrl = /[/:\\]/.test(named) || named === ".";
+  let url = isUrl ? named : one(`remote.${named}.url`);
+  if (!isUrl && url === null) return deny(`the remote "${named}" isn't configured`);
+  if (!isUrl && new Set(get(`remote.${named}.url`).map(repoId)).size > 1) return deny(`remote.${named} has several URLs, so git pushes to each of them`);
+  if (!isUrl) {
+    if (get(`remote.${named}.push`).length) return deny(`remote.${named}.push is configured (${get(`remote.${named}.push`).join(", ")}), so git may push to another branch`);
+    if (/^true$/i.test(one(`remote.${named}.mirror`) ?? "")) return deny(`remote.${named}.mirror is set`);
+    const pu = get(`remote.${named}.pushurl`);
+    if (pu.some((u) => repoId(u) !== repoId(url))) return deny(`remote.${named}.pushurl sends it to another repository (${pu.join(", ")})`);
+    if (pu.length) url = pu[pu.length - 1];
+  }
+  // url.<base>.insteadOf and .pushInsteadOf rewrite the URL git actually pushes to (the longest match wins).
+  for (const kind of ["pushinsteadof", "insteadof"]) {
+    let best = null;
+    for (const l of cfg) {
+      const m = new RegExp(`^url\\.(.+)\\.${kind}=(.*)$`, "i").exec(l);
+      if (m && m[2] && String(url).startsWith(m[2]) && (!best || m[2].length > best[2].length)) best = m;
+    }
+    if (best && repoId(best[1] + String(url).slice(best[2].length)) !== repoId(url)) return deny(`url.${best[1]}.${kind === "insteadof" ? "insteadOf" : "pushInsteadOf"} rewrites it to another repository`);
+  }
+  const mode = (one("push.default") ?? "simple").toLowerCase();
+  const upstreamOf = (b) => { const m = one(`branch.${b}.merge`); return m ? m.replace(/^refs\/heads\//, "") : null; };
+  const dests = [];
+  let refs = pos.slice(1);
+  if (del) { for (const r of refs) { if (isProtected(r.replace(/^:/, ""))) return deny(`it deletes the protected branch ${r}`); } return { safe: true, delivery: false }; }
+  if (refs.length === 0) {
+    if (opts.includes("--tags")) return { safe: true, delivery: false };
+    if (!branch) return deny("HEAD is detached, so the branch it would push can't be determined");
+    if (mode === "matching") return deny("push.default=matching pushes every branch that exists on both sides");
+    if (mode === "nothing") return { safe: true, delivery: false };
+    if (mode === "upstream" || mode === "tracking") { const u = upstreamOf(branch); if (!u) return deny(`push.default=${mode} with no upstream for ${branch}`); if (u !== branch) return deny(`push.default=${mode} sends ${branch} to its upstream ${u}`); dests.push(u); }
+    else dests.push(branch);
+  }
+  for (let i = 0; i < refs.length; i++) {
+    let r = refs[i].replace(/^\+/, "");
+    if (r === "tag") { i++; continue; }
+    if (r.includes("*")) return deny(`the refspec ${r} pushes a pattern of branches`);
+    if (r.startsWith("refs/tags/")) continue;
+    let src = r, dst = null;
+    if (r.includes(":")) { [src, dst] = r.split(":"); if (src === "") { if (isProtected(dst)) return deny(`it deletes the protected branch ${dst}`); continue; } }
+    if (dst === null) {
+      if (src === "HEAD") { if (!branch) return deny("HEAD is detached"); src = branch; }
+      src = src.replace(/^refs\/heads\//, "");
+      dst = (mode === "upstream" || mode === "tracking") && upstreamOf(src) ? upstreamOf(src) : src;
+      // A hidden mapping (configuration, not the command) to another branch is an unauthorised destination.
+      if (dst !== src) return deny(`push.default=${mode} sends ${src} to its upstream ${dst}`);
+    }
+    dests.push(shortRef(dst));
+  }
+  const bad = dests.find(isProtected);
+  if (bad) return deny(`it would update the protected branch ${bad}`);
+  const delivery = !isUrl && named === "origin" && pos.length === 2 && dests.length === 1 && dests[0] === branch && pos[1] === branch && opts.every((o) => o === "-u" || o === "--set-upstream") && p.globals.length === 0;
+  return { safe: true, delivery, branch };
+}
+
+/** The verdict for every push in a command: null (no push), { deny, reason } or { safe, delivery }. */
+export function pushVerdict(cmd, cwd) {
+  const g = gitPushes(cmd, cwd);
+  if (!g) return null;
+  if (g.unresolved) return { deny: true, reason: `This push can't be allowed: ${g.unresolved}. A push whose destination can't be determined is refused (fail closed) — nothing was pushed. Run it as its own simple command: git push -u origin <branch>.` };
+  let delivery = g.pushes.length === 1;
+  for (const p of g.pushes) { const v = pushDestination(p); if (v.deny) return v; delivery = delivery && v.delivery; }
+  return { safe: true, delivery };
+}
+
+/* ---- 0.9.8 (D9): merge and release keep their own approval, also without Guardian ------------
+ * Asked in the developer's own confirmation; denied where no prompt can show. Covered: the gh / glab
+ * merge and release commands (any flags, env prefixes, wrappers, case), the GitHub / Bitbucket / GitLab
+ * merge and release REST endpoints and the GraphQL merge mutation through gh api / curl / wget / http,
+ * and gh alias set|import. NOT covered (stated, not claimed): a script file or alias made beforehand,
+ * other API clients (a program's own HTTP calls), a local `git merge` (its push to a protected branch is
+ * denied by P0-2). */
+const FLAGS = String.raw`(\s+-{1,2}[A-Za-z][\w-]*(=\S+)?(\s+(?!-)[^\s]+)?)*`;
+const MERGE_RELEASE = [
+  [new RegExp(String.raw`\b(gh|glab)${FLAGS}\s+(pr|mr)${FLAGS}\s+merge\b`, "i"), "Merge a pull request"],
+  [new RegExp(String.raw`\b(gh|glab)${FLAGS}\s+release${FLAGS}\s+(create|delete|edit|upload)\b`, "i"), "Create or change a release"],
+  [new RegExp(String.raw`\bgh${FLAGS}\s+alias${FLAGS}\s+(set|import)\b`, "i"), "Define a gh alias (it could merge or release)"],
+];
+const API_CLIENT = /\b(gh\s+api|curl|wget|https?|xh)\b/i;
+const API_WRITE = /(-X|--method|--request)[\s=]*['"]?(PUT|POST|PATCH|DELETE)\b|\s(-d|--data[a-z-]*|-f|-F|--field|--raw-field|--input)\b/i;
+const MERGE_ENDPOINT = /\/(pulls|pullrequests|merge_requests)\/\d+\/merge\b|mergePullRequest|mergeRequestAccept|merge_request_accept/i;
+const RELEASE_ENDPOINT = /\/releases(\b|\/)/i;
+
+export function mergeOrRelease(cmd) {
+  const c = `${flatten(cmd)} ${flattenPath(cmd)}`.replace(/\s+/g, " ");
+  for (const [re, what] of MERGE_RELEASE) if (re.test(c)) return what;
+  if (API_CLIENT.test(c)) {
+    if (/mergePullRequest/i.test(c)) return "Merge a pull request (GraphQL)";
+    if (MERGE_ENDPOINT.test(c) && API_WRITE.test(c)) return "Merge a pull request (API)";
+    if (RELEASE_ENDPOINT.test(c) && API_WRITE.test(c)) return "Create or change a release (API)";
+  }
+  return null;
+}
+
 const NO_PROMPT_MODES = new Set(["bypassPermissions", "dontAsk"]);
 const APPROVER = /^[A-Za-z0-9][A-Za-z0-9 ._@+-]{0,99}$/;
 const PLACEHOLDERS = new Set(["null", "none", "n/a", "na", "tbd", "todo", "true", "false", "yes", "no"]);
@@ -313,8 +543,18 @@ const PLACEHOLDERS = new Set(["null", "none", "n/a", "na", "tbd", "todo", "true"
 /** The hook decision for one Bash command: { decision, reason } or null (no decision). */
 export function decide(cmd, root, ctx = {}) {
   if (typeof cmd !== "string") return null;
+  // 0.9.8 (D9): merge and release are always their own decision — never part of the delivery.
+  const mr = mergeOrRelease(cmd);
+  if (mr) {
+    if (NO_PROMPT_MODES.has(ctx.mode)) return { decision: "deny", reason: `${mr} is a separate decision only the developer makes, and permission mode ${ctx.mode} shows no confirmation prompt — nothing was run. Switch to the default or auto mode (Shift+Tab) if you want it.` };
+    return { decision: "ask", reason: `${mr} — a separate decision. It is never part of the delivery authorised in advance (commit, push, draft PR). Approve only if you asked for exactly this.` };
+  }
+  // 0.9.8 (P0-2): every push is judged by its effective destination before anything else.
+  const pv = pushVerdict(cmd, ctx.cwd ?? process.cwd());
+  if (pv?.deny) return { decision: "deny", reason: pv.reason };
   const d = deliveryForm(cmd);
   if (d) {
+    if (d.step === "push" && pv?.delivery !== true) return null; // a safe push outside the advance authorisation: the normal confirmation
     const dir = d.cwd ?? ctx.cwd ?? process.cwd();
     const ready = (ctx.readyState ?? readyState)(dir, root, d.step === "push" || d.step === "draft-pr");
     if (!ready.ok) return null; // not authorised now: Claude Code's normal permission flow decides
@@ -323,7 +563,7 @@ export function decide(cmd, root, ctx = {}) {
   }
   // The label a decision call records (--by): reading it is never a decision.
   if (/^git config (--get )?user\.(name|email)$/.test(cmd.trim())) return { decision: "allow", reason: "Reads the git identity recorded as the decision's label." };
-  const call = simpleCall(cmd, root);
+  const call = simpleCall(cmd, root, ctx.platform);
   const isDecision = (c) => DECISION_VERBS[c.script]?.includes(c.verb) && !(c.verb === "import" && !c.args.some((a) => a === "--plan" || a.startsWith("--plan=")));
   if (call && isDecision(call)) {
     // 0.9.7 R4 (R1-F6): in a mode where Claude Code shows no permission prompt, an "ask" can't reach the
@@ -349,9 +589,20 @@ export function decide(cmd, root, ctx = {}) {
   if (call) {
     return { decision: "allow", reason: `Ono Dev Plugin routine helper (${call.script} ${call.verb}): reads or records the plugin's own state; never a human decision.` };
   }
-  const loose = routineCall(cmd, root);
+  const loose = routineCall(cmd, root, ctx.platform);
   if (loose) return { decision: "allow", reason: `Ono Dev Plugin routine helper (${loose.script}${loose.verb ? ` ${loose.verb}` : ""}): never a human decision.` };
-  if (MENTION.test(cmd) && (DECISION_WORD.test(cmd) || RUNS.test(cmd))) {
+  const flat = flatten(cmd);
+  // 0.9.8 (P0-1, review): a helper name split by quotes or escapes, or matched by a glob, is still a helper.
+  const inPlugin = (t) => [`${String(root).replace(/\\/g, "/")}/scripts/`, `${slash(root)}/scripts/`, "${CLAUDE_PLUGIN_ROOT}/scripts/"].some((r) => t.replace(/\\/g, "/").toLowerCase().includes(r.toLowerCase()));
+  const flatP = flattenPath(cmd);
+  if (RUNS.test(flat) && (inPlugin(flatP) || inPlugin(flat)) && /\/scripts\/[^\s]*[?*[]/.test(flatP)) {
+    return { decision: "deny", reason: "A plugin helper is run only by its exact path — a pattern (?, *, […]) could run a decision helper without its confirmation. Nothing was run. Use the exact command the helper printed." };
+  }
+  if ((MENTION.test(flat) || MENTION.test(flatP)) && (DECISION_WORD.test(flat) || RUNS.test(flat))) {
+    const helper = new RegExp(`(${NAMES.join("|")})(\\.ts)?`, "i").exec(flat)?.[1];
+    if (helper && !cmd.includes(`${helper.toLowerCase()}.ts`) && cmd.toLowerCase().includes(`${helper.toLowerCase()}.ts`)) {
+      return { decision: "deny", reason: `A Dev Plugin decision helper is run only by its exact name, scripts/${helper.toLowerCase()}.ts, in lower case — another spelling isn't a decision call (0.9.8). Nothing was run or recorded. Make the call again exactly as the helper printed it.` };
+    }
     return { decision: "deny", reason: "A Dev Plugin decision helper may run only as one simple command — node --no-warnings \"<plugin>/scripts/<helper>.ts\" <verb> … (optionally after cd \"<dir>\" &&) — so the developer's confirmation shows exactly what is decided. Not through a variable, wrapper, eval, pipe, copy, import or a second command. Run it as that one command." };
   }
   if (INLINE.test(cmd)) {

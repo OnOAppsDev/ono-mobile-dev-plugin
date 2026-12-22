@@ -381,15 +381,17 @@ try {
     // 2026-12-19, 0.9.7 R3 — re-pinned on purpose (owner decision REQ-097-DEL): §2a `done` goes on to delivery, §10 is the ready decision as one native confirmation (no typed name), and §11 delivers (one commit, push, draft PR) exactly as the bug section does; the bug section is unchanged.
     const split = body.indexOf("\n## Bug handoff");
     // 2026-12-19, 0.9.7 R4 — re-pinned on purpose (owner-authorised final validation, R1-F3): the 8-line report gets a fixed line template (PR, Changed, Tests, Review, Not verified, Next) after a live run ended with ~25 lines; 2026-12-20: at most two `Note:` lines, 8 lines in total, after a run appended a notes block; nothing else changed.
-    check("1 the feature command body is byte-identical, first", sha(body.slice(0, split)) === "b71973e8748a9b617338947ca1492fcd457050290ca1653867d979c413b39b6f");
+    // 2026-12-21, 0.9.8 security release (owner-approved): the Guardian sentence at delivery now says 0.9.4+ adds no prompt and older Guardian asks once each, and names the push-destination refusal (docs/guardian-integration.md § 12); nothing else changed.
+    check("1 the feature command body is byte-identical, first", sha(body.slice(0, split)) === "e27000b9c23c6244643a6fc1af8f8037597bd0794fe8f833c6d4103ac29d9c75");
     const bug = body.slice(split);
     // 2026-12-16, 0.9.6 DEV-44 — the bug section gains exactly one paragraph, the decision-call rule (bug-decision-calls.test.ts RULE,
     // pinned there verbatim); without it the section is still its pre-B4b content byte for byte.
+    // 2026-12-21, 0.9.8 — re-pinned on purpose: step 6's Guardian sentence (0.9.4+ adds no prompt; older asks once each; push-destination refusal); nothing else changed.
     // 2026-12-19, 0.9.7 R4 — re-pinned on purpose (R1-F3): step 7's 8-line report gets the same fixed line template (2026-12-20: with at most two `Note:` lines, 8 in total); nothing else changed.
     // 2026-12-18, 0.9.7 R1 — re-pinned on purpose (owner-approved: one native confirmation per decision, autonomous Bug Flow):
     // steps 4–7 present the ready decision, make the decision call at once (no chat question, --by the git identity), then deliver
     // (one commit, push, draft PR) as authorised in advance. Pinned below by "R1 …" checks; the DEV-44 rule is unchanged.
-    check("1 the bug section is byte-identical to its 0.9.7 R1 content, apart from the DEV-44 decision-call rule", bug.includes(`\n${DECISION_RULE}\n`) && sha(bug.replace(`\n${DECISION_RULE}\n`, "")) === "5a7ac63632aa2b90085db5c0eeb18de758e49eacfd42b59bac40cc2dd2c2b0ac", sha(bug.replace(`\n${DECISION_RULE}\n`, "")));
+    check("1 the bug section is byte-identical to its 0.9.7 R1 content, apart from the DEV-44 decision-call rule", bug.includes(`\n${DECISION_RULE}\n`) && sha(bug.replace(`\n${DECISION_RULE}\n`, "")) === "c84eb93f088dd5978a772288d76428188490d49f769bf2932f04ffa95e0d7171", sha(bug.replace(`\n${DECISION_RULE}\n`, "")));
     check("1 the bug section applies only to bug:<bug_key>", /^\n## Bug handoff \(`bug:<bug_key>`\)\n/.test(bug) && /Without a `bug:` prefix, nothing in this section applies/.test(bug));
     check("argument-hint documents the bug form", /^argument-hint: .*bug:<bug_key>/m.test(cmd));
     for (const s of ['scripts/qa-handoff-gate.ts" check bug:<bug_key>', 'scripts/qa-handoff-gate.ts" generate bug:<bug_key>', 'scripts/qa-handoff-gate.ts" approve bug:<bug_key>']) check(`the bug section runs ${s.split('" ')[1].split(" ")[0]}`, bug.includes(s));

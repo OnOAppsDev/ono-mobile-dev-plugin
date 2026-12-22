@@ -226,6 +226,60 @@ part is listed separately and is a **release** requirement, not an implementatio
 
 **Lock recovery.** `lifecycle-lock.ts recover` removes a stale lock only when its owner provably does not exist on this host, platform and PID namespace; otherwise the documented manual procedure applies. The Guardian should never delete lock files itself.
 
+## 12. 0.9.7 and 0.9.8: one native prompt per decision, delivery, merge and release
+
+**The plugin's own confirmation (0.9.7).**
+- `hooks/confirm-decision-calls.sh` runs `hooks/lib/decision-call-guard.mjs`. It **asks** on each decision-helper call (plan, fix cycle, planning set, verification, QA handoff, lifecycle decisions, question answers), showing what is decided, the content it is bound to and the label.
+- It **denies** indirect forms, and denies decisions in `bypassPermissions` / `dontAsk`. Routine helper calls are allowed.
+- **0.9.8 (P0-1):** a decision helper is recognised in any letter case, but only its exact lower-case name is asked. Any other spelling (`Work-Approval.ts`, which runs the real helper on a case-insensitive disk) is denied. No new command becomes approvable.
+
+**Delivery authorised in advance (0.9.7).**
+- After a current ready decision, exactly these forms are allowed:
+  - `git add -- <paths>`;
+  - `git commit -m "<message>"`;
+  - `git push [-u] origin <current branch>`;
+  - `gh pr create --draft …`.
+- The reason always starts **"Delivery authorised in advance"**.
+- **0.9.8 (P0-2): the push is judged by its effective destination,** resolved offline from git configuration (no network).
+  - **Refused (fail closed):**
+    - a protected destination: `main`, `master`, or `centralBranch` from `.platform-guardian.json`, compared case-insensitively;
+    - a configured `remote.<r>.push`;
+    - `push.default=upstream|tracking` mapping the branch elsewhere;
+    - a `pushurl` to another repository;
+    - `remote.<r>.mirror`;
+    - a `url.<x>.pushInsteadOf` rewrite to another repository;
+    - inline `-c` or environment settings that affect pushing;
+    - `--all`, `--mirror`, `--prune` or a pattern refspec;
+    - a push inside a wrapper, or one that can't be read exactly.
+  - **No decision** (Claude Code's normal confirmation): a safe push outside the advance authorisation, such as another branch, another remote or `--force`.
+
+**Merge and release (0.9.8, D9).** Always the developer's separate decision, with or without Guardian: asked, and denied where no prompt can show.
+- **Covered:**
+  - `gh pr merge` / `glab mr merge` (any flags, env prefixes, wrappers, case);
+  - `gh` / `glab release create|delete|edit|upload`;
+  - `gh alias set|import`;
+  - the GitHub / Bitbucket / GitLab merge and release endpoints through `gh api`, `curl`, `wget` or `http`, including the GraphQL `mergePullRequest`.
+- **Not covered, and not claimed:**
+  - a script file or alias made beforehand;
+  - another program's own HTTP calls;
+  - a local `git merge`, though its push to a protected branch is refused.
+
+**The contract Guardian 0.9.4 relies on (stable, pinned by `scripts/decision-call-guard.test.ts` CONTRACT checks).**
+- **The call:** `node <dev root>/hooks/lib/decision-call-guard.mjs hook <dev root>`, with the PreToolUse payload on stdin.
+- **The output:** `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":…,"permissionDecisionReason":…}}`, or `{}`.
+- **Silence rules:**
+  - For a decision call, Guardian adds nothing when this guard answers `ask` or `deny`.
+  - For delivery, Guardian adds nothing when this guard answers `allow` with the reason prefix "Delivery authorised in advance", after Guardian's own refusals.
+- **Timing:** the guard answers within Guardian's 25-second budget. Since 0.9.8, `readyState` reads at most 200 task-state files, only those naming the branch, with 10-second helper timeouts.
+
+**Older Guardian (0.9.3 and earlier).**
+- It asks on its known decision helpers, and on every commit and push, as before. Claude Code merges simultaneous asks into one dialog, so there are two prompts at delivery.
+- It doesn't guard merge or release; the Dev plugin does from 0.9.8.
+
+**Guardian's integration test** (`tests/dev-plugin-integration.sh`, 0.9.7 section), run against 0.9.8: 33 of 35. The two differences are expected, stricter behaviour:
+- `Bug-Transition.ts` is now denied by the Dev guard, where Guardian's test expected Guardian's own ask.
+- Its fixture has no `origin` remote, so the push destination can't be resolved and is refused. With an `origin`, the same push is "Delivery authorised in advance".
+
 ## Unchanged
 
 The Guardian's protected-branch rules (`main`/`master` and the central branch), write guards, secret scanning and commit hygiene for everything not listed above. This plugin's own `block-main-branch-changes`, `protect-secrets` and `require-approval-before-code` hooks keep their behaviour; the code-edit hook's ask now names the Ono command that starts or continues the work, and it never routes.
