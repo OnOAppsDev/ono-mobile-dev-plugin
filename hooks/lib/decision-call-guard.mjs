@@ -215,6 +215,44 @@ export function answersBatch(call, cwd) {
 }
 
 /**
+ * RC clarification 0.9.9 (FR-A3/A4, D3): a bug plan becoming approved — `work-approval approve` of a bug plan,
+ * or `edit-approval approve bug:<key> --plan-fingerprint` — needs the bug's evidence snapshot, which /analyze-bug
+ * writes before any plan exists. Without a readable one the expected result's source is unknown, so the decision
+ * is denied rather than offered: an unverified expected result never becomes an approved requirement because a
+ * local record was deleted or broken. Applies to a plan never approved through the helper (no approvals/ copy);
+ * a cycle approval, or a plan approved before, is still asked and says "NOT VERIFIED". The helpers check the
+ * rest: the seal, legacy and unresolved bases.
+ */
+export function planApprovalWithoutEvidence(call, cwd) {
+  try {
+    const { readFileSync } = process.getBuiltinModule("fs");
+    const { resolve, join } = process.getBuiltinModule("path");
+    const { f, pos } = flagsOf(call.args);
+    const base = call.cwd ?? cwd ?? process.cwd();
+    let root = null, key = null;
+    if (call.script === "edit-approval" && call.verb === "approve" && /^bug:/.test(pos[0] ?? "") && f["plan-fingerprint"]) { key = pos[0].slice(4); root = resolve(base, f.root ? f.root[f.root.length - 1] : "."); }
+    const m = call.script === "work-approval" && call.verb === "approve" ? /^(.*?)[\\/]?docs[\\/]bugs[\\/]([^\\/]+)[\\/]bug-work-plan\.md$/.exec(pos[0] ?? "") : null;
+    if (m) { key = m[2]; root = resolve(base, m[1] || "."); }
+    if (!key) return null;
+    const why = `The Bug Work Plan for ${key} can't be approved: its evidence snapshot (docs/bugs/${key}/bug-report.json) is missing or unreadable, so where its expected result comes from is unknown — nothing was asked or recorded. Read the bug's evidence again from its original source with its expected basis (/analyze-bug, persist-evidence), then ask again.`;
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(key)) return null;
+    const { existsSync, readdirSync } = process.getBuiltinModule("fs");
+    const dir = join(root, "docs", "bugs", key);
+    // Only a plan that exists and was never approved through the helper (no approved copy in approvals/): a plan
+    // approved before keeps its approval history, and the helper's own refusals apply to it.
+    if (!existsSync(join(dir, "bug-work-plan.md"))) return null;
+    let approvedBefore = false;
+    try { approvedBefore = readdirSync(join(dir, "approvals")).some((n) => /^[0-9a-f]{64}\.md$/.test(n)); } catch { approvedBefore = false; }
+    if (approvedBefore) return null;
+    let ev;
+    try { ev = JSON.parse(readFileSync(join(dir, "bug-report.json"), "utf-8"))?.evidence; } catch { return why; }
+    return ev && typeof ev === "object" ? null : why;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * 0.9.9 (FR-A5, C3): for a bug plan or fix-cycle decision, the expected result and where it comes from,
  * read from the bug's canonical evidence snapshot — display only; the helpers enforce EXPECTED_UNRESOLVED.
  */
@@ -646,6 +684,8 @@ export function decide(cmd, root, ctx = {}) {
       if (!b.ok) return { decision: "deny", reason: `${b.why} — nothing was asked or recorded. Write the answers file again (a JSON array of { id, expect, answer, impact }), pass --expect with its sha256, and make the call again.` };
       return { decision: "ask", reason: summary(call, b.lines) };
     }
+    const unverified = planApprovalWithoutEvidence(call, ctx.cwd);
+    if (unverified !== null) return { decision: "deny", reason: unverified };
     return { decision: "ask", reason: summary(call, expectedLines(call, ctx.cwd)) };
   }
   if (call) {

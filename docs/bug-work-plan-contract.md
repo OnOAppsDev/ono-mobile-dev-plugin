@@ -517,6 +517,14 @@ external bug source  →  canonical evidence snapshot  →  Bug Work Plan  →  
   - `ambiguous`: the wording allows more than one behaviour.
 - A report without a basis is refused (`EXPECTED_BASIS_REQUIRED`), and so is a `stated` result missing from the ticket's text (`EXPECTED_NOT_IN_SOURCE`).
 - The snapshot records the basis and source, sealed with the rest. A snapshot written before 0.9.9 has neither and reads as `legacy`: provenance not recorded, never verified. A report can't claim `legacy`.
+- **A plan becomes approved only on verified provenance (RC clarification).** Approving a plan that is new or changed since its approval needs a valid snapshot whose basis is recorded:
+  - missing → the decision guard denies the approval for a plan never approved through the helper (no `approvals/` copy), so it's never offered;
+  - invalid → `EVIDENCE_SNAPSHOT_REQUIRED`;
+  - `legacy` → `EXPECTED_PROVENANCE_REQUIRED`: read the same evidence again with its basis (`PROVENANCE_ADDED`, fingerprint unchanged), then approve;
+  - `unknown` / `ambiguous` → `EXPECTED_UNRESOLVED`.
+
+  `start` reports a draft in that state as `BUG_EXPECTED_PROVENANCE_REQUIRED` / `BUG_EVIDENCE_SNAPSHOT_REQUIRED` (proceed `reread-evidence`). A plan already approved, and its cycles, continue as before; a cycle approval with no snapshot still shows `Expected: NOT VERIFIED`.
+- **Trust boundary (stated).** The helper records are local files. An agent that deliberately forges a plan's approval record, or a sealed snapshot that claims `stated` with invented source text, is not detected by the plugin. What it still meets is the native prompt, which shows the expected result and its claimed source. This boundary is the same one as every plugin approval since 0.9.5.
 - The basis is part of the evidence fingerprint only when it isn't `stated`/`legacy`, so a stated ticket fingerprints exactly as before.
 - **The plan:** Observed vs Expected carries the basis. An open expected behaviour is `[unknown]`, and Open Questions then holds `**Behaviour decision (blocking):**` with at least two indented candidates. The same decision is required when Root Cause calls deliberate-looking code the defect.
 - **Approval:** while the basis is `unknown` or `ambiguous` (in the snapshot or in the plan), `check`, `work-approval.ts approve` and `edit-approval.ts approve` refuse with `EXPECTED_UNRESOLVED`, and `start` reports `BUG_EXPECTED_UNRESOLVED`. The way out is the clarification (`scripts/bug-clarification.ts`): the answer is new evidence (`clarified`), and the draft is regenerated.

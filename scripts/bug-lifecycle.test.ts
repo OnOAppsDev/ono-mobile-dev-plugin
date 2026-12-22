@@ -146,6 +146,8 @@ try {
   /* ── 1. Katy's pre-implementation revision (YSV-426): revise in place, approve again ── */
   {
     const r = repo();
+    // The bug's evidence snapshot, as /analyze-bug writes it (0.9.9: a revised plan is approved again only on it).
+    if (persistEvidence({ root: r.root, ref: "BUG-43", qaRepo: QA }).ok === false) throw new Error("persist");
     const approvedBefore = verifyApproval(readFileSync(r.plan));
     const oldFp = approvedBefore.recorded.approved_fingerprint;
     writeFileSync(r.plan, planText(r).replace("Total shows the 10% discount.", "Total shows the 10% discount, rounded down to the cent (as the Android TV app does)."));

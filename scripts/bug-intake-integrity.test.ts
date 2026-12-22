@@ -213,13 +213,32 @@ try {
     root = fresh();
     writeFileSync(snap(root), "{}");
     check("A1-T an invalid snapshot under a never-approved plan: approval refuses", approve(root).ok === false);
+    // …also with the plan's basis marker stripped: an invalid snapshot alone refuses (helper, fail closed).
+    root = fresh();
+    writeFileSync(planPath(root, "YAMM-1248"), readFileSync(planPath(root, "YAMM-1248"), "utf-8").replace(/- \*\*Expected:\*\* \[unknown\].*$/m, "- **Expected:** Tapping the option adds the title"));
+    writeFileSync(snap(root), "{}");
+    const inv = approve(root);
+    check("A1-T an invalid snapshot and no basis marker: approval refuses (EVIDENCE_SNAPSHOT_REQUIRED)", inv.ok === false && inv.code === "EVIDENCE_SNAPSHOT_REQUIRED", JSON.stringify(inv).slice(0, 200));
     // Deep tampering — the basis marker stripped AND the snapshot deleted: not provable from local files; the prompt says so.
     root = fresh();
     writeFileSync(planPath(root, "YAMM-1248"), readFileSync(planPath(root, "YAMM-1248"), "utf-8").replace(/- \*\*Expected:\*\* \[unknown\].*$/m, "- **Expected:** Tapping the option adds the title"));
     rmSync(snap(root));
     const fp = approvalFingerprint(readFileSync(planPath(root, "YAMM-1248"))) as string;
     const pr = decide(`node --no-warnings "${REPO_ROOT}/scripts/work-approval.ts" approve "${planPath(root, "YAMM-1248")}" --by "Dana Dev" --fingerprint ${fp}`, REPO_ROOT, { cwd: root });
-    check("A1-T stated limitation: marker stripped and snapshot deleted → the native prompt says Expected: NOT VERIFIED", pr?.decision === "ask" && /Expected: NOT VERIFIED/.test(pr.reason), pr?.reason);
+    // RC clarification: the decision itself is denied — never offered, so no click can approve it.
+    check("A1-T marker stripped and snapshot deleted → the plan approval is denied, never asked", pr?.decision === "deny" && /evidence snapshot .* is missing or unreadable/.test(pr.reason), pr?.reason);
+    const prc = decide(`node --no-warnings "${REPO_ROOT}/scripts/edit-approval.ts" approve bug:YAMM-1248 --root "${root}" --by "Dana Dev" --plan-fingerprint ${fp}`, REPO_ROOT, { cwd: root });
+    check("A1-T …and so is the combined plan-and-cycle approval", prc?.decision === "deny", prc?.reason);
+    writeFileSync(snap(root), "not json");
+    check("A1-T …and with an unreadable snapshot", decide(`node --no-warnings "${REPO_ROOT}/scripts/work-approval.ts" approve "${planPath(root, "YAMM-1248")}" --by "Dana Dev" --fingerprint ${fp}`, REPO_ROOT, { cwd: root })?.decision === "deny");
+    // RC clarification: the snapshot forged as a pre-0.9.9 one (basis removed, seal recomputed) reads as legacy → refused.
+    root = fresh();
+    writeFileSync(planPath(root, "YAMM-1248"), readFileSync(planPath(root, "YAMM-1248"), "utf-8").replace(/- \*\*Expected:\*\* \[unknown\].*$/m, "- **Expected:** Tapping the option adds the title"));
+    const forgedIn = normalizeBug({ origin: "external", external_ref: "YAMM-1248", ...YAMM, expected: "Tapping the option adds the title", expected_basis: "stated", expected_source: "x", source_text: "Tapping the option adds the title" });
+    const forged = buildSnapshot({ ...forgedIn, evidence: { ...forgedIn.evidence, expected_basis: undefined, expected_source: undefined } }, { source_type: "json-report", source_ref: "r.json", source_fingerprint: null });
+    writeFileSync(snap(root), JSON.stringify(forged, null, 2) + "\n");
+    const fl = approve(root);
+    check("A1-T a snapshot forged as legacy (seal recomputed) never approves a draft (EXPECTED_PROVENANCE_REQUIRED)", fl.ok === false && fl.code === "EXPECTED_PROVENANCE_REQUIRED", JSON.stringify(fl).slice(0, 200));
   }
 
   /* ── A2. stated: unchanged from 0.9.8 ─────────────────────────────────────── */
@@ -275,15 +294,18 @@ try {
     writeFileSync(join(root, "docs/bugs/PAY-9/bug-report.json"), JSON.stringify(old, null, 2) + "\n");
     check("L1 a 0.9.8 snapshot has no basis and still verifies", !("expected_basis" in old.evidence));
     const s = api.startBug({ root, external: "PAY-9" });
-    check("L1 it reads as legacy — never stated", s?.intake?.evidence?.expected_basis === "legacy" && s.outcome === "BUG_PLAN_AWAITING_APPROVAL", show(s));
+    check("L1 it reads as legacy — never stated — and the draft asks for its provenance first, not approval", s?.expected_basis === "legacy" && s.outcome === "BUG_EXPECTED_PROVENANCE_REQUIRED" && s.proceed === "reread-evidence", show(s));
     const fp = approvalFingerprint(readFileSync(planPath(root, "PAY-9"))) as string;
     const p = decide(`node --no-warnings "${REPO_ROOT}/scripts/work-approval.ts" approve "${planPath(root, "PAY-9")}" --by "Dana Dev" --fingerprint ${fp}`, REPO_ROOT, { cwd: root });
     check("L1 the prompt says legacy — provenance not recorded", p?.reason?.includes("(basis: legacy — provenance not recorded)"), p?.reason);
     api.checkPlan({ root, external: "PAY-9" }); // the command always checks before approval; check records the premises
-    const ok = approveWorkPackage(planPath(root, "PAY-9"), { by: "Dana Dev", fingerprint: fp });
-    check("L1 an existing workflow continues: the legacy plan is approved as before", ok.ok === true, JSON.stringify(ok).slice(0, 200));
+    // RC clarification (D3): legacy evidence is never a verified fact, so a draft never becomes approved on it.
+    const no = approveWorkPackage(planPath(root, "PAY-9"), { by: "Dana Dev", fingerprint: fp });
+    check("L1 a legacy draft is not approved until its provenance is recorded (EXPECTED_PROVENANCE_REQUIRED)", no.ok === false && no.code === "EXPECTED_PROVENANCE_REQUIRED", JSON.stringify(no).slice(0, 200));
     const per = api.persistEvidence({ root, external: "PAY-9", report: rp });
     check("L1 the same evidence read again adds its provenance, fingerprint unchanged", per?.outcome === "PROVENANCE_ADDED" && per.bug_evidence_fingerprint === old.bug_evidence_fingerprint, JSON.stringify(per));
+    const ok = approveWorkPackage(planPath(root, "PAY-9"), { by: "Dana Dev", fingerprint: fp });
+    check("L1 …then the same plan (fingerprint unchanged) is approved as one decision", ok.ok === true, JSON.stringify(ok).slice(0, 200));
     check("L1 …and the approved plan stays approved", api.startBug({ root, external: "PAY-9" })?.outcome === "BUG_PLAN_APPROVED");
     const stripped = JSON.parse(readFileSync(join(root, "docs/bugs/PAY-9/bug-report.json"), "utf-8"));
     delete stripped.evidence.expected_basis; delete stripped.evidence.expected_source;

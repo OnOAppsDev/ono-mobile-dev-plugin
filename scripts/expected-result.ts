@@ -55,15 +55,21 @@ export function behaviourDecision(body: string): { candidates: string[] } | null
  * Why this bug's plan or fix cycle can't be approved because its expected behaviour is open, or null.
  * `basis` is the caller's intake basis when it has one.
  */
-export function expectedUnresolved(root: string, key: string, planBody: string | null, basis?: string, o: { neverApproved?: boolean } = {}): { code: "EXPECTED_UNRESOLVED" | "EVIDENCE_SNAPSHOT_REQUIRED"; message: string; basis: string } | null {
+export function expectedUnresolved(root: string, key: string, planBody: string | null, basis?: string, o: { newApproval?: boolean } = {}): { code: "EXPECTED_UNRESOLVED" | "EVIDENCE_SNAPSHOT_REQUIRED" | "EXPECTED_PROVENANCE_REQUIRED"; message: string; basis: string } | null {
   let b = basis;
   if (b === undefined) {
     const r = readSnapshot(root, key);
     if (r.status === "valid") b = r.snapshot.evidence.expected_basis ?? "legacy";
-    // Review 0.9.9 (P0): a plan never approved has its evidence snapshot (written at scaffold since 0.9.5).
-    // Without a valid one the expected result's basis can't be read, so nothing is approved (fail closed).
-    else if (o.neverApproved && (r.status === "invalid" || (planBody !== null && /^\s*[-*]\s+\*\*Expected:\*\*.*\(basis: /m.test(planBody)))) return { code: "EVIDENCE_SNAPSHOT_REQUIRED", basis: "unknown", message: `the bug's evidence snapshot (docs/bugs/${key}/bug-report.json) is ${r.status}, so where its expected result comes from can't be verified — re-run /analyze-bug with the original source` };
+    // RC clarification 0.9.9: a plan becoming approved (new, or changed since its approval) has its evidence
+    // snapshot (written at scaffold since 0.9.5). Without a valid one the expected result's basis can't be
+    // read, so nothing is approved (fail closed).
+    // The decision guard denies the native decision itself when the snapshot is missing (planApprovalWithoutEvidence).
+    else if (o.newApproval && (r.status === "invalid" || (planBody !== null && /^\s*[-*]\s+\*\*Expected:\*\*.*\(basis: /m.test(planBody)))) return { code: "EVIDENCE_SNAPSHOT_REQUIRED", basis: "unknown", message: `the bug's evidence snapshot (docs/bugs/${key}/bug-report.json) is ${r.status}, so where its expected result comes from can't be verified — re-run /analyze-bug with the original source` };
   }
+  // D3: `legacy` (a pre-0.9.9 snapshot) is never a verified fact. An approved plan and its cycles continue,
+  // but nothing becomes newly approved on it: the evidence is read again with its basis (PROVENANCE_ADDED,
+  // same fingerprint), so an unverified expected result never becomes an approved requirement.
+  if (o.newApproval && b === "legacy") return { code: "EXPECTED_PROVENANCE_REQUIRED", basis: "legacy", message: `the expected result's provenance is not recorded (legacy evidence snapshot docs/bugs/${key}/bug-report.json) — read the bug's evidence again with its expected_basis and source (/analyze-bug; PROVENANCE_ADDED, fingerprint unchanged), then approve` };
   const open = (b !== undefined && UNRESOLVED_BASES.has(b)) || (planBody !== null && planSaysUnknown(planBody));
   if (!open) return null;
   const why = b !== undefined && UNRESOLVED_BASES.has(b) ? `the expected result is ${b}` : "the plan's Expected is [unknown]";

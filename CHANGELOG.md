@@ -17,6 +17,8 @@ version below is the plugin's own `version` in
   - A report without a basis is refused, and an invented expected result can't be recorded as stated.
   - The plan shows `[unknown]` and a blocking behaviour decision with its candidate behaviours.
   - Plan and cycle approval refuse `EXPECTED_UNRESOLVED`. The native prompt shows `Expected: … (basis: …)`.
+  - A plan becomes approved only on a valid evidence snapshot with a recorded basis. A legacy (pre-0.9.9) snapshot is read again with its basis first (`EXPECTED_PROVENANCE_REQUIRED`, then `PROVENANCE_ADDED`, fingerprint unchanged). Already-approved plans and their cycles continue unchanged (D3).
+  - The decision guard denies, rather than asks, the approval of a never-approved bug plan whose snapshot is missing or unreadable.
 - **Return to QA** (`scripts/bug-clarification.ts`): the "what is missing" note and the exact Jira operations.
   - The comment.
   - Reassignment, only to the ticket's reporter or the configured QA owner.

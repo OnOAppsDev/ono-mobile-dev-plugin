@@ -605,7 +605,11 @@ function assess(req: BugRequest): Record<string, any> {
   }
   if (approval.status === "draft" || (approval.status === "approval_stale" && progress.recorded === 0)) {
     // 0.9.9 (FR-A4/A6): the plan is written, and its expected behaviour is open — clarify, never approve.
-    const open = expectedUnresolved(root, key, buf.toString("utf-8"), it.evidence?.expected_basis);
+    const open = expectedUnresolved(root, key, buf.toString("utf-8"), it.evidence?.expected_basis, { newApproval: true });
+    // RC clarification (D3): a draft on legacy or missing evidence is read again with its basis before it is offered.
+    if (open !== null && open.code !== "EXPECTED_UNRESOLVED") {
+      return { ...withPlan, ok: true, outcome: `BUG_${open.code}`, proceed: "reread-evidence", reason: open.message, expected_basis: open.basis };
+    }
     if (open !== null) {
       return { ...withPlan, ok: true, outcome: "BUG_EXPECTED_UNRESOLVED", proceed: "clarify", reason: open.message, expected_basis: open.basis, clarification: { route: `node --no-warnings "<plugin>/scripts/bug-clarification.ts" draft ${key} --root <TARGET_ROOT>` } };
     }
@@ -1327,11 +1331,12 @@ export function checkPlan(req: BugRequest): Record<string, any> {
   }
   // 0.9.9 (FR-A3/A4, C1/C2): an open expected behaviour, or a Root Cause that treats deliberate-looking
   // code as the defect, needs a blocking behaviour decision with its candidates; an open one can't be approved.
-  const open = a.root && a.bug_key ? expectedUnresolved(a.root, a.bug_key, body, a.intake?.evidence?.expected_basis) : null;
+  const gate = a.root && a.bug_key ? expectedUnresolved(a.root, a.bug_key, body, a.intake?.evidence?.expected_basis, { newApproval: a.plan?.approval?.status !== "approved" }) : null;
+  const open = gate !== null && gate.code === "EXPECTED_UNRESOLVED" ? gate : null;
   if ((open !== null || rootCauseCallsDeliberate(body)) && behaviourDecision(body) === null) {
     problems.push({ code: "BEHAVIOUR_DECISION_REQUIRED", message: `${open !== null ? "the expected behaviour is not known" : "Root Cause calls code that looks deliberate the defect"} — Open Questions must hold ${BEHAVIOUR_DECISION} followed by at least two indented candidate behaviours (\`  - …\`), for QA or the owner to choose; never pick one silently` });
   }
-  if (open !== null) problems.push({ code: "EXPECTED_UNRESOLVED", message: open.message });
+  if (gate !== null) problems.push({ code: gate.code, message: gate.message });
   // 0.9.9 (C4): the repository the plan was written against still holds. The first check of a plan body
   // records its premises (the analysis is done against the repository as it is now); every later check and
   // the approval compare them, so a premise that vanishes before approval is caught.

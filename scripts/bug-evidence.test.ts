@@ -85,13 +85,15 @@ function planned(kind: "qa" | "ext"): { root: string; qa: string; work: string; 
     writeFileSync(join(w.root, f), "// v0\n");
   }
   writeFileSync(plan, kind === "qa" ? PLAN_QA : PLAN_EXT);
+  // The snapshot exists before the plan is approved, as /analyze-bug writes it (0.9.9: a plan becomes approved
+  // only on a valid snapshot with a recorded basis).
+  const p = kind === "qa" ? ab.persistEvidence?.({ root: w.root, ref: "BUG-43", qaRepo: w.qa }) : ab.persistEvidence?.({ root: w.root, external: "PAY-1182", report: report(EVIDENCE) });
+  if (!p?.ok) throw new Error(`persist fixture: ${JSON.stringify(p)}`);
   approveThroughHistory(plan);
   git(w.root, "config", "user.email", "t@t");
   git(w.root, "config", "user.name", "t");
   git(w.root, "add", "-A");
   git(w.root, "commit", "-qm", "plan");
-  const p = kind === "qa" ? ab.persistEvidence?.({ root: w.root, ref: "BUG-43", qaRepo: w.qa }) : ab.persistEvidence?.({ root: w.root, external: "PAY-1182", report: report(EVIDENCE) });
-  if (!p?.ok) throw new Error(`persist fixture: ${JSON.stringify(p)}`);
   return { ...w, work: `bug:${key}`, plan, key };
 }
 const snapPath = (root: string, key: string) => join(root, `docs/bugs/${key}/bug-report.json`);

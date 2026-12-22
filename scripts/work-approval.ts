@@ -375,8 +375,8 @@ export function approveWorkPackage(path: string, options: { by?: string; kind?: 
     const h = historyCheck(where.root, where.key, buf, now.recorded.approved_fingerprint ?? null, cycle);
     if (!h.ok) return refuse(h.code, h.message, h.moved ? { moved: h.moved } : {});
     // 0.9.9 (FR-A4): a bug whose expected behaviour is unknown or ambiguous is never approved.
-    const neverApproved = !/^approved_cycle:\s*\d+/m.test(buf.toString("utf-8"));
-    const open = expectedUnresolved(where.root, where.key, canonicalLineEndings((splitDocument(buf) as any).body as Buffer).toString("utf-8"), undefined, { neverApproved });
+    // A plan becoming approved (new or changed) needs verified provenance; re-approving the approved content doesn't.
+    const open = expectedUnresolved(where.root, where.key, canonicalLineEndings((splitDocument(buf) as any).body as Buffer).toString("utf-8"), undefined, { newApproval: now.status !== "approved" });
     if (open !== null) return refuse(open.code, `${open.message} — nothing was approved`, { route: "/analyze-bug <bug-ref>" });
     // 0.9.9 (C4): never approve a plan whose repository premises are gone.
     if (now.status !== "approved") {
