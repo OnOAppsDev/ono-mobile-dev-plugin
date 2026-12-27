@@ -354,6 +354,12 @@ For each problem found, **hard stop and report the exact dependency path** — `
 
 Detect cycles defensively rather than following the graph indefinitely; report the repeated task in the path.
 
+**Enforced by the helper (0.9.9).** `task-state.ts write` refuses a `start`, a `restart` and a `complete` whose dependency closure isn't proven, for feature and bug work alike. It uses the same walk, and its refusal carries `dependency_problems` with each exact path:
+- `DEPENDENCIES_NOT_PROVEN` — a dependency is unknown, in progress, blocked, failed or stale. Implement it first. For work done outside the plugin, a **person** records that dependency in the task-state file as a `complete` with `provenance: "human-attested"`. That is accepted for ordering only, listed as an attestation, and never verification; you never write it yourself.
+- `DEPENDENCY_DECLARATION_INVALID` — a `depends-on` part is unreadable, or it names a task with no row, or forms a cycle. Report the part verbatim and route to `/dev-feature-start` (for a bug, `/analyze-bug`). A cell holds task ids, or ranges such as `T39–T50`; nothing else is ever dropped silently.
+
+`feature-flow.ts status` never offers such a task. It reports `dependencies-blocked` with the same diagnostics.
+
 ## 6a. Feature-wide impact report (always printed, blocks only what it must)
 
 The store read above already returns **every** task in the feature, not just the one requested. Classify all of them and show the result before implementing:

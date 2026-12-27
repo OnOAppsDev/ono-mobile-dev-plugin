@@ -40,6 +40,12 @@ version below is the plugin's own `version` in
 - **C8:** `.gitignore`, Android `assets/` and build.gradle edits that touch no target line are routine. With a corroborating ticket (D4), the single target is routed without asking.
 
 ### Fixed
+- **Dependency integrity** (reported from a live feature; owner-approved addition to 0.9.9).
+  - `depends-on` was read by dropping every part it didn't recognise. `T38, T39–T50` became `T38`, and `TBD` or `T1/T2` became no dependency at all. Now ranges expand, and anything else is reported.
+  - The deterministic dependency walk (`walkDependencies`) had no production caller. `task-state.ts` now refuses a start, restart or completion whose closure isn't proven (`DEPENDENCIES_NOT_PROVEN`) or whose declaration is invalid (`DEPENDENCY_DECLARATION_INVALID`), for features and bugs.
+  - The Feature Flow never offers such a task.
+  - Planning approval refuses an invalid graph (`TASK_DEPENDENCY_INVALID`).
+  - Approved plans are never rewritten. A hand-written human-attested completion still satisfies the ordering, listed as an attestation.
 - **RC-F1:** the pre-authorised commit accepts several `-m` (a `Co-Authored-By` trailer) and literal `\$`/`` \` ``/`\"`/`\\` inside double quotes. An unescaped `$`, a substitution, any other option or a second command is still never allowed. With Guardian 0.9.4 there is no second prompt.
 
 ### Compatibility (D3)

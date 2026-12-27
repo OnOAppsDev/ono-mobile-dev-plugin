@@ -335,6 +335,8 @@ export interface TaskView {
   deterministicProof: boolean;
   /** Read from the Task Breakdown, never from the store. null when no breakdown was supplied. */
   dependsOn: string[] | null;
+  /** 0.9.9: the parts of the row's depends-on cell that could not be read (readDependsOn); null without a breakdown. */
+  dependsOnProblems?: string[] | null;
   filesChanged: string[];
   standardIds: string[];
   /** SHARED-014. `notRecorded` for legacy records: never conflated with `notApplicable`. */
@@ -566,6 +568,8 @@ export interface ParsedRow {
   id: string;
   fingerprint: string;
   dependsOn: string[];
+  /** 0.9.9 (dependency integrity): every part of the depends-on cell that is not a task id or a valid range. */
+  dependsOnProblems: string[];
   platform: string | null;
 }
 
@@ -584,12 +588,20 @@ export function parseBreakdown(markdown: string): Record<string, ParsedRow> {
     const id = (cells[0] ?? "").trim();
     if (!TASK_ID.test(id)) continue;
     const dependsRaw = (cells[4] ?? "").trim();
+    // 0.9.9 (review): a second row with the same id never silently replaces the first one's dependencies.
+    const duplicate = rows[id] !== undefined;
+    const earlier = rows[id];
     rows[id] = {
       id,
       fingerprint: fingerprintRow(rawLine),
-      dependsOn: parseDependsOn(dependsRaw),
+      ...(() => { const d = readDependsOn(dependsRaw); return { dependsOn: d.ids, dependsOnProblems: d.problems }; })(),
       platform: (cells[2] ?? "").trim() || null,
     };
+    if (duplicate) {
+      const r = rows[id];
+      r.dependsOn = [...new Set([...earlier.dependsOn, ...r.dependsOn])];
+      r.dependsOnProblems = [...new Set([...earlier.dependsOnProblems, ...r.dependsOnProblems, `${id} appears more than once in the breakdown — one row per task`])];
+    }
   }
   return rows;
 }
@@ -601,14 +613,52 @@ function splitCells(rawLine: string): string[] {
   return line.split("|").map((c) => c.trim());
 }
 
-/** `—`, `-`, `none` and an empty cell all mean "no dependencies". */
+/** `—`, `-`, `none` and an empty cell all mean "no dependencies". The task ids a cell declares (ranges expanded). */
 export function parseDependsOn(cell: string): string[] {
+  return readDependsOn(cell).ids;
+}
+
+/** The longest range a depends-on cell may expand (T1–T500); a longer one is a typo, never 100,000 ids. */
+export const MAX_DEPENDENCY_RANGE = 500;
+const CYCLE_TASK_ID = /^C[1-9][0-9]*-T[1-9][0-9]*$/;
+const RANGE = /^([A-Za-z]+)([0-9]+)[-\u2013\u2014]([A-Za-z]+)([0-9]+)$/;
+
+/**
+ * 0.9.9 (dependency integrity): a depends-on cell read completely — never a declared dependency
+ * silently dropped. Each part, separated by commas, semicolons, spaces, `and` or `&`, is:
+ *   - a task id (`T3`, `C2-T1`);
+ *   - a range of ids with the same prefix, ascending: `T39-T50`, `T39–T50`, `T39 — T50` (hyphen, en
+ *     or em dash, spaced or not), expanded to every id in it;
+ *   - anything else is a problem (an unreadable part, a reversed, mixed-prefix, fix-cycle or too-long
+ *     range), reported with the part, so the task it belongs to is never treated as free to start.
+ * Whether the ids exist, and cycles, are judged against the whole breakdown (walkDependencies,
+ * breakdownDependencyProblems).
+ */
+export function readDependsOn(cell: string): { ids: string[]; problems: string[] } {
   const cleaned = cell.replace(/`/g, "").trim();
-  if (cleaned === "" || cleaned === "—" || cleaned === "-" || /^none$/i.test(cleaned)) return [];
-  return cleaned
-    .split(/[,\s]+/)
-    .map((t) => t.trim())
-    .filter((t) => TASK_ID.test(t));
+  // "No dependencies", as breakdowns write it: empty, a lone dash (hyphen, en or em), `none` or `N/A`
+  // (any case, a trailing period, a parenthetical note) — what pre-0.9.9 plans meant by it.
+  if (cleaned === "" || /^[-\u2013\u2014]$/.test(cleaned) || /^(none|n\/a)\.?(\s*\([^)]*\))?\.?$/i.test(cleaned)) return { ids: [], problems: [] };
+  const joined = cleaned.replace(/\s*([\u2013\u2014])\s*/g, "$1").replace(/([A-Za-z0-9])\s+-\s+([A-Za-z])/g, "$1-$2");
+  const ids: string[] = [];
+  const problems: string[] = [];
+  const add = (id: string) => { if (!ids.includes(id)) ids.push(id); };
+  for (const part of joined.split(/[,;\s]+/).map((x) => x.trim()).filter(Boolean)) {
+    if (/^(and|&)$/i.test(part)) continue;
+    if (CYCLE_TASK_ID.test(part) || TASK_ID.test(part)) { add(part); continue; }
+    const m = RANGE.exec(part);
+    if (m === null) { problems.push(`"${part}" is not a task id or a range of task ids`); continue; }
+    const [, p1, a, p2, b] = m;
+    if (p1 !== p2) { problems.push(`"${part}" mixes prefixes (${p1} and ${p2}) — a range is ${p1}<from>–${p1}<to>`); continue; }
+    if (/^C$/i.test(p1)) { problems.push(`"${part}" — fix-cycle tasks are listed one by one, never as a range`); continue; }
+    const from = Number(a), to = Number(b);
+    if (from > to) { problems.push(`"${part}" is a reversed range — write ${p1}${to}–${p1}${from}`); continue; }
+    if (to - from + 1 > MAX_DEPENDENCY_RANGE) { problems.push(`"${part}" spans ${to - from + 1} tasks (at most ${MAX_DEPENDENCY_RANGE})`); continue; }
+    // Zero-padded ids (`T01–T03`) keep their width, so they name the rows as written.
+    const width = a.startsWith("0") && a.length === b.length ? a.length : 0;
+    for (let n = from; n <= to; n++) add(`${p1}${String(n).padStart(width, "0")}`);
+  }
+  return { ids, problems };
 }
 
 /* ---------------------------------------------------------------- reading */
@@ -655,7 +705,7 @@ function emptyRead(
 ): ReadResult {
   const tasks: Record<string, TaskView> = {};
   if (breakdownRows !== null) {
-    for (const [id, row] of Object.entries(breakdownRows)) tasks[id] = unknownView(row.dependsOn);
+    for (const [id, row] of Object.entries(breakdownRows)) tasks[id] = { ...unknownView(row.dependsOn), dependsOnProblems: row.dependsOnProblems };
   }
   const out: ReadResult = {
     available: false,
@@ -682,7 +732,7 @@ function strArray(v: unknown): string[] {
 export interface DependencyProblem {
   /** `["T7","T3","T1"]` — requested task first, offending task last. */
   path: string[];
-  reason: "stale" | "removed" | "in-progress" | "missing" | "cycle" | "unproven";
+  reason: "stale" | "removed" | "in-progress" | "missing" | "cycle" | "unproven" | "unreadable";
 }
 
 /**
@@ -745,6 +795,77 @@ export function walkDependencies(
 
   visit(requested, []);
   return problems;
+}
+
+/**
+ * 0.9.9 (dependency integrity): whether `requested` may start or complete, deterministically — the one
+ * rule the task gates (feature-task-gate.ts, bug-task-gate.ts) and the Feature Flow's routing use.
+ * It is walkDependencies over the transitive closure, plus every unreadable depends-on part in it:
+ *   - every dependency is proven (plugin-verified, non-stale `complete`);
+ *   - or it is a non-stale `complete` a person asserted in the store (`human-attested`, written by hand,
+ *     never by the helper) — accepted for ordering and listed as an attestation, never as verification;
+ *   - anything else (unknown, in progress, blocked, failed, stale, removed, missing, a cycle, an
+ *     unreadable declaration) is a problem with its exact path.
+ */
+export function dependencyVerdict(tasks: Record<string, TaskView>, requested: string): { ok: boolean; problems: Array<DependencyProblem & { detail?: string }>; attested: string[] } {
+  const attested: string[] = [];
+  const problems: Array<DependencyProblem & { detail?: string }> = [];
+  for (const p of walkDependencies(tasks, requested)) {
+    const id = p.path[p.path.length - 1];
+    const v = tasks[id];
+    if (p.reason === "unproven" && v !== undefined && v.state === "complete" && v.provenance === "human-attested" && v.stale === false) {
+      if (!attested.includes(id)) attested.push(id);
+      continue;
+    }
+    problems.push(p);
+  }
+  // Every task in the closure whose own depends-on cell has an unreadable part: its declared graph is incomplete.
+  const seen = new Set<string>();
+  const visit = (id: string, path: string[]): void => {
+    if (seen.has(id)) return;
+    seen.add(id);
+    const v = tasks[id];
+    if (v === undefined) return;
+    if (id === requested && v.dependsOn === null) problems.push({ path: [id], reason: "missing", detail: "no Task Breakdown row was read for it" });
+    for (const d of v.dependsOnProblems ?? []) problems.push({ path: [...path, id], reason: "unreadable", detail: d });
+    for (const dep of v.dependsOn ?? []) visit(dep, [...path, id]);
+  };
+  visit(requested, []);
+  return { ok: problems.length === 0, problems, attested };
+}
+
+/** One line per problem: `T51 → T38 (unproven)`, `T51 (unreadable: "T39..T50" is not …)`. */
+export function describeDependencyProblems(problems: Array<DependencyProblem & { detail?: string }>): string {
+  return problems.map((p) => `${p.path.join(" → ")} (${p.reason}${p.detail ? `: ${p.detail}` : ""})`).join("; ");
+}
+
+/**
+ * 0.9.9: the whole breakdown's declared graph, as planning approval checks it — every unreadable
+ * depends-on part, every id with no row, self-dependencies and cycles. Empty when it is sound.
+ */
+export function breakdownDependencyProblems(markdown: string): string[] {
+  const rows = parseBreakdown(taskRowsText(markdown));
+  const out: string[] = [];
+  for (const r of Object.values(rows)) {
+    for (const d of r.dependsOnProblems) out.push(`${r.id}: ${d}`);
+    for (const d of r.dependsOn) {
+      if (d === r.id) out.push(`${r.id} depends on itself`);
+      else if (rows[d] === undefined) out.push(`${r.id} depends on ${d}, which has no row in the breakdown`);
+    }
+  }
+  const state = new Map<string, "visiting" | "done">();
+  const cycles = new Set<string>();
+  const visit = (id: string, path: string[]): void => {
+    const m = state.get(id);
+    if (m === "done") return;
+    if (m === "visiting") { const at = path.indexOf(id); cycles.add([...path.slice(at), id].join(" → ")); return; }
+    state.set(id, "visiting");
+    for (const d of rows[id]?.dependsOn ?? []) if (rows[d] !== undefined && d !== id) visit(d, [...path, id]);
+    state.set(id, "done");
+  };
+  for (const id of Object.keys(rows)) visit(id, []);
+  for (const c of cycles) out.push(`dependency cycle: ${c}`);
+  return out;
 }
 
 export interface ImpactReport {
@@ -877,6 +998,7 @@ export function readTaskState(
       stale,
       deterministicProof: state === "complete" && provenance === "plugin-verified" && stale === false,
       dependsOn: breakdownRows === null ? null : (breakdownRows[id]?.dependsOn ?? null),
+      dependsOnProblems: breakdownRows === null ? null : (breakdownRows[id]?.dependsOnProblems ?? null),
       filesChanged: strArray(raw.filesChanged),
       standardIds: strArray(raw.standardIds),
       ...a11y,
@@ -893,7 +1015,7 @@ export function readTaskState(
   if (breakdownRows !== null) {
     for (const [id, row] of Object.entries(breakdownRows)) {
       if (tasks[id] !== undefined) continue;
-      tasks[id] = unknownView(row.dependsOn);
+      tasks[id] = { ...unknownView(row.dependsOn), dependsOnProblems: row.dependsOnProblems };
     }
   }
 

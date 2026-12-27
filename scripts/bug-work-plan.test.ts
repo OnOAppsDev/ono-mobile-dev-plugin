@@ -285,7 +285,8 @@ const SECTIONS = [
     "feature-analysis-template.md": "812f9124fdc61b4c7294f8929213926769d1ac7af6ecae39b102032cb02ef5d8",
     "dd-template.md": "184306c3940ce4702e8ca328f387579b0d7ad0ff8b43f5aada11e0ede548d29d",
     "dev-plan-template.md": "d56d754206e89306fb82a6bee21ac1cadae2cfa8f50d9572dd2d585570912364",
-    "task-breakdown-template.md": "11591a5f24bf1eb76e1f744fe3d42d3629062cec3619bd7c07c2948101619577",
+    // 2026-12-27, 0.9.9 dependency integrity — re-pinned on purpose: one comment above the task table on how depends-on is written (ids or ranges; none forms); the table and frontmatter are unchanged.
+    "task-breakdown-template.md": "2700aafeb3d5ea98c94554da893eb0707b6d786a63dc6a8c8c5c18819a7df0f8",
   };
   for (const [f, h] of Object.entries(TEMPLATES)) check(`23 ${f} is unchanged`, createHash("sha256").update(readFileSync(join(REPO_ROOT, "templates", f))).digest("hex") === h);
   check("23 the migration suite still loads every shipped template, the new one included", read("scripts/migrate-planning-doc.test.ts").includes('["bug-work-plan-template.md", "bug-work-plan"]'));

@@ -95,6 +95,7 @@ const PHASES: Phase[] = [
       "bug-evidence",
       "bug-intake-integrity",
       "discoveries",
+      "dependency-integrity",
       "lifecycle-lock",
       "bug-lifecycle",
       "pr-scope",

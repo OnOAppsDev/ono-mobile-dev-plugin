@@ -33,6 +33,7 @@ import { featureStatus } from "./feature-flow.ts";
 import { loadFeatureDoc, resolveFeatureDocs } from "./feature-docs.ts";
 import { questionsGate, questionsPath, type GateDocs } from "./feature-questions.ts";
 import { withFeatureLock } from "./lifecycle-lock.ts";
+import { dependencyVerdict, describeDependencyProblems, readTaskState } from "./task-state.ts";
 
 export type TaskOp = "start" | "restart" | "resume" | "complete" | "checkpoint" | "stop";
 
@@ -97,6 +98,21 @@ export function featureTaskPrecondition(rootIn: string, feature: string, taskId:
       route: `scripts/feature-questions.ts list --feature ${feature} — an answer from a named person, a person's risk acceptance or withdrawal; an answer that changes a document is incorporated and the document approved again`,
     });
   }
+  // 4. 0.9.9 (dependency integrity): the task's dependencies, deterministically — the transitive closure
+  // proven (walkDependencies), no unreadable depends-on part, no missing task, no cycle. A start, a new
+  // attempt and a completion are refused otherwise; a resumed run is judged when it completes.
+  if (op === "start" || op === "restart" || op === "complete") {
+    const dv = dependencyVerdict(readTaskState(root, feature, r.tb.abs).tasks, taskId);
+    if (!dv.ok) {
+      const invalid = dv.problems.some((p) => p.reason === "unreadable" || p.reason === "missing" || p.reason === "cycle" || p.reason === "removed");
+      return refusal(taskId, invalid ? "DEPENDENCY_DECLARATION_INVALID" : "DEPENDENCIES_NOT_PROVEN", `${op} of ${taskId} — ${invalid ? "its dependency declaration is invalid" : "a dependency is not complete"}: ${describeDependencyProblems(dv.problems)}`, {
+        dependency_problems: dv.problems,
+        route: invalid
+          ? `/dev-feature-start ${feature} — correct the Task Breakdown's depends-on (task ids, or a range such as T39–T50), then approve the planning again`
+          : `/implement-task ${feature} <the task named last in each path> — or, for work done outside the plugin, a person records it as a human-attested complete`,
+      });
+    }
+  }
   return null;
 }
 
@@ -133,7 +149,7 @@ if (invokedDirectly) {
     ? { ok: false, code: "UNKNOWN_COMMAND", message: "usage: feature-task-gate.ts check --root <dir> --feature <slug> --task <id> --breakdown <path>" }
     : (() => {
         const stop = featureTaskPrecondition(flag("root") ?? process.cwd(), flag("feature") ?? "", task, "start", flag("breakdown"));
-        return stop === null ? { ok: true, task, allowed: true } : { ok: false, task, allowed: false, reason: stop.reason, summary: stop.summary, route: stop.route ?? null, ...Object.fromEntries(Object.entries(stop).filter(([k]) => ["flow_stage", "next_command", "approval_request", "questions_gate", "stale"].includes(k))) };
+        return stop === null ? { ok: true, task, allowed: true } : { ok: false, task, allowed: false, reason: stop.reason, summary: stop.summary, route: stop.route ?? null, ...Object.fromEntries(Object.entries(stop).filter(([k]) => ["flow_stage", "next_command", "approval_request", "questions_gate", "stale", "dependency_problems"].includes(k))) };
       })();
   writeStdout(JSON.stringify(out, null, 2) + "\n");
   process.exit(0);

@@ -374,7 +374,8 @@ try {
       "5. Approval & readiness gates": "bebab753e7728f5507f3c3ad4bbc0b50b427cec410939923d8739649c03887c6",
       "5a. Consistency preflight (runs on every invocation)": "e520bfadafec8286b28557ead91f78ab5d852773ea87cc8cf9ff9de4c7d4ece7",
       "5b. Accessibility applicability (decide once, from the confirmed context)": "dc940ea9472aafb271c37e2bde34a3f0d289c5d353b79767ac32a439e9f0bee0",
-      "6. Task state and dependency completeness (read the store, then decide)": "1b5557e69e6c0d15e7e7f8c98bc4df73c5ef9105a7adabe5f5b8171deb97a3e5",
+      // 2026-12-27, 0.9.9 dependency integrity — re-pinned on purpose (owner-approved): §6 gains one paragraph saying task-state.ts now enforces the dependency walk (DEPENDENCIES_NOT_PROVEN / DEPENDENCY_DECLARATION_INVALID); nothing else in the section moved.
+      "6. Task state and dependency completeness (read the store, then decide)": "65fb125bad846f27bb1a4db67ea3705ff3140fabaac418f3e5bdef2ed8603996",
       "6a. Feature-wide impact report (always printed, blocks only what it must)": "db635a018cc1252cbeda06cc0a77ddb6016401e4b5715c8f9969ea30f4eed26d",
       // 2026-12-19, 0.9.7 R3 — re-pinned on purpose (owner-authorised multi-platform integration): one added bullet refuses a row whose platform is not the lead or listed in the analysis's `## Platforms in scope`; routing itself is unchanged.
       "7. Platform routing (read from the task row; never re-detect)": "7a37e7bc6b986ea738f728858ae1883a2a8e4f48c5f791a1351fe174f837515f",

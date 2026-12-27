@@ -871,6 +871,11 @@ try {
     writeTaskState(r.root, W, "T1", "in-progress", { platform: "android" } as any, r.plan, { mode: "start" });
     check("COR-6 even if another task is started around the gate, no edit is allowed (CORRECTION_TASK_ONLY)", checkEdit({ file: join(r.root, MAIN) }).outcome === "CORRECTION_TASK_ONLY");
     writeTaskState(r.root, W, "T1", "failed", { platform: "android", blockers: ["x"] } as any, r.plan);
+    // 0.9.9 dependency integrity: T1 was just left `failed` (around the gate), so T2 — which depends on T1 — is
+    // refused until T1 is complete again; then the corrected task starts.
+    const t2early = cli("task-state.ts", ["write", "--root", r.root, "--feature", W, "--task", "T2", "--state", "in-progress", "--mode", "start", "--breakdown", r.plan, "--payload", '{"platform":"android"}', "--qa-repo", QA]);
+    check("COR-7 with its dependency T1 failed, the corrected task is refused (DEPENDENCIES_NOT_PROVEN)", t2early.status === "refused" && t2early.reason === "DEPENDENCIES_NOT_PROVEN", JSON.stringify(t2early).slice(0, 300));
+    complete(r, "T1", TEST, ["The test fails on the current code for the documented reproduction"]);
     const t2 = cli("task-state.ts", ["write", "--root", r.root, "--feature", W, "--task", "T2", "--state", "in-progress", "--mode", "start", "--breakdown", r.plan, "--payload", '{"platform":"android"}', "--qa-repo", QA]);
     check("COR-7 the corrected task starts", t2.status === "written", JSON.stringify(t2).slice(0, 300));
     check("COR-8 a correction cannot widen its scope for another task", expandScope({ root: r.root, work: W, file: OTHER, task: "T1", reason: "x", by: "dana" }).code === "CORRECTION_TASK_ONLY");

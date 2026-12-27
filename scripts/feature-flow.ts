@@ -29,7 +29,7 @@ import { realpathSync } from "fs";
 import { planningSet, planningSetRequest, planningStep } from "./feature-planning.ts";
 import { fingerprintBody } from "./migrate-planning-doc.ts";
 import { matchesSomeLineEndingForm } from "./line-endings.ts";
-import { readTaskState } from "./task-state.ts";
+import { dependencyVerdict, describeDependencyProblems, readTaskState } from "./task-state.ts";
 import { nextCommand, type NextCommand } from "./next-command.ts";
 import { resolveFeatureDocs, type FeatureDoc, type ResolvedFeatureDocs } from "./feature-docs.ts";
 import { approvalRequest, type ApprovalRequest, type FeatureApprovalKind } from "./feature-approval.ts";
@@ -127,9 +127,19 @@ export function featureStatus(req: { root: string; feature: string; doc?: string
   const unfinished = ids.filter((id) => !done(id));
   const tasks = ids.map((id) => ({ id, state: state.tasks[id].state, complete: done(id) }));
   if (unfinished.length > 0) {
-    const runnable = unfinished.find((id) => (state.tasks[id].dependsOn ?? []).every(done));
+    // 0.9.9 (dependency integrity): the same deterministic verdict as the task gate — the transitive
+    // closure, every declared dependency (ranges expanded, an unreadable part a stop, never dropped).
+    const verdicts = new Map(unfinished.map((id) => [id, dependencyVerdict(state.tasks, id)]));
+    const runnable = unfinished.find((id) => verdicts.get(id)!.ok);
     if (runnable === undefined) {
-      return out("dependencies-blocked", { tasks, message: `Tasks ${unfinished.join(", ")} wait on dependencies that are not complete.` });
+      const invalid = unfinished.flatMap((id) => verdicts.get(id)!.problems.filter((p) => (p.reason === "unreadable" || p.reason === "missing" || p.reason === "cycle" || p.reason === "removed") && p.path.length > 1 || p.reason === "unreadable"));
+      return out("dependencies-blocked", {
+        tasks,
+        ...(invalid.length ? { dependency_problems: invalid, next_command: nextCommand("dev-feature-start", f) } : {}),
+        message: invalid.length
+          ? `Tasks ${unfinished.join(", ")} can't start: the Task Breakdown's dependency declarations are invalid — ${describeDependencyProblems(invalid)}. Next: correct the depends-on cells (task ids, or a range such as T39–T50) and approve the planning again.`
+          : `Tasks ${unfinished.join(", ")} wait on dependencies that are not complete.`,
+      });
     }
     const s = state.tasks[runnable].state;
     const verb = s === "in-progress" ? "resume" : s === "blocked" || s === "failed" ? "retry" : "implement";
