@@ -35,7 +35,7 @@ import { existsSync, readFileSync, realpathSync } from "fs";
 import { join } from "path";
 import { readSnapshot } from "./bug-evidence.ts";
 import { UNRESOLVED_BASES, isSafeKey } from "./bug-intake.ts";
-import { behaviourDecision } from "./expected-result.ts";
+import { behaviourDecision, behaviourQuestion } from "./expected-result.ts";
 import { writeAtomic } from "./atomic-file.ts";
 import { writeStdout } from "./write-output.ts";
 // @ts-ignore — plain ES module without types
@@ -60,7 +60,7 @@ export function draftClarification(o: { root: string; key: string; reporter?: st
   if (o.reporter !== undefined && !ACCOUNT.test(o.reporter)) return { ok: false, code: "REPORTER_INVALID", reason: "--reporter is the ticket's reporter account id, copied from the ticket" };
   const planAbs = join(root, "docs", "bugs", o.key, "bug-work-plan.md");
   const decision = existsSync(planAbs) ? behaviourDecision(readFileSync(planAbs, "utf-8").replace(/\r\n/g, "\n")) : null;
-  const question = existsSync(planAbs) ? /\*\*Behaviour decision \(blocking\):\*\*\s*(.*)$/m.exec(readFileSync(planAbs, "utf-8"))?.[1]?.trim() ?? "" : "";
+  const question = existsSync(planAbs) ? behaviourQuestion(readFileSync(planAbs, "utf-8").replace(/\r\n/g, "\n")) : "";
   const ext = snap.snapshot.identity.external_ref;
   const cfg = o.config === undefined ? jiraConfig(root) : o.config;
   const project = ext && JIRA_KEY.test(ext) ? ext.split("-")[0] : null;

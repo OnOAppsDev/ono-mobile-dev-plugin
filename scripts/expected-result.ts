@@ -35,6 +35,18 @@ export function rootCauseCallsDeliberate(body: string): boolean {
 }
 
 /** The behaviour decision in Open Questions, with its candidate behaviours (at least two), or null. */
+/**
+ * 0.9.9 live validation: the decision's question, read like its candidates — from Open Questions with HTML
+ * comments removed, so the template's own example line (inside its instruction comment) is never taken.
+ */
+export function behaviourQuestion(body: string): string {
+  const m = /^##\s+Open Questions\s*$([\s\S]*?)(?=^##\s|(?![\s\S]))/m.exec(body);
+  if (m === null) return "";
+  const section = m[1].replace(/<!--[\s\S]*?-->/g, "");
+  const at = section.indexOf(BEHAVIOUR_DECISION);
+  return at < 0 ? "" : section.slice(at + BEHAVIOUR_DECISION.length).split("\n")[0].trim();
+}
+
 export function behaviourDecision(body: string): { candidates: string[] } | null {
   const m = /^##\s+Open Questions\s*$([\s\S]*?)(?=^##\s|(?![\s\S]))/m.exec(body);
   if (m === null) return null;

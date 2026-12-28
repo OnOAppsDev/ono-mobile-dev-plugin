@@ -159,6 +159,17 @@ try {
     const dr = draftClarification({ root, key: "YAMM-1248", reporter: "5f1-reporter", cloudId: "c1", config: CFG });
     check("A1 FR-A6: the clarification note says what is missing and lists the candidate behaviours", dr.ok === true && /not what should happen/.test(dr.note) && dr.note.includes("- Hide the wishlist option for trailers") && dr.note.includes("Question: What should the 3-dots menu offer while a trailer plays?"), JSON.stringify(dr).slice(0, 400));
     check("A1 FR-A6: comment, then reassignment to the ticket's reporter, then the configured transition", JSON.stringify(dr.operations.map((o: any) => o.op)) === '["comment","assign","transition"]' && dr.operations[1].input.assignee.id === "5f1-reporter" && dr.operations[2].input.transition.id === "31");
+    {
+      // 0.9.9 live validation (ONOSBX-1): a plan written from the template keeps its instruction comment, whose
+      // example decision line comes first. The question must be the plan's own, never the template's placeholder.
+      const pp = planPath(root, "YAMM-1248");
+      const before = readFileSync(pp, "utf-8");
+      const withComment = before.replace(DECISION, "").replace(/\n## Open Questions\n/, "\n## Open Questions\n\n<!-- When the expected behaviour is unknown, add:\n**Behaviour decision (blocking):** <the question, for QA or the owner>\n  - <candidate behaviour 1>\n  - <candidate behaviour 2>\n-->\n\n" + DECISION + "\n");
+      writeFileSync(pp, withComment);
+      const live = draftClarification({ root, key: "YAMM-1248", reporter: "5f1-reporter", cloudId: "c1", config: CFG });
+      check("A1 live: the template's example line in its comment is never taken as the question", live.ok === true && live.note.includes("Question: What should the 3-dots menu offer while a trailer plays?") && !live.note.includes("<the question"), live.note);
+      writeFileSync(pp, before);
+    }
     check("A1 every operation is asked by the tracker guard with its full payload", dr.operations.every((o: any) => decideTracker(`mcp__claude_ai_Atlassian_MCP__${o.tool}`, o.input, { config: CFG })?.decision === "ask"));
     const noOwner = draftClarification({ root, key: "YAMM-1248", cloudId: "c1", config: { projects: { YAMM: {} } } });
     check("A1 D1: no reporter and no QA owner → no reassignment, no transition; nothing guessed", JSON.stringify(noOwner.operations.map((o: any) => o.op)) === '["comment"]' && noOwner.skipped.some((s: string) => /never guessed/.test(s)) && /doesn't guess an assignee/.test(noOwner.note));
