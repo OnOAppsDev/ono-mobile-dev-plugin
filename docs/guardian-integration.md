@@ -276,8 +276,9 @@ part is listed separately and is a **release** requirement, not an implementatio
 - **RC-F1:** the pre-authorised commit is `git commit -m <message> [-m <paragraph>]…`. Inside double quotes `\$`, `` \` ``, `\"` and `\\` are literal; an unescaped `$`, a substitution or any other option is never allowed. With Guardian 0.9.4, a commit with a `$` in its message or a `Co-Authored-By` trailer now gets no second prompt.
 - **Jira writes:** a separate hook, `hooks/confirm-tracker-writes.json` → `hooks/lib/tracker-write-guard.mjs`, on `mcp__*atlassian|jira|confluence*` tools.
   - Every write is asked with the full payload and its sha256.
-  - Denied: bypass/dontAsk, a project not in `.platform-guardian.json` `jira.projects`, a project that can't be determined, an unconfigured transition, a secret or a local path, a payload too long to show.
+  - Denied: bypass/dontAsk, a project not in `.platform-guardian.json` `jira.projects`, a project that can't be determined (every project or issue reference at any depth must name the one authorised project), an unconfigured transition or a status target (`targetStatus`, `status`), a secret, a local path or invisible/bidirectional characters, a payload too long to show.
   - Reads get no decision.
+  - The connector's generic `executeRead` / `executeWrite` / `executeDestructive` tools are judged by the operation they name (`name`) and its `inputs`; any other top-level argument, a missing name or non-object inputs is denied. The confirmation shows, and the sha binds, the whole call.
   - Jira writes from the shell (REST API, acli) are denied by the decision guard.
   - The decision guard's contract above is unchanged.
 - **New records** live under `docs/bugs/**` and `docs/reviews/**`, which Guardian's commit allowlist already covers: `plan-premises.json`, `clarification.json`, `discoveries.json`.

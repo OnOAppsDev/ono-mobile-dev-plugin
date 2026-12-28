@@ -118,11 +118,15 @@ try {
     check("I an expected result without a basis is refused (never invented)", addDiscovery({ root: r.root, work: "bug:YSV-430", finding: FINDING(c, { expected_basis: undefined }) }).code === "EXPECTED_BASIS_REQUIRED");
     const unk = addDiscovery({ root: r.root, work: "bug:YSV-430", finding: FINDING(c, { expected: "", expected_basis: "unknown", expected_source: null }) });
     recordCandidates({ root: r.root, work: "bug:YSV-430", id: unk.id, items: [] });
-    const d = draftTicket({ root: r.root, work: "bug:YSV-430", id: unk.id, config: CFG });
+    check("I live shape: no --cloud-id → CLOUD_ID_REQUIRED (the connector requires it; the payload is drafted exactly as sent)", draftTicket({ root: r.root, work: "bug:YSV-430", id: unk.id, config: CFG }).code === "CLOUD_ID_REQUIRED");
+    const d = draftTicket({ root: r.root, work: "bug:YSV-430", id: unk.id, cloudId: "c1", config: CFG });
+    // The live Atlassian connector's createJiraIssue: required cloudId, projectKey, summary, issueType; unknown keys rejected.
+    const LIVE_CREATE = ["assignee", "cloudId", "contentFormat", "description", "fields", "issueType", "labels", "parent", "priority", "projectKey", "sprint", "summary"];
+    check("I live shape: the drafted input has the connector's required keys and none it rejects", d.ok === true && ["cloudId", "projectKey", "summary", "issueType"].every((k) => typeof d.input[k] === "string") && Object.keys(d.input).every((k) => LIVE_CREATE.includes(k)), JSON.stringify(Object.keys(d.input ?? {})));
     check("I an unknown expected result is drafted as 'needs a product decision', not filled in", d.ok === true && /\*\*Expected result\*\*\nNot stated — needs a product decision\./.test(d.input.description));
     check("I D7: no authorised project → no draft; created by hand", draftTicket({ root: r.root, work: "bug:YSV-430", id: unk.id, config: { projects: {} } }).code === "PROJECT_UNRESOLVED");
     check("I two authorised projects and a work key that names neither → not guessed", draftTicket({ root: r.root, work: "bug:YSV-430", id: unk.id, config: { projects: { AAA: {}, BBB: {} } } }).code === "PROJECT_UNRESOLVED");
-    check("I a payload other than the drafted one is refused", linkTicket({ root: r.root, work: "bug:YSV-430", id: unk.id, key: "YSV-9", payloadSha: "sha256:" + "1".repeat(64), config: CFG }).code === "PAYLOAD_MISMATCH");
+    check("I a payload other than the drafted one is refused", linkTicket({ root: r.root, work: "bug:YSV-430", id: unk.id, key: "YSV-9", payloadSha: "sha256:" + "1".repeat(64), cloudId: "c1", config: CFG }).code === "PAYLOAD_MISMATCH");
     check("I picking a duplicate that isn't a candidate is refused", linkTicket({ root: r.root, work: "bug:YSV-430", id: unk.id, key: "YSV-9" }).code === "NOT_A_CANDIDATE");
     check("I a severity outside QA's standard is refused", addDiscovery({ root: r.root, work: "bug:YSV-430", finding: FINDING(c, { severity: "blocker", title: "S" }) }).code === "SEVERITY_REQUIRED");
     check("I an absolute evidence path is refused", addDiscovery({ root: r.root, work: "bug:YSV-430", finding: FINDING(c, { evidence: ["/tmp/x.png"], title: "E" }) }).code === "EVIDENCE_PATH_INVALID");

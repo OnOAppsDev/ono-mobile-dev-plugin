@@ -40,8 +40,8 @@
  *
  *   node --no-warnings scripts/discoveries.ts add        <work> --root <R> --finding <file.json>
  *   node --no-warnings scripts/discoveries.ts candidates <work> --root <R> --id D<n> --items <file.json>
- *   node --no-warnings scripts/discoveries.ts draft      <work> --root <R> --id D<n> [--issue-type Bug] [--cloud-id <id>]
- *   node --no-warnings scripts/discoveries.ts link       <work> --root <R> --id D<n> --key <KEY> [--payload-sha <sha256:…>] [--issue-type …] [--cloud-id …]
+ *   node --no-warnings scripts/discoveries.ts draft      <work> --root <R> --id D<n> --cloud-id <id> [--issue-type Bug]
+ *   node --no-warnings scripts/discoveries.ts link       <work> --root <R> --id D<n> --key <KEY> [--payload-sha <sha256:…> --cloud-id … [--issue-type …]]
  *   node --no-warnings scripts/discoveries.ts list       <work> --root <R>
  */
 
@@ -78,6 +78,7 @@ type Discovery = {
 };
 type Record_ = { schema: number; work: string; discoveries: Discovery[]; seal?: string };
 /** Review 0.9.9: the record is sealed (sha256 over its canonical JSON) and its classifications re-derived on every read, so a hand edit is detected. */
+const CLOUD_ID = /^[A-Za-z0-9][A-Za-z0-9.:/_-]{0,199}$/;
 const sealOf = (r: Record_) => payloadSha({ schema: r.schema, work: r.work, discoveries: r.discoveries });
 function consistent(d: Discovery): boolean {
   if (d.classification === "unclassified") return d.central === null;
@@ -214,7 +215,10 @@ export function draftTicket(o: { root: string; work: string; id: string; issueTy
     `**Pre-existing:** reproduced on the central branch ${d.central!.branch} at ${d.central!.commit.slice(0, 12)} — not introduced by ${o.work}.`,
     `Found during ${o.work} (${d.found_during.stage}${d.found_during.item ? `, ${d.found_during.item}` : ""}). Recorded in ${l.rel} (${d.id}).`,
   ].join("\n");
-  const input = { ...(o.cloudId ? { cloudId: o.cloudId } : {}), projectKey: project, issueTypeName: o.issueType ?? "Bug", summary: f.title, description };
+  // 0.9.9 final validation: the live Atlassian connector's createJiraIssue requires cloudId and takes the type as
+  // `issueType` (it rejects unknown keys), so the drafted payload is exactly what can be sent — and its sha what is linked.
+  if (!CLOUD_ID.test(o.cloudId ?? "")) return refuse("CLOUD_ID_REQUIRED", "--cloud-id is required: the Atlassian connector's createJiraIssue needs the site's cloudId (getAccessibleAtlassianResources, read once), and the drafted payload must be exactly what is sent");
+  const input = { cloudId: o.cloudId, projectKey: project, issueType: o.issueType ?? "Bug", summary: f.title, description };
   return { ok: true, outcome: "DRAFTED", id: d.id, tool: "createJiraIssue", input, payload_sha256: payloadSha(input), standard: "QA plugin commands/report-bug.md (bug-writing rules): visible screen titles, the full navigation path, quoted labels, numbered steps, expected and actual" };
 }
 

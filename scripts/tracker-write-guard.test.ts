@@ -44,7 +44,7 @@ const CFG = { projects: { YAMM: { needs_info_transition: { id: "31", name: "Need
 const d = (op: string, input: unknown, ctx: Record<string, unknown> = {}) => decideTracker(`${T}${op}`, input, { config: CFG, ...ctx });
 const dec = (op: string, input: unknown, ctx: Record<string, unknown> = {}) => d(op, input, ctx)?.decision ?? "none";
 
-const CREATE = { cloudId: "c1", projectKey: "YSV", issueTypeName: "Bug", summary: "Home: the Continue Watching row repeats the last item", description: "**Steps**\n1. Open Home\n2. Scroll to Continue Watching\n\n**Expected:** each item once\n**Actual:** the last item shows twice\n\nFound during YSV-430 on central branch develop @ 1a2b3c4." };
+const CREATE = { cloudId: "c1", projectKey: "YSV", issueType: "Bug", summary: "Home: the Continue Watching row repeats the last item", description: "**Steps**\n1. Open Home\n2. Scroll to Continue Watching\n\n**Expected:** each item once\n**Actual:** the last item shows twice\n\nFound during YSV-430 on central branch develop @ 1a2b3c4." };
 const COMMENT = { cloudId: "c1", issueIdOrKey: "YAMM-1248", commentBody: "The ticket states no expected result. Which should happen while a trailer plays?\n- Make add/remove wishlist work\n- Hide the option for trailers" };
 
 /* J1 */
@@ -59,7 +59,7 @@ const COMMENT = { cloudId: "c1", issueIdOrKey: "YAMM-1248", commentBody: "The ti
   const assign = { issueIdOrKey: "YAMM-1248", fields: { assignee: { accountId: "5f1-qa" } } };
   check("J1 editJiraIssue is asked, naming the assignee", dec("editJiraIssue", assign) === "ask" && /Assignee: "5f1-qa"/.test(d("editJiraIssue", assign)!.reason));
   check("J1 the configured transition is asked", dec("transitionJiraIssue", { issueIdOrKey: "YAMM-1248", transition: { id: "31" } }) === "ask");
-  for (const op of ["addWorklogToJiraIssue", "createIssueLink", "executeWrite", "someFutureJiraWrite"]) check(`J1 any other (unknown or generic) write is asked: ${op}`, dec(op, { issueIdOrKey: "YSV-430", body: "x" }) === "ask");
+  for (const op of ["addWorklogToJiraIssue", "createIssueLink", "someFutureJiraWrite"]) check(`J1 any other (unknown or generic) write is asked: ${op}`, dec(op, { issueIdOrKey: "YSV-430", body: "x" }) === "ask");
   const del = d("deleteJiraIssue", { issueIdOrKey: "YSV-430" });
   check("J1 a destructive operation is asked and marked destructive", del?.decision === "ask" && /DESTRUCTIVE/.test(del.reason));
   check("J1 projectOf reads a project key or an issue key", projectOf({ projectKey: "YSV" }) === "YSV" && projectOf({ issueIdOrKey: "YAMM-1248" }) === "YAMM");
@@ -157,6 +157,62 @@ const COMMENT = { cloudId: "c1", issueIdOrKey: "YAMM-1248", commentBody: "The ti
     "curl -s -G https://acme.atlassian.net/rest/api/3/search -d jql=project=YSV",
   ]) check(`J5 review: a mention or a read is not denied: ${c.slice(0, 60)}`, D(c) !== "deny", D(c));
   for (const c of ["curl https://acme.atlassian.net/rest/api/3/issue/YSV-1", "acli jira workitem view YSV-1", "curl -X POST https://api.example.com/x -d 1"]) check(`J5 not a Jira write: ${c.slice(0, 60)}`, D(c) !== "deny", D(c));
+}
+
+// EX — 0.9.9 final validation: the live connector's generic execute-family tools run an operation by name.
+{
+  const X = (tool: string, input: unknown, ctx: Record<string, unknown> = {}) => d(tool, input, ctx);
+  const XD = (tool: string, input: unknown, ctx: Record<string, unknown> = {}) => X(tool, input, ctx)?.decision ?? "none";
+  check("EX1 executeRead of a read operation gets no decision (reads are never asked)", XD("executeRead", { name: "listJiraIssueTransitions", cloudId: "c1", inputs: { issueIdOrKey: "YSV-1" } }) === "none");
+  check("EX1 executeRead of discover-listed reads (listJiraProjects) gets no decision", XD("executeRead", { name: "listJiraProjects", cloudId: "c1", inputs: {} }) === "none");
+  const link = X("executeWrite", { name: "createIssueLink", cloudId: "c1", inputs: { inwardIssue: "YSV-1", outwardIssue: "YSV-2" } });
+  check("EX2 executeWrite to an authorised project is asked, naming the operation it runs and the whole call", link?.decision === "ask" && /createIssueLink via executeWrite on YSV/.test(link.reason) && link.reason.includes('"name": "createIssueLink"'), link?.reason);
+  check("EX3 D7: executeWrite to an unauthorised project is denied", XD("executeWrite", { name: "createJiraIssue", cloudId: "c1", inputs: { projectKey: "CLIENT", summary: "s", issueType: "Bug" } }) === "deny");
+  check("EX4 D1: executeWrite of an unconfigured transition is denied", XD("executeWrite", { name: "transitionJiraIssue", cloudId: "c1", inputs: { issueIdOrKey: "YAMM-1", transition: { id: "99" } } }) === "deny");
+  check("EX4 D1: executeWrite of the configured transition is asked", XD("executeWrite", { name: "transitionJiraIssue", cloudId: "c1", inputs: { issueIdOrKey: "YAMM-1", transition: { id: "31" } } }) === "ask");
+  check("EX5 a key outside name/cloudId/inputs (an authorised key beside other inputs) is denied, not asked", XD("executeWrite", { name: "createJiraIssue", cloudId: "c1", projectKey: "YSV", inputs: { projectKey: "CLIENT" } }) === "deny");
+  check("EX5 an extra key is denied even when the inputs alone would be authorised", XD("executeWrite", { name: "createIssueLink", cloudId: "c1", projectKey: "CLIENT", inputs: { inwardIssue: "YSV-1", outwardIssue: "YSV-2" } }) === "deny");
+  check("EX5 non-object inputs are denied even for a Confluence operation (no project gate)", XD("executeWrite", { name: "createConfluencePage", cloudId: "c1", inputs: "x" }) === "deny" && XD("executeWrite", { name: "createConfluencePage", cloudId: "c1", inputs: ["x"] }) === "deny");
+  check("EX5 no operation name, or non-object inputs → denied", XD("executeWrite", { cloudId: "c1", inputs: { issueIdOrKey: "YSV-1" } }) === "deny" && XD("executeWrite", { name: "createJiraIssue", cloudId: "c1", inputs: "x" }) === "deny" && XD("executeWrite", { name: "a b", cloudId: "c1", inputs: {} }) === "deny");
+  check("EX6 executeRead naming a write is judged as that write (D7 still applies)", XD("executeRead", { name: "createJiraIssue", cloudId: "c1", inputs: { projectKey: "CLIENT" } }) === "deny" && XD("executeRead", { name: "addOrEditJiraIssueComment", cloudId: "c1", inputs: { issueIdOrKey: "YSV-1", commentBody: "x" } }) === "ask");
+  const del = X("executeDestructive", { name: "deleteJiraIssue", cloudId: "c1", inputs: { issueIdOrKey: "YSV-1" } });
+  check("EX7 executeDestructive is asked and marked destructive", del?.decision === "ask" && /DESTRUCTIVE/.test(del.reason));
+  const mv = X("executeDestructive", { name: "bulkMoveJiraIssues", cloudId: "c1", inputs: { issueIdOrKey: "YSV-1" } });
+  check("EX7 executeDestructive is marked destructive whatever the operation is called", mv?.decision === "ask" && /DESTRUCTIVE/.test(mv.reason));
+  const c1 = X("executeWrite", { name: "createIssueLink", cloudId: "c1", inputs: { inwardIssue: "YSV-1", outwardIssue: "YSV-2" } })!.reason, c2 = X("executeWrite", { name: "createIssueLink", cloudId: "c2", inputs: { inwardIssue: "YSV-1", outwardIssue: "YSV-2" } })!.reason;
+  check("EX10 the sha binds the whole call, the site included", /sha256 ([0-9a-f]{16})/.exec(c1)![1] !== /sha256 ([0-9a-f]{16})/.exec(c2)![1]);
+  check("EX8 secrets and local paths inside inputs are still denied", XD("executeWrite", { name: "addOrEditJiraIssueComment", cloudId: "c1", inputs: { issueIdOrKey: "YSV-1", commentBody: `token: ${FAKE_GH}` } }) === "deny" && XD("executeWrite", { name: "addOrEditJiraIssueComment", cloudId: "c1", inputs: { issueIdOrKey: "YSV-1", commentBody: "/Users/dana/x" } }) === "deny");
+  check("EX9 dontAsk denies executeWrite too", XD("executeWrite", { name: "createIssueLink", cloudId: "c1", inputs: { inwardIssue: "YSV-1", outwardIssue: "YSV-2" } }, { mode: "dontAsk" }) === "deny");
+  const a1 = X("executeWrite", { name: "createIssueLink", cloudId: "c1", inputs: { inwardIssue: "YSV-1", outwardIssue: "YSV-2" } })!.reason, a2 = X("executeWrite", { name: "createIssueLink", cloudId: "c1", inputs: { inwardIssue: "YSV-1", outwardIssue: "YSV-3" } })!.reason;
+  check("EX10 the sha binds the whole call: a changed input is a different confirmation", /sha256 ([0-9a-f]{16})/.exec(a1)![1] !== /sha256 ([0-9a-f]{16})/.exec(a2)![1]);
+  const live = X("editJiraIssue", { cloudId: "c1", issueIdOrKey: "YAMM-1", assignee: { id: "5f1-qa" } });
+  check("EX11 the live editJiraIssue assignee shape ({id}) is named in the confirmation", live?.decision === "ask" && /Assignee: "5f1-qa"/.test(live.reason), live?.reason);
+}
+
+// RV — final-validation independent review: each reproduced input now gets the mandatory deny (or no decision for a read).
+{
+  const XD = (tool: string, input: unknown) => d(tool, input)?.decision ?? "none";
+  check("RV1 D1: targetStatus beside a configured transition id is denied", XD("transitionJiraIssue", { issueIdOrKey: "YAMM-1", transition: { id: "31" }, targetStatus: { name: "Done" } }) === "deny");
+  check("RV1 D1: a targetStatus alone is denied", XD("transitionJiraIssue", { issueIdOrKey: "YAMM-1", targetStatus: { name: "Needs Info" } }) === "deny");
+  check("RV1 D1: an unconfigured transition name beside the configured id is denied", XD("transitionJiraIssue", { issueIdOrKey: "YAMM-1", transition: { id: "31", name: "Done" } }) === "deny");
+  check("RV1 D1: the configured transition name is asked", XD("transitionJiraIssue", { issueIdOrKey: "YAMM-1", transition: { name: "Needs Info" } }) === "ask");
+  check("RV1 D1: a status change under any operation name is denied", XD("setIssueStatus", { issueIdOrKey: "YAMM-1", status: "Done" }) === "deny");
+  check("RV2 a write or destructive tier naming a read-looking operation is never a read", XD("executeDestructive", { name: "getJiraIssue", cloudId: "c1", inputs: { issueIdOrKey: "CLIENT-1" } }) === "deny" && XD("executeWrite", { name: "readAndArchive", cloudId: "c1", inputs: { issueIdOrKey: "YSV-1" } }) === "ask");
+  check("RV3 a nested execute call is denied", XD("executeWrite", { name: "executeWrite", cloudId: "c1", inputs: { name: "createJiraIssue", projectKey: "YSV", inputs: { projectKey: "CLIENT" } } }) === "deny");
+  check("RV3 a nested execute call is denied even when its inner call names an authorised project", XD("executeWrite", { name: "executeWrite", cloudId: "c1", inputs: { name: "createIssueLink", inputs: { inwardIssue: "YSV-1", outwardIssue: "YSV-2" } } }) === "deny");
+  check("RV5 a page-named operation carrying a Jira issue reference is project-gated", XD("executeWrite", { name: "updatePage", cloudId: "c1", inputs: { issueIdOrKey: "CLIENT-1" } }) === "deny");
+  check("RV4 D7 sees every reference: an issue list in another project", XD("executeWrite", { name: "bulkEditJiraIssues", cloudId: "c1", inputs: { projectKey: "YSV", issueIdsOrKeys: ["CLIENT-5"] } }) === "deny");
+  check("RV4 D7: a target project", XD("moveJiraIssues", { issueIdOrKey: "YSV-1", targetProjectKey: "CLIENT" }) === "deny");
+  check("RV4 D7: a rank anchor in another project", XD("editJiraIssue", { cloudId: "c1", issueIdOrKey: "YSV-1", rankAfterIssue: "CLIENT-2" }) === "deny");
+  check("RV4 D7: a project in a fields list", XD("createJiraIssue", { ...CREATE, fields: [{ name: "Project", value: { key: "CLIENT" } }] }) === "deny" && XD("createJiraIssue", { ...CREATE, fields: [{ project: { key: "CLIENT" } }] }) === "deny");
+  check("RV4 a legitimate fields list (a custom field by key, an assignee) is still asked", XD("editJiraIssue", { cloudId: "c1", issueIdOrKey: "YSV-1", fields: [{ key: "customfield_10016", value: 3 }, { name: "Assignee", value: { id: "abc123" } }] }) === "ask");
+  check("RV4 the issue type is not mistaken for an issue reference", XD("createJiraIssue", CREATE) === "ask");
+  check("RV5 a Confluence-looking name carrying a Jira reference is project-gated", XD("executeWrite", { name: "updateIssuePage", cloudId: "c1", inputs: { issueIdOrKey: "CLIENT-1" } }) === "deny" && XD("setIssueSpace", { issueIdOrKey: "CLIENT-1" }) === "deny");
+  check("RV5 a real Confluence write (no Jira reference) is still asked", XD("createConfluencePage", { cloudId: "c1", spaceId: "123", title: "t", body: "b" }) === "ask");
+  for (const s of ["<code>/Users/dana/x</code>", "**/Users/dana/x", "a,/Users/dana/x", "[log](/home/dana/x)"]) check(`RV6 a local path after punctuation is denied: ${s}`, XD("addOrEditJiraIssueComment", { cloudId: "c1", issueIdOrKey: "YSV-1", commentBody: s }) === "deny");
+  check("RV6 a repository-relative path is not mistaken for a local one", XD("addOrEditJiraIssueComment", { cloudId: "c1", issueIdOrKey: "YSV-1", commentBody: "see src/Users/list.ts and docs/home/x.md" }) === "ask");
+  check("RV7 bidirectional or zero-width controls are denied (what is shown must be what is sent)", XD("addOrEditJiraIssueComment", { cloudId: "c1", issueIdOrKey: "YSV-1", commentBody: "ok \u202Egnp.exe" }) === "deny" && XD("addOrEditJiraIssueComment", { cloudId: "c1", issueIdOrKey: "YSV-1", commentBody: "a\u200Bb" }) === "deny");
+  check("RV8 atlassianHome is a read", XD("atlassianHome", {}) === "none");
 }
 
 console.log(failures === 0 ? "\nall tracker-write-guard checks passed" : `\n${failures} tracker-write-guard check(s) FAILED`);

@@ -648,7 +648,7 @@ export function decide(cmd, root, ctx = {}) {
   }
   // 0.9.9 (FR-S3): a Jira write from the shell bypasses the tracker guard's checks — refused.
   const jw = jiraShellWrite(cmd);
-  if (jw) return { decision: "deny", reason: `${jw} can't be checked by the Dev Plugin — the project's authorisation, the workflow transition and the full payload are checked only for the Atlassian MCP tools (createJiraIssue, addCommentToJiraIssue, editJiraIssue, transitionJiraIssue). Nothing was sent. Use those tools, or make the change in Jira yourself.` };
+  if (jw) return { decision: "deny", reason: `${jw} can't be checked by the Dev Plugin — the project's authorisation, the workflow transition and the full payload are checked only for the Atlassian MCP tools (createJiraIssue, addOrEditJiraIssueComment, editJiraIssue, transitionJiraIssue). Nothing was sent. Use those tools, or make the change in Jira yourself.` };
   // 0.9.8 (P0-2): every push is judged by its effective destination before anything else.
   const pv = pushVerdict(cmd, ctx.cwd ?? process.cwd());
   if (pv?.deny) return { decision: "deny", reason: pv.reason };

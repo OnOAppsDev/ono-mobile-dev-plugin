@@ -5,8 +5,8 @@
  *   draft   read-only. The "what is missing" note, built from the bug's evidence snapshot and the plan's
  *           behaviour decision. It is shown in chat, and is the Jira comment body. It also gives the
  *           exact Jira operations, in order:
- *             1. addCommentToJiraIssue  — the note;
- *             2. editJiraIssue          — reassignment, only to the ticket's own reporter (--reporter,
+ *             1. addOrEditJiraIssueComment — the note;
+ *             2. editJiraIssue          — reassignment (`assignee: {id}`), only to the ticket's own reporter (--reporter,
  *                                         read from the ticket) or the project's configured qa_owner;
  *                                         otherwise none, and the note names who should answer;
  *             3. transitionJiraIssue    — only the project's configured needs_info_transition.
@@ -24,7 +24,7 @@
  * existing reconciliation refreshes the plan. There is no new state machine: "awaiting clarification"
  * is EXPECTED_UNRESOLVED.
  *
- *   node --no-warnings scripts/bug-clarification.ts draft  <bug_key> --root <TARGET_ROOT> [--reporter <accountId>] [--cloud-id <id>]
+ *   node --no-warnings scripts/bug-clarification.ts draft  <bug_key> --root <TARGET_ROOT> --cloud-id <id> [--reporter <accountId>]
  *   node --no-warnings scripts/bug-clarification.ts record <bug_key> --root <TARGET_ROOT> --op comment|assign|transition --payload-sha <sha256:…> --result <id> [--reporter …] [--cloud-id …]
  *   node --no-warnings scripts/bug-clarification.ts status <bug_key> --root <TARGET_ROOT>
  *
@@ -84,14 +84,17 @@ export function draftClarification(o: { root: string; key: string; reporter?: st
   const skipped: string[] = [];
   if (!ext || !JIRA_KEY.test(ext)) skipped.push("no Jira key on this bug — pass the note on yourself");
   else if (!pc) skipped.push(`project ${project} is not authorised for writes from this repository (.platform-guardian.json jira.projects, decision D7) — pass the note on yourself`);
+  else if (!/^[A-Za-z0-9][A-Za-z0-9.:/_-]{0,199}$/.test(o.cloudId ?? "")) skipped.push("no operations: --cloud-id is required — the Atlassian connector needs the site's cloudId (getAccessibleAtlassianResources, read once), and each drafted payload must be exactly what is sent");
   else {
     const add = (op: Op["op"], tool: string, input: Record<string, unknown>) => ops.push({ op, tool, input, payload_sha256: payloadSha(input) });
-    add("comment", "addCommentToJiraIssue", { ...cloud, issueIdOrKey: ext, commentBody: note });
-    if (owner) add("assign", "editJiraIssue", { ...cloud, issueIdOrKey: ext, fields: { assignee: { accountId: owner } } });
+    // 0.9.9 final validation: the live connector's shapes — addOrEditJiraIssueComment, editJiraIssue `assignee: {id}`
+    // (its `fields` is a list), transitionJiraIssue `transition: {id}`; cloudId is required by each.
+    add("comment", "addOrEditJiraIssueComment", { ...cloud, issueIdOrKey: ext, commentBody: note });
+    if (owner) add("assign", "editJiraIssue", { ...cloud, issueIdOrKey: ext, assignee: { id: owner } });
     else skipped.push("no reassignment: neither the ticket's reporter (--reporter) nor a configured qa_owner is known (D1: never guessed)");
     const tr = pc.needs_info_transition;
     const id = tr && typeof tr === "object" ? tr.id : tr;
-    if (id !== undefined && id !== null && String(id) !== "") add("transition", "transitionJiraIssue", { ...cloud, issueIdOrKey: ext, transition: { id: String(id) } });
+    if (id !== undefined && id !== null && String(id) !== "") add("transition", "transitionJiraIssue", { ...cloud, issueIdOrKey: ext, transition: /^[0-9]+$/.test(String(id)) ? { id: String(id) } : { name: String(id) } });
     else skipped.push(`no transition: ${project} has no configured needs_info_transition (D1: never guessed)`);
   }
   return { ok: true, outcome: "DRAFTED", bug_key: o.key, expected_basis: basis, note, operations: ops, skipped, resume: `when it is answered: /analyze-bug ${ext ? `--external=${ext}` : o.key} with the ticket read again — expected_basis clarified, expected_source naming the comment` };

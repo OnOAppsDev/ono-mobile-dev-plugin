@@ -122,8 +122,8 @@ Plus, only when they arise: an answer to a blocking open question, and a code ed
 4. **One question, only if there are candidates:** "Is it one of these?", listing them, with none as an answer.
    - The person picks one: `discoveries.ts link … --key <KEY>`. A comment on that ticket is optional and is its own guarded write.
    - None: continue.
-5. **Draft:** `discoveries.ts draft <work> --id D<n> [--cloud-id <id>]`. It follows the QA plugin's bug-writing standard (`report-bug.md`: visible screen titles, the full navigation path, quoted labels, numbered steps, expected and actual). Ask only for facts that are missing, such as the severity or a screen name; never invent one.
-6. **Create:** call `createJiraIssue` with exactly the drafted `input`. This is one native confirmation, where the tracker guard shows the full payload. Then record the key: `discoveries.ts link <work> --id D<n> --key <KEY> --payload-sha <payload_sha256>`.
+5. **Draft:** `discoveries.ts draft <work> --id D<n> --cloud-id <id>` (the Atlassian site's cloudId from `getAccessibleAtlassianResources`; the connector requires it, so the payload is drafted exactly as sent). It follows the QA plugin's bug-writing standard (`report-bug.md`: visible screen titles, the full navigation path, quoted labels, numbered steps, expected and actual). Ask only for facts that are missing, such as the severity or a screen name; never invent one.
+6. **Create:** call `createJiraIssue` with exactly the drafted `input`. This is one native confirmation, where the tracker guard shows the full payload. Then record the key: `discoveries.ts link <work> --id D<n> --key <KEY> --payload-sha <payload_sha256> --cloud-id <id>`.
 7. **Continue the original work at once.**
    - A pre-existing defect that doesn't stop the current item being checked is recorded as `pre_existing` with `discovery: "D<n>"` (Bug Flow verification). It doesn't block.
    - One that stops the item being checked is recorded as `blocked`, citing the discovery; that item, and the cycle, wait.

@@ -46,6 +46,11 @@ version below is the plugin's own `version` in
   - The Feature Flow never offers such a task.
   - Planning approval refuses an invalid graph (`TASK_DEPENDENCY_INVALID`).
   - Approved plans are never rewritten. A hand-written human-attested completion still satisfies the ordering, listed as an attestation.
+- **Jira writes against the live Atlassian connector** (found in final validation, before any live write).
+  - The connector also offers generic `executeRead` / `executeWrite` / `executeDestructive` tools. The tracker guard now judges the operation they name and its `inputs`: reads stay unasked, the project (D7) and transition (D1) checks apply, and the confirmation and sha cover the whole call. Any other top-level argument, a missing name or non-object inputs is denied.
+  - Payloads match the live tools: `createJiraIssue` takes `issueType` (not `issueTypeName`); the clarification comment is `addOrEditJiraIssueComment`; reassignment is `editJiraIssue` `assignee: {id}`.
+  - An independent review of the guard then found pre-existing gaps, now closed fail-closed: `targetStatus`, a `status` field or an unconfigured transition name beside a configured id is denied (D1); D7 now sees every project or issue reference at any depth (target projects, issue lists, rank anchors, a Project field); a Confluence-looking operation naming a Jira issue is project-gated; a write tier is never read as a read, and a nested execute call is denied; local paths after punctuation and invisible or bidirectional characters are denied.
+  - `cloudId` is required by the connector, so `discoveries.ts draft` refuses without `--cloud-id` (`CLOUD_ID_REQUIRED`) and `bug-clarification.ts draft` gives the note with no operations. The drafted payload is then exactly what is sent, and its sha what is recorded.
 - **RC-F1:** the pre-authorised commit accepts several `-m` (a `Co-Authored-By` trailer) and literal `\$`/`` \` ``/`\"`/`\\` inside double quotes. An unescaped `$`, a substitution, any other option or a second command is still never allowed. With Guardian 0.9.4 there is no second prompt.
 
 ### Compatibility (D3)
