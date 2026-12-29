@@ -64,6 +64,7 @@ import { PLUGIN_NAME } from "./next-command.ts";
 import { lifecycleStop } from "./bug-lifecycle.ts";
 import { withBugLocks } from "./lifecycle-lock.ts";
 import { featureEditVerdict } from "./feature-edit-gate.ts";
+import { expectedUnresolved } from "./expected-result.ts";
 
 export const RECORD_SCHEMA = 1;
 /** The code files the require-approval-before-code hook asks about — the same list as the hook. */
@@ -629,6 +630,9 @@ export function approveCycle(req: { root: string; work: string; by?: string; tas
   const plan = loadPlan(w.root, w.key);
   if (plan === null || !plan.v.ok) return refuse("BUG_PLAN_INVALID", `no valid Bug Work Plan for ${w.key}`, { route: "/analyze-bug <bug-ref>" });
   if (verifyApproval(plan.buf).status !== "approved") return refuse("PLAN_NOT_APPROVED", "the Bug Work Plan is not approved for its current fix cycle — approve it through /analyze-bug first", { route: "/analyze-bug <bug-ref>" });
+  // 0.9.9 (FR-A4): never a fix cycle while the expected behaviour is unknown or ambiguous.
+  const open = expectedUnresolved(w.root, w.key, plan.buf.toString("utf-8").replace(/\r\n/g, "\n"));
+  if (open !== null) return refuse(open.code, `${open.message} — nothing was approved`, { route: "/analyze-bug <bug-ref>" });
   const life = lifecycleStop(w.root, w.key, { planBuf: plan.buf, fixCycle: plan.fm.fix_cycle });
   if (life !== null) return refuse(life.outcome, life.reason, { route: life.route ?? null });
   const branch = currentBranch(w.root);

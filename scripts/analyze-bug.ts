@@ -65,6 +65,8 @@ import { planSection, planSectionSpan } from "./plan-sections.ts";
 // only to prove the repository's one routing pair (routing section). It never decides whether
 // the bug exists, its capability, its fix or any approval.
 import { readRepoKnowledge, singleRoutingTarget, MANIFEST_REL } from "./read-repo-knowledge.ts";
+import { BEHAVIOUR_DECISION, behaviourDecision, expectedUnresolved, rootCauseCallsDeliberate } from "./expected-result.ts";
+import { premiseProblem, recordPremises } from "./plan-premises.ts";
 
 const PLUGIN_ROOT = dirname(import.meta.dirname ?? __dirname);
 const TEMPLATE = join(PLUGIN_ROOT, "templates/bug-work-plan-template.md");
@@ -109,6 +111,12 @@ export function runIntake(req: BugRequest): { result?: Record<string, any>; refu
     const got = intakeFromSnapshot(realpathSync(req.root), snapKey);
     if ("invalid" in got) return { refusal: { outcome: "BUG_EVIDENCE_SNAPSHOT_INVALID", reason: `${got.invalid} — re-run /analyze-bug with the original source to persist it again` } };
     if ("result" in got) return { result: got.result, evidenceRef: got.evidenceRef, evidenceSource: got.evidence_source };
+    // 0.9.9 (C6): a plan written before the snapshot existed (before 0.9.5) resumes from its own recorded
+    // evidence — never re-derived, never persisted as a snapshot, and its expected result reads as legacy.
+    if (!req.report && (req.external !== undefined || !req.qaRepo)) {
+      const legacy = intakeFromPlan(realpathSync(req.root), snapKey);
+      if (legacy !== null) return { result: legacy, evidenceRef: bugWorkPlanPath(snapKey) as string, evidenceSource: "legacy-plan" };
+    }
   }
   if (req.ref !== undefined) {
     if (!req.qaRepo) return { refusal: { outcome: "BUG_QA_REPO_REQUIRED", reason: "a QA bug is read from its QA repository — pass --qa-repo <path>; it is never searched for or guessed" } };
@@ -130,6 +138,43 @@ export function runIntake(req: BugRequest): { result?: Record<string, any>; refu
   }
   const input = req.external !== undefined ? { ...report, origin: "external", external_ref: req.external } : { ...report, origin: req.origin };
   return { result: normalizeBug(input, { source: "report-file", path: req.report }), evidenceRef: req.report, evidenceSource: "explicit" };
+}
+
+/**
+ * 0.9.9 (C6): a valid plan's own recorded evidence, shaped like an intake result, or null. Its
+ * fingerprint is the plan's (the evidence it was approved against), so no drift is invented; the
+ * source is declared (`legacy-plan`) and nothing is written from it.
+ */
+export function intakeFromPlan(root: string, key: string): Record<string, any> | null {
+  const rel = bugWorkPlanPath(key);
+  if (rel === null || !existsSync(join(root, rel))) return null;
+  const buf = readFileSync(join(root, rel));
+  const v = validateBugWorkPlan(buf);
+  if (!v.ok || v.frontmatter?.bug_key !== key) return null;
+  const fm = v.frontmatter;
+  // Review 0.9.9 (P0): only approved legacy work resumes this way. A draft without its snapshot is read
+  // from its source again — otherwise deleting the snapshot would erase an unknown expected result.
+  if (fm.approved_cycle === null || fm.approved_cycle === undefined || fm.approved_cycle === "null") return null;
+  const text = canonicalLineEndings(buf).toString("utf-8");
+  const title = /^# Bug Work Plan — [^:]+: (.+)$/m.exec(text)?.[1]?.trim() ?? key;
+  const repro = sectionText(text, "Reproduction Evidence");
+  const steps = [...(/^- \*\*Steps:\*\*\s*$([\s\S]*?)(?=^- \*\*|(?![\s\S]))/m.exec(repro)?.[1] ?? "").matchAll(/^\s+\d+\.\s+(.+)$/gm)].map((m) => m[1].trim());
+  const ove = sectionText(text, "Observed vs Expected");
+  const strip = (s: string | undefined) => (s ?? "").replace(/\s*\[(evidence|reused|inference|unknown)[^\]]*\]/g, "").replace(/\s*\(basis: [^)]*\)\s*$/, "").trim();
+  const actual = strip(/^- \*\*Observed:\*\*\s*(.+)$/m.exec(ove)?.[1]);
+  const expected = strip(/^- \*\*Expected:\*\*\s*(.+)$/m.exec(ove)?.[1]);
+  if (!fm.origin || !steps.length || !actual) return null;
+  return {
+    ok: true, status: "ready_for_dev", dev_may_start: true, context_level: fm.qa_bug_id ? "partial" : "full", qa_state: null, qa_state_verified: false,
+    reason: "Legacy plan: no evidence snapshot and no source — resumed from the evidence the plan recorded.",
+    warnings: [{ code: "EVIDENCE_SNAPSHOT_MISSING_LEGACY", message: `no canonical evidence snapshot exists for this plan (written before 0.9.5) — it resumes from the evidence it recorded (${rel}); pass the original source to /analyze-bug once to persist a snapshot` }],
+    provenance: { evidence: { source: "legacy-plan", path: rel }, state: null },
+    identity: { work_type: "bug", bug_key: key, qa_bug_id: fm.qa_bug_id ?? null, external_ref: fm.external_ref ?? null, origin: fm.origin, found_in_build: fm.found_in_build ?? null, surfaces: fm.surfaces ?? [], capability: fm.capability ?? null, related_feature: fm.related_feature ?? null },
+    evidence: { title, description: null, steps, expected, actual, severity: null, environment: null, linked_cases: [], related_scopes: [], expected_basis: "legacy", expected_source: null },
+    expected_unresolved: false,
+    bug_evidence_fingerprint: fm.bug_evidence_fingerprint,
+    qa: null, reopened: null,
+  };
 }
 
 /* ---------------------------------------------------------------- routing */
@@ -305,6 +350,11 @@ function repoSingleTarget(root: string, surfaces: string[], environment: string 
   for (const [kind, value, verdict] of judged) {
     if (verdict === "agrees" || verdict === "neutral") continue;
     return { ok: false, reason: `the ticket's ${kind} ${JSON.stringify(value)} ${verdict === "contradicts" ? "contradicts" : "is not recognised against"} the repository's single target ${target.platform} / ${target.device_type}` };
+  }
+  // 0.9.9 (C8, owner D4): routine changes since inspection (they add or remove no target) are accepted
+  // only when the ticket itself corroborates the target — a surface or environment word that agrees.
+  if (target.routineChanges?.length && !judged.some(([, , v]) => v === "agrees")) {
+    return { ok: false, reason: `routine changes since the knowledge was generated (${target.routineChanges.slice(0, 3).join("; ")}) and the ticket names no surface or environment that corroborates ${target.platform} / ${target.device_type}` };
   }
   return { ok: true, platform: target.platform, device_type: target.device_type, surfaces: target.surfaces, knowledge_head: target.knowledgeHead, mapping: target.mapping };
 }
@@ -554,6 +604,15 @@ function assess(req: BugRequest): Record<string, any> {
     };
   }
   if (approval.status === "draft" || (approval.status === "approval_stale" && progress.recorded === 0)) {
+    // 0.9.9 (FR-A4/A6): the plan is written, and its expected behaviour is open — clarify, never approve.
+    const open = expectedUnresolved(root, key, buf.toString("utf-8"), it.evidence?.expected_basis, { newApproval: true });
+    // RC clarification (D3): a draft on legacy or missing evidence is read again with its basis before it is offered.
+    if (open !== null && open.code !== "EXPECTED_UNRESOLVED") {
+      return { ...withPlan, ok: true, outcome: `BUG_${open.code}`, proceed: "reread-evidence", reason: open.message, expected_basis: open.basis };
+    }
+    if (open !== null) {
+      return { ...withPlan, ok: true, outcome: "BUG_EXPECTED_UNRESOLVED", proceed: "clarify", reason: open.message, expected_basis: open.basis, clarification: { route: `node --no-warnings "<plugin>/scripts/bug-clarification.ts" draft ${key} --root <TARGET_ROOT>` } };
+    }
     return { ...withPlan, ok: true, outcome: "BUG_PLAN_AWAITING_APPROVAL", proceed: "approve", reason: approval.status === "draft" ? "the plan is a current draft — present it for approval" : `the plan changed after it was approved${fm.fix_cycle > 1 ? ` (fix cycle ${fm.fix_cycle} is new)` : ""} — present it for approval`, routing: routing(root, it.identity, fm, it.evidence?.environment ?? null, buf.toString("utf-8")) };
   }
   if (approval.status === "approval_stale") {
@@ -687,7 +746,7 @@ export function startBug(req: BugRequest): Record<string, any> {
   if (root && typeof key === "string" && snapshotPath(key) !== null) {
     const r = readSnapshot(root, key);
     const path = snapshotPath(key);
-    if (r.status !== "valid") out.evidence_snapshot = { status: r.status, path, ...(r.status === "invalid" ? { code: r.code, reason: r.reason } : {}) };
+    if (r.status !== "valid") out.evidence_snapshot = { status: r.status === "missing" && out.evidence_source === "legacy-plan" ? "missing (legacy)" : r.status, path, ...(r.status === "invalid" ? { code: r.code, reason: r.reason } : {}) };
     else {
       const c = compareSnapshot(r.snapshot, out.intake);
       out.evidence_snapshot = { status: c.outcome === "SAME_EVIDENCE" ? "current" : c.outcome === "NEW_EVIDENCE" ? "differs" : "conflict", path, comparison: c.outcome, changed: c.changed, source: out.evidence_source };
@@ -765,8 +824,9 @@ function evidenceBlocks(a: Record<string, any>): { repro: string[]; observed: st
   const it = a.intake;
   const id = it.identity;
   const ev = it.evidence;
-  const label = `[evidence: ${a.evidence_ref}]`;
   const isQa = id.qa_bug_id !== null;
+  // 0.9.9 (C5): a report file is often temporary — the plan cites the canonical snapshot it is persisted to.
+  const label = `[evidence: ${isQa ? a.evidence_ref : snapshotPath(id.bug_key) ?? a.evidence_ref}]`;
   const partial = it.context_level === "partial";
   const source = isQa
     ? `QA bug \`${id.qa_bug_id}\` (origin \`${id.origin}\`) — the QA repository's hash-verified ledger ${label}`
@@ -790,7 +850,16 @@ function evidenceBlocks(a: Record<string, any>): { repro: string[]; observed: st
       ? ["", "**Partial-context warnings** — preserved verbatim from intake:", "", ...a.warnings.map((w: any) => `- \`${w.code}\` — ${oneLine(w.message)}`)]
       : []),
   ];
-  const observed = [`- **Observed:** ${oneLine(ev.actual)} ${label}`, `- **Expected:** ${oneLine(ev.expected)} ${label}`];
+  // 0.9.9 (FR-A1/A3, C1/C3): the expected result carries its basis; an unknown one is never filled in.
+  const basis = String(ev.expected_basis ?? "legacy");
+  const from = ev.expected_source ? ` — ${oneLine(ev.expected_source)}` : "";
+  const expected =
+    basis === "unknown"
+      ? `- **Expected:** [unknown] — the ticket states no expected result (basis: unknown${from}). The behaviour decision under Open Questions must be answered by QA or the owner before this plan can be approved.`
+      : basis === "ambiguous"
+        ? `- **Expected:** [unknown] — the ticket's wording allows more than one behaviour${ev.expected ? `: "${oneLine(ev.expected)}"` : ""} (basis: ambiguous${from}). The behaviour decision under Open Questions must be answered by QA or the owner before this plan can be approved.`
+        : `- **Expected:** ${oneLine(ev.expected)} ${label} (basis: ${basis === "legacy" ? "legacy — provenance not recorded" : `${basis}${from}`})`;
+  const observed = [`- **Observed:** ${oneLine(ev.actual)} ${label}`, expected];
   return { repro, observed };
 }
 
@@ -1260,6 +1329,33 @@ export function checkPlan(req: BugRequest): Record<string, any> {
     const missingSurfaces = (cycle.failed_surfaces as string[]).filter((sf) => !regression.includes(sf));
     if (missingSurfaces.length > 0) problems.push({ code: "CYCLE_SURFACES", message: `Cycle ${cycleNo}'s Verification delta must cover the surfaces the re-test failed on: ${missingSurfaces.join(", ")}` });
   }
+  // 0.9.9 (FR-A3/A4, C1/C2): an open expected behaviour, or a Root Cause that treats deliberate-looking
+  // code as the defect, needs a blocking behaviour decision with its candidates; an open one can't be approved.
+  const gate = a.root && a.bug_key ? expectedUnresolved(a.root, a.bug_key, body, a.intake?.evidence?.expected_basis, { newApproval: a.plan?.approval?.status !== "approved" }) : null;
+  const open = gate !== null && gate.code === "EXPECTED_UNRESOLVED" ? gate : null;
+  if ((open !== null || rootCauseCallsDeliberate(body)) && behaviourDecision(body) === null) {
+    problems.push({ code: "BEHAVIOUR_DECISION_REQUIRED", message: `${open !== null ? "the expected behaviour is not known" : "Root Cause calls code that looks deliberate the defect"} — Open Questions must hold ${BEHAVIOUR_DECISION} followed by at least two indented candidate behaviours (\`  - …\`), for QA or the owner to choose; never pick one silently` });
+  }
+  if (gate !== null) problems.push({ code: gate.code, message: gate.message });
+  // 0.9.9 (C4): the repository the plan was written against still holds. The first check of a plan body
+  // records its premises (the analysis is done against the repository as it is now); every later check and
+  // the approval compare them, so a premise that vanishes before approval is caught.
+  let premises: Record<string, any> | null = null;
+  if (v.ok && a.root && a.bug_key && a.plan?.approval?.status !== "approved") {
+    let pp = premiseProblem(a.root, a.bug_key, buf.toString("utf-8"));
+    if (pp !== null && (pp.code === "PLAN_PREMISES_REQUIRED" || pp.code === "PLAN_PREMISES_STALE")) {
+      premises = planPremises(req);
+      pp = premises.ok === true ? premiseProblem(a.root, a.bug_key, buf.toString("utf-8")) : pp;
+    }
+    if (pp !== null) problems.push({ code: pp.code, message: pp.message });
+  }
+  // 0.9.9 (C5): an evidence label never names an absolute, temporary or outside path; a repository path
+  // that doesn't exist is a warning (it may be written by the fix).
+  const pathWarnings: Array<{ code: string; message: string }> = [];
+  for (const bad of invalidEvidencePaths(a.root, cycleNo > 1 ? cycleBlockText(body, cycleNo) : body)) {
+    const entry = { code: bad.missing ? "EVIDENCE_PATH_MISSING" : "EVIDENCE_PATH_INVALID", message: `[evidence: ${bad.ref}] ${bad.why} — cite a repository-relative file that exists, or the canonical snapshot (docs/bugs/<bug_key>/bug-report.json)` };
+    (bad.missing ? pathWarnings : problems).push(entry);
+  }
   if (a.context_level === "partial") {
     const repro = stripComments(sectionText(body, "Reproduction Evidence"));
     for (const w of a.warnings) if (!repro.includes(`\`${w.code}\``)) problems.push({ code: "PARTIAL_WARNINGS", message: `Reproduction Evidence must keep the intake warning ${w.code}` });
@@ -1273,7 +1369,47 @@ export function checkPlan(req: BugRequest): Record<string, any> {
     }
   }
   const ambiguous = ambiguousCriteria(text, ids);
-  return { ok: problems.length === 0, outcome: a.outcome, plan_path: a.plan_path, problems, warnings: [...warnings, ...ambiguous] };
+  return { ok: problems.length === 0, outcome: a.outcome, plan_path: a.plan_path, problems, warnings: [...warnings, ...ambiguous, ...pathWarnings], ...(premises?.ok ? { premises: { recorded: premises.path, files: premises.files } } : {}) };
+}
+
+/* ---------------------------------------------------- C4/C5 helpers (0.9.9) */
+
+/** Cycle n's block (`### Cycle n` up to the next ### or ##) — where a later cycle's new evidence labels are. */
+function cycleBlockText(body: string, n: number): string {
+  const m = new RegExp(`^###\\s+Cycle\\s+${n}\\s*$([\\s\\S]*?)(?=^#{2,3}\\s|(?![\\s\\S]))`, "m").exec(body);
+  return m ? m[1] : "";
+}
+
+/** The [evidence: …] labels that name a path which is absolute, temporary, outside the repository or missing. */
+export function invalidEvidencePaths(root: string, text: string): Array<{ ref: string; why: string; missing?: boolean }> {
+  const out: Array<{ ref: string; why: string; missing?: boolean }> = [];
+  for (const m of stripComments(text).matchAll(/\[evidence: ([^\]]+)\]/g)) {
+    for (const raw of m[1].split(/,\s+/)) {
+      const ref = raw.trim();
+      if (/\s/.test(ref)) continue; // prose ("QA run R-12 on build 201"), not a path
+      const path = ref.replace(/#.*$/, "").replace(/:\d+(-\d+)?$/, "");
+      if (!/[/.]/.test(path)) continue;
+      if (/^(\/|[A-Za-z]:[\\/]|~|\\)/.test(path)) out.push({ ref, why: "is an absolute path" });
+      else if (path.split(/[\\/]/).includes("..")) out.push({ ref, why: "leaves the repository" });
+      else if (/^(tmp|temp|private|var\/folders)\//i.test(path)) out.push({ ref, why: "is a temporary location" });
+      else if (/^qa-ledger\//.test(path) || /^docs\/bugs\/[^/]+\/bug-report\.json$/.test(path)) continue; // the QA repository's ledger; the canonical snapshot
+      else if (root && !existsSync(join(root, path))) out.push({ ref, why: "names a file that does not exist in the repository", missing: true });
+    }
+  }
+  return out;
+}
+
+/** 0.9.9 (C4): record the plan's repository premises after it is written (`premises`). */
+export function planPremises(req: BugRequest): Record<string, any> {
+  const a = assess(req);
+  if (!a.plan_path || !a.root) return { ok: false, outcome: a.outcome, reason: a.reason ?? "no plan context" };
+  const abs = join(a.root, a.plan_path);
+  if (!existsSync(abs)) return { ok: false, code: "PLAN_MISSING", reason: `${a.plan_path} does not exist` };
+  const buf = readFileSync(abs);
+  const v = validateBugWorkPlan(buf);
+  if (!v.ok) return { ok: false, code: "PLAN_INVALID", reason: "the plan is not a valid bug-work-plan yet — finish it, then record its premises" };
+  const s = deriveScope(buf, v);
+  return recordPremises(a.root, a.bug_key, buf.toString("utf-8"), s.scope.filter((e: any) => e.kind !== "dir").map((e: any) => e.path));
 }
 
 /* --------------------------------------------------------------------- CLI */
@@ -1321,11 +1457,12 @@ function main(): void {
   if (cmd === "start") print(startBug(req));
   if (cmd === "scaffold") print(locked(scaffoldPlan));
   if (cmd === "check") print(checkPlan(req));
+  if (cmd === "premises") print(locked(planPremises));
   if (cmd === "append-cycle") print(locked((r) => appendCycle(r)));
   if (cmd === "reroute") print(locked(rerouteDraft));
   if (cmd === "persist-evidence") print(locked(persistEvidence));
   if (cmd === "compare-evidence") print(compareEvidence(req));
-  print({ ok: false, outcome: "UNKNOWN_COMMAND", reason: "usage: analyze-bug.ts start|scaffold|check|append-cycle|reroute|persist-evidence|compare-evidence <ref-args> --root <TARGET_ROOT> [--source-document <file>] [--source-type manual]" });
+  print({ ok: false, outcome: "UNKNOWN_COMMAND", reason: "usage: analyze-bug.ts start|scaffold|check|premises|append-cycle|reroute|persist-evidence|compare-evidence <ref-args> --root <TARGET_ROOT> [--source-document <file>] [--source-type manual]" });
 }
 
 const invokedDirectly = typeof process !== "undefined" && process.argv[1] !== undefined && /analyze-bug\.ts$/.test(realpathSync(process.argv[1]));

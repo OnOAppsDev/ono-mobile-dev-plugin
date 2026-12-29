@@ -110,4 +110,9 @@ Append-only. When QA re-tests a fix and it fails, the next cycle is appended her
 
 ## Open Questions
 
-<!-- Anything uncertain that needs a human decision before the fix is implemented. Do not silently resolve these. -->
+<!-- Anything uncertain that needs a human decision before the fix is implemented. Do not silently resolve these.
+When the expected behaviour is unknown or ambiguous, or Root Cause treats code that looks deliberate as the defect, add the blocking decision, with every candidate behaviour the evidence allows (0.9.9):
+**Behaviour decision (blocking):** <the question, for QA or the owner>
+  - <candidate behaviour 1>
+  - <candidate behaviour 2>
+-->

@@ -70,6 +70,7 @@ import { canonicalLineEndings } from "./line-endings.ts";
 import { questionsGate, KIND_STAGE, type GateDocs, type GateResult, type QuestionView } from "./feature-questions.ts";
 import { FEATURE_SLUG, withFeatureLock } from "./lifecycle-lock.ts";
 import { writeStdout } from "./write-output.ts";
+import { breakdownDependencyProblems } from "./task-state.ts";
 
 export type FeatureApprovalKind = "feature-analysis" | "dd" | "feature-plan" | "feature-qa-handoff";
 export type Role = "feature-analysis" | "dd" | "dev-plan" | "task-breakdown" | "qa-handoff";
@@ -678,6 +679,13 @@ export function approveFeature(root: string, kind: FeatureApprovalKind, path: st
     if (up.status !== "approved") {
       return refuse("UPSTREAM_NOT_APPROVED", `the upstream ${c.upstream.kind} ${c.upstream.path} is ${up.status}, not approved — ${up.status === "legacy_unbound" ? "reconfirm it" : "approve it"} first; nothing was approved`, { upstream: { kind: c.upstream.kind, path: c.upstream.path, status: up.status } });
     }
+  }
+  // 0.9.9 (dependency integrity): a Task Breakdown whose declared dependency graph is unreadable, names a
+  // task with no row, or has a cycle is never approved — its tasks couldn't be ordered deterministically.
+  if (kind === "feature-plan") {
+    const tb = c.members.find((m) => m.role === "task-breakdown");
+    const dp = tb ? breakdownDependencyProblems(tb.buf.toString("utf-8")) : [];
+    if (dp.length) return refuse("TASK_DEPENDENCY_INVALID", `${tb!.rel}: the depends-on declarations are invalid — ${dp.join("; ")}. Use task ids, or a range such as T39–T50; nothing was approved`, { dependency_problems: dp });
   }
   // B4b: the kind's own preconditions (the handoff: approved chain, fresh review, no Blocking finding,
   // every task complete, the Major acknowledgements, the QA sections), under the same lock.

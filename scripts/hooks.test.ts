@@ -107,10 +107,12 @@ const allows = (r: HookRun): boolean => r.code === 0;
   // 0.8.0: review-pr-guard (the read-only /review-pr agent) is the fourth; bitbucket-pr.test.ts pins its behaviour.
   // 0.9.7 R1: confirm-decision-calls (one native confirmation per decision) is the fifth;
   // decision-call-guard.test.ts pins its behaviour.
-  check("1 plugin.json registers five hook configs",
-    Array.isArray(manifest.hooks) && manifest.hooks.length === 5, JSON.stringify(manifest.hooks));
+  // 0.9.9 (FR-S3): confirm-tracker-writes (the Jira / Atlassian write guard) is the sixth;
+  // tracker-write-guard.test.ts pins its behaviour.
+  check("1 plugin.json registers six hook configs",
+    Array.isArray(manifest.hooks) && manifest.hooks.length === 6, JSON.stringify(manifest.hooks));
 
-  for (const cfg of ["protect-secrets", "require-approval-before-code", "confirm-decision-calls", "block-main-branch-changes", "review-pr-guard"]) {
+  for (const cfg of ["protect-secrets", "require-approval-before-code", "confirm-decision-calls", "confirm-tracker-writes", "block-main-branch-changes", "review-pr-guard"]) {
     const p = join(HOOKS, `${cfg}.json`);
     check(`1 hook config exists: ${cfg}.json`, existsSync(p));
     if (!existsSync(p)) continue;

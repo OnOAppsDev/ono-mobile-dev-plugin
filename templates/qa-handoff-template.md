@@ -33,7 +33,7 @@ There is deliberately no `doc_schema_version` here. That field belongs to the fo
 <!-- Boundary/error conditions explicitly exercised: empty states, offline, slow network, permission-denied, validation errors, etc. Per QA-EDGE-1 in standards/shared/qa-handoff.md. -->
 ## Edge Cases
 
-<!-- Anything intentionally not handled in this change, with the reason and (if applicable) a follow-up task reference. Use "None" if empty — don't omit the section. Per QA-LIMIT-1. -->
+<!-- Anything intentionally not handled in this change, with the reason and (if applicable) a follow-up task reference. Use "None" if empty — don't omit the section. Per QA-LIMIT-1. Other bugs found during this work (0.9.9) go here too, as "Related issues found during this work (not fixed here)": each line of `discoveries.ts list feature:<feature>` — ticket key, finding, pre-existing on the central branch. -->
 ## Known Limitations
 
 <!-- Every screen/flow touched, so QA can map test steps back to the UI. -->

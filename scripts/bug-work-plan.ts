@@ -26,7 +26,7 @@
 import { readFileSync, existsSync, realpathSync } from "fs";
 import { CURRENT_SCHEMA_VERSION, fingerprintBody, readFrontmatter, splitDocument } from "./migrate-planning-doc.ts";
 import { filesFromCell, sectionFingerprints, slugify } from "./task-resume.ts";
-import { fingerprintRow } from "./task-state.ts";
+import { fingerprintRow, readDependsOn } from "./task-state.ts";
 import { DEV_ORIGINS, isSafeKey } from "./bug-intake.ts";
 import { writeStdout } from "./write-output.ts";
 import { planHeadings } from "./plan-sections.ts";
@@ -258,9 +258,10 @@ const cellsOf = (line: string): string[] => {
 
 /** `—`, `-`, `none` and an empty cell mean no dependencies — the Task Breakdown's rule. */
 function dependsOn(cell: string): string[] {
-  const cleaned = cell.replace(/`/g, "").trim();
-  if (cleaned === "" || cleaned === "—" || cleaned === "-" || /^none$/i.test(cleaned)) return [];
-  return cleaned.split(/[,\s]+/).map((t) => t.trim()).filter(Boolean);
+  // 0.9.9 (dependency integrity): the same reader as task state (ranges expanded), and an unreadable part
+  // is kept as written, so the TASK_DEPENDENCY rule below refuses it — never dropped.
+  const d = readDependsOn(cell);
+  return [...d.ids, ...d.problems.map((p) => /^"([^"]*)"/.exec(p)?.[1] ?? p)];
 }
 
 /** Exactly one task table in the Task Breakdown's schema, with at least one row, ids for its cycle. */
@@ -454,8 +455,25 @@ export function validateBugWorkPlan(buf: Buffer): Record<string, any> {
   for (const t of tasks) {
     for (const d of t.depends_on) {
       const c = ids.get(d);
-      if (c === undefined || c > t.cycle) problems.push({ code: "TASK_DEPENDENCY", message: `task ${t.id} depends on ${d}, which is not a task of this or an earlier cycle` });
+      if (d === t.id) problems.push({ code: "TASK_DEPENDENCY", message: `task ${t.id} depends on itself` });
+      else if (c === undefined || c > t.cycle) problems.push({ code: "TASK_DEPENDENCY", message: `task ${t.id} depends on ${d}, which is not a task of this or an earlier cycle` });
     }
+  }
+  // 0.9.9 (dependency integrity, review): a cycle would leave every task in it refused at the gate forever.
+  {
+    const graph = new Map(tasks.map((t) => [t.id, t.depends_on.filter((d) => d !== t.id && ids.has(d))]));
+    const mark = new Map<string, "visiting" | "done">();
+    const found = new Set<string>();
+    const visit = (id: string, path: string[]): void => {
+      const m = mark.get(id);
+      if (m === "done") return;
+      if (m === "visiting") { found.add([...path.slice(path.indexOf(id)), id].join(" → ")); return; }
+      mark.set(id, "visiting");
+      for (const d of graph.get(id) ?? []) visit(d, [...path, id]);
+      mark.set(id, "done");
+    };
+    for (const id of graph.keys()) visit(id, []);
+    for (const c of found) problems.push({ code: "TASK_DEPENDENCY", message: `dependency cycle: ${c}` });
   }
 
   /* work incorporated from a closed bug: cycle 1 states it in Fix Design, cycle n in its block */

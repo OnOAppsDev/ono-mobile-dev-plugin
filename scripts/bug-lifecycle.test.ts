@@ -146,6 +146,8 @@ try {
   /* ── 1. Katy's pre-implementation revision (YSV-426): revise in place, approve again ── */
   {
     const r = repo();
+    // The bug's evidence snapshot, as /analyze-bug writes it (0.9.9: a revised plan is approved again only on it).
+    if (persistEvidence({ root: r.root, ref: "BUG-43", qaRepo: QA }).ok === false) throw new Error("persist");
     const approvedBefore = verifyApproval(readFileSync(r.plan));
     const oldFp = approvedBefore.recorded.approved_fingerprint;
     writeFileSync(r.plan, planText(r).replace("Total shows the 10% discount.", "Total shows the 10% discount, rounded down to the cent (as the Android TV app does)."));
@@ -844,7 +846,7 @@ try {
     check("QA-5 unavailable QA state with verified evidence is partial context: allowed with a warning, exactly as the contract and 0.9.4's gate", g.ok === true && g.context_level === "partial" && part.status === "written", JSON.stringify([g.context_level, part.status]));
     // No QA at all: a dev-testing bug — no QA repository, no QA Plugin needed.
     const rep = join(TMP, "dev-report.json");
-    writeFileSync(rep, JSON.stringify({ title: "Badge count is stale", steps: ["Apply SAVE10", "Open the cart"], expected: "Badge shows 1", actual: "Badge shows 0" }));
+    writeFileSync(rep, JSON.stringify({ title: "Badge count is stale", steps: ["Apply SAVE10", "Open the cart"], expected: "Badge shows 1", actual: "Badge shows 0", expected_basis: "stated", expected_source: "Expected result", source_text: "Expected: Badge shows 1" }));
     const itDev = normalizeBug({ ...JSON.parse(readFileSync(rep, "utf-8")), origin: "dev-testing" }, { source: "report-file", path: rep });
     const keyDev = itDev.identity.bug_key as string;
     const rd = qaRepo(keyDev, itDev);
@@ -869,6 +871,11 @@ try {
     writeTaskState(r.root, W, "T1", "in-progress", { platform: "android" } as any, r.plan, { mode: "start" });
     check("COR-6 even if another task is started around the gate, no edit is allowed (CORRECTION_TASK_ONLY)", checkEdit({ file: join(r.root, MAIN) }).outcome === "CORRECTION_TASK_ONLY");
     writeTaskState(r.root, W, "T1", "failed", { platform: "android", blockers: ["x"] } as any, r.plan);
+    // 0.9.9 dependency integrity: T1 was just left `failed` (around the gate), so T2 — which depends on T1 — is
+    // refused until T1 is complete again; then the corrected task starts.
+    const t2early = cli("task-state.ts", ["write", "--root", r.root, "--feature", W, "--task", "T2", "--state", "in-progress", "--mode", "start", "--breakdown", r.plan, "--payload", '{"platform":"android"}', "--qa-repo", QA]);
+    check("COR-7 with its dependency T1 failed, the corrected task is refused (DEPENDENCIES_NOT_PROVEN)", t2early.status === "refused" && t2early.reason === "DEPENDENCIES_NOT_PROVEN", JSON.stringify(t2early).slice(0, 300));
+    complete(r, "T1", TEST, ["The test fails on the current code for the documented reproduction"]);
     const t2 = cli("task-state.ts", ["write", "--root", r.root, "--feature", W, "--task", "T2", "--state", "in-progress", "--mode", "start", "--breakdown", r.plan, "--payload", '{"platform":"android"}', "--qa-repo", QA]);
     check("COR-7 the corrected task starts", t2.status === "written", JSON.stringify(t2).slice(0, 300));
     check("COR-8 a correction cannot widen its scope for another task", expandScope({ root: r.root, work: W, file: OTHER, task: "T1", reason: "x", by: "dana" }).code === "CORRECTION_TASK_ONLY");

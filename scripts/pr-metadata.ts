@@ -95,6 +95,8 @@ export interface MetadataInput {
   prePr: { status: string; must: number | null; should: number | null };
   /** The commit status of any repository path the references name. */
   statusOf: (path: string) => DocStatus;
+  /** 0.9.9 (FR-B7): "Related issues found during this work" lines (discoveries.ts discoveryLines); absent or empty when none. */
+  discoveries?: string[];
 }
 
 export function buildMetadata(i: MetadataInput): Record<string, any> {
@@ -202,6 +204,7 @@ function renderDescription(i: MetadataInput, refs: Reference[], warnings: Array<
     "",
     i.prePr.status === "fresh" ? `- Regression checklist completed (${i.prePr.must ?? 0} 🔴 must / ${i.prePr.should ?? 0} 🟠 should); kept locally by the developer, not part of this PR` : `- ⚠️ Pre-PR ${i.prePr.status}`,
   ];
+  if (i.discoveries?.length) out.push("", "### Related issues found during this work", "", "Not fixed in this PR — each was reproduced on the central branch (pre-existing) and ticketed, or linked to an existing ticket.", "", ...i.discoveries.map(md));
   if (warnings.length) out.push("", "### ⚠️ Warnings", "", ...warnings.map((w) => `- ${md(w.message)}`));
   return out.join("\n") + "\n";
 }

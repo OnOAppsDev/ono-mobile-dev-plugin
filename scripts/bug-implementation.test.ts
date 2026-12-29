@@ -374,7 +374,8 @@ try {
       "5. Approval & readiness gates": "bebab753e7728f5507f3c3ad4bbc0b50b427cec410939923d8739649c03887c6",
       "5a. Consistency preflight (runs on every invocation)": "e520bfadafec8286b28557ead91f78ab5d852773ea87cc8cf9ff9de4c7d4ece7",
       "5b. Accessibility applicability (decide once, from the confirmed context)": "dc940ea9472aafb271c37e2bde34a3f0d289c5d353b79767ac32a439e9f0bee0",
-      "6. Task state and dependency completeness (read the store, then decide)": "1b5557e69e6c0d15e7e7f8c98bc4df73c5ef9105a7adabe5f5b8171deb97a3e5",
+      // 2026-12-27, 0.9.9 dependency integrity — re-pinned on purpose (owner-approved): §6 gains one paragraph saying task-state.ts now enforces the dependency walk (DEPENDENCIES_NOT_PROVEN / DEPENDENCY_DECLARATION_INVALID); nothing else in the section moved.
+      "6. Task state and dependency completeness (read the store, then decide)": "65fb125bad846f27bb1a4db67ea3705ff3140fabaac418f3e5bdef2ed8603996",
       "6a. Feature-wide impact report (always printed, blocks only what it must)": "db635a018cc1252cbeda06cc0a77ddb6016401e4b5715c8f9969ea30f4eed26d",
       // 2026-12-19, 0.9.7 R3 — re-pinned on purpose (owner-authorised multi-platform integration): one added bullet refuses a row whose platform is not the lead or listed in the analysis's `## Platforms in scope`; routing itself is unchanged.
       "7. Platform routing (read from the task row; never re-detect)": "7a37e7bc6b986ea738f728858ae1883a2a8e4f48c5f791a1351fe174f837515f",
@@ -437,7 +438,8 @@ try {
       // Step 6 extended /review-code with --bug; bug-review.test.ts pins its original body verbatim.
       // Step 7 extended /create-dev-qa-notes with bug:<key>; qa-handoff-gate.test.ts pins its feature body verbatim.
       // 2026-12-16, 0.9.6 DEV-16 B4b — re-pinned on purpose: the status comment says ready-for-qa comes only from the handoff approval; sections unchanged.
-      "templates/qa-handoff-template.md": "69156fc68e29f95114e1122ff17678f4e4494f6c1cf72ba3e858e00a0f339de2",
+      // 2026-12-22, 0.9.9 — re-pinned on purpose (FR-B7, owner-approved scope): Known Limitations' guidance also lists other bugs found during this work (discoveries.ts); every other line is unchanged (discoveries.test.ts).
+      "templates/qa-handoff-template.md": "57dfa06a02681e497e0997b36120ef55977e2bd05fd379f7a7f98310a7da8e16",
       // RN AI coding guidelines (#52) changed the code-comment constraint on purpose; re-pinned.
       "agents/feature-implementer.md": "052fec8ac10f83b1b78a94eca52a0260be977fcd4c92c629db91fd66d7b49991",
       // 0.8.0 Feature Flow continuity: the feature planning commands end with the Continue step (feature-flow.test.ts pins it) — re-pinned on purpose.

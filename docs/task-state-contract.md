@@ -103,7 +103,7 @@ a random component. A `resume` is the same run and never increments it.
 {
   "taskStateSchemaVersion": 1,
   "feature": "biometric-login",
-  "producedBy": { "plugin": "ono-mobile-dev-plugin", "version": "0.9.8" },
+  "producedBy": { "plugin": "ono-mobile-dev-plugin", "version": "0.9.9" },
   "tasks": {
     "T1": {
       "state": "complete",
@@ -630,6 +630,29 @@ The CLI checks feature work itself, the same way it checks bug work, so a direct
 **The resume verdict.** `task-state.ts resume` (read-only) carries `implementation_gate`: `{ allowed, reason, summary }`, the verdict the next authorising write would get. It is informational and never authorises.
 
 **Not claimed.** This gate doesn't stop a direct code edit: the code-edit hook is a separate boundary, and it never reads questions (D-q4). In-process calls to the library functions aren't gated, exactly as for bugs.
+
+## Dependency integrity (0.9.9)
+
+The `depends-on` cell is read completely (`readDependsOn`). Each part is one of:
+- a task id;
+- a range with one prefix in ascending order (`T39–T50`, written with a hyphen, en dash or em dash, spaced or not, and at most 500 ids), which is expanded;
+- a reported problem: an unreadable part, a reversed, mixed-prefix, fix-cycle or overlong range.
+
+A declared dependency is never dropped silently.
+
+| Where | Rule |
+|---|---|
+| Planning approval (`feature-plan`, the planning set) | `TASK_DEPENDENCY_INVALID` for an unreadable part, an id with no row, a self-dependency or a cycle (`breakdownDependencyProblems`). Nothing is approved |
+| `write --state in-progress` (start · restart) and `write --state complete`, feature and bug | `dependencyVerdict`: `walkDependencies` over the closure, plus unreadable parts. Refused as `DEPENDENCIES_NOT_PROVEN` or `DEPENDENCY_DECLARATION_INVALID`, with `dependency_problems`. A resume is judged at completion |
+| `feature-flow.ts status` | The next task is the first whose verdict is clean. Otherwise `dependencies-blocked`, with `dependency_problems` and `/dev-feature-start` when a declaration is invalid |
+| Bug Work Plan validation | The same reader. An unreadable part is kept, so `TASK_DEPENDENCY` refuses it |
+
+**Attestation.** A dependency a person records by hand as `complete`, `provenance: human-attested` and non-stale satisfies the ordering. It is listed in `attested`, never treated as verification, and the helper never writes it.
+
+**Plans approved before 0.9.9.**
+- They are never rewritten, and their approvals and row fingerprints are unchanged.
+- A range they hold now expands.
+- An unreadable part stops only the task that declares it, or any task whose closure reaches it, with the exact part and the route.
 
 ## Feature work: the code-edit hook (0.9.6, DEV-16 B3b)
 

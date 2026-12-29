@@ -77,7 +77,7 @@ function report(content: Record<string, unknown>): string {
   writeFileSync(p, JSON.stringify(content));
   return p;
 }
-const EVIDENCE = { title: "Checkout total ignores coupon", steps: ["Add an item to the cart", "Apply coupon SAVE10", "Open checkout"], expected: "Total shows the 10% discount", actual: "Total shows the full price" };
+const EVIDENCE = { title: "Checkout total ignores coupon", steps: ["Add an item to the cart", "Apply coupon SAVE10", "Open checkout"], expected: "Total shows the 10% discount", actual: "Total shows the full price", expected_basis: "stated", expected_source: "Expected result", source_text: "Expected result: Total shows the 10% discount" };
 const S = (req: Record<string, unknown>) => api.startBug?.(req);
 const SC = (req: Record<string, unknown>) => api.scaffoldPlan?.(req);
 const C = (req: Record<string, unknown>) => api.checkPlan?.(req);
@@ -331,7 +331,9 @@ try {
       const p = planFile(root, s?.intake?.identity?.bug_key ?? "x");
       check(`${what} creates its plan`, sc?.ok === true && existsSync(p), show(sc));
       const text = existsSync(p) ? readFileSync(p, "utf-8") : "";
-      check(`${what}: the plan names its report as the evidence source`, text.includes(`[evidence: ${req.report}]`) && /\*\*QA state:\*\* not a QA bug/.test(text));
+      // 2026-12-22, 0.9.9 C5 (owner-approved scope): a report file is often temporary, so the plan cites the
+      // canonical snapshot it is persisted to (docs/bugs/<key>/bug-report.json), never the report's own path.
+      check(`${what}: the plan names its canonical evidence snapshot as the evidence source`, /\[evidence: docs\/bugs\/[^/\]]+\/bug-report\.json\]/.test(text) && !text.includes(`[evidence: ${req.report}]`) && /\*\*QA state:\*\* not a QA bug/.test(text));
       writeFileSync(p, fill(text));
       check(`${what}: the completed plan passes check`, C({ root, ...req })?.ok === true);
     }

@@ -278,14 +278,15 @@ const SECTIONS = [
   // Existing migration fixtures and templates are byte-identical to before this step.
   const dir = join(HERE, "fixtures/planning-docs");
   const digest = sha(readdirSync(dir).sort().map((f) => `${f}\0${createHash("sha256").update(readFileSync(join(dir, f))).digest("hex")}`).join("\n"));
-  // Re-pinned for the 0.9.8 release (2026-12-21): only the fixtures' migrated_by stamp moved, as it follows PLUGIN_VERSION.
-  check("22 existing migration fixtures are byte-identical", digest === "sha256:b275e79fe2b4e8cb7bf207680e320bea15870508b853a96389cecf380c6ae752", digest);
+  // Re-pinned for the 0.9.9 release (2026-12-29): only the fixtures' migrated_by stamp moved, as it follows PLUGIN_VERSION.
+  check("22 existing migration fixtures are byte-identical", digest === "sha256:479f10d3d601ee9f00ce8ca59658f5854760629558ee85dff50340283875dfb5", digest);
   // Re-pinned for 0.9.6 DEV-16 B2 (2026-12-09): the four feature templates gained null approval keys and helper-only approval comments, on purpose; planning-approval.test.ts (D6) pins the new content.
   const TEMPLATES: Record<string, string> = {
     "feature-analysis-template.md": "812f9124fdc61b4c7294f8929213926769d1ac7af6ecae39b102032cb02ef5d8",
     "dd-template.md": "184306c3940ce4702e8ca328f387579b0d7ad0ff8b43f5aada11e0ede548d29d",
     "dev-plan-template.md": "d56d754206e89306fb82a6bee21ac1cadae2cfa8f50d9572dd2d585570912364",
-    "task-breakdown-template.md": "11591a5f24bf1eb76e1f744fe3d42d3629062cec3619bd7c07c2948101619577",
+    // 2026-12-27, 0.9.9 dependency integrity — re-pinned on purpose: one comment above the task table on how depends-on is written (ids or ranges; none forms); the table and frontmatter are unchanged.
+    "task-breakdown-template.md": "2700aafeb3d5ea98c94554da893eb0707b6d786a63dc6a8c8c5c18819a7df0f8",
   };
   for (const [f, h] of Object.entries(TEMPLATES)) check(`23 ${f} is unchanged`, createHash("sha256").update(readFileSync(join(REPO_ROOT, "templates", f))).digest("hex") === h);
   check("23 the migration suite still loads every shipped template, the new one included", read("scripts/migrate-planning-doc.test.ts").includes('["bug-work-plan-template.md", "bug-work-plan"]'));

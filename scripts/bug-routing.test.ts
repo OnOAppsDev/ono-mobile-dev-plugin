@@ -143,7 +143,7 @@ function repoWith(o: Opts = {}): string {
   return root;
 }
 
-const EVIDENCE = { title: "Channel list skips the last row", steps: ["Open the EPG", "Scroll to the last channel"], expected: "The last channel is focusable", actual: "Focus jumps back to the first row" };
+const EVIDENCE = { title: "Channel list skips the last row", steps: ["Open the EPG", "Scroll to the last channel"], expected: "The last channel is focusable", actual: "Focus jumps back to the first row", expected_basis: "stated", expected_source: "Expected result", source_text: "Expected result: The last channel is focusable" };
 let reports = 0;
 const report = (extra: Record<string, unknown> = {}) => {
   const p = join(TMP, `report-${++reports}.json`);
@@ -1147,7 +1147,19 @@ try {
     check("16 DEV-15 (Guy, synthetic) + 85 ordinary source changes (committed and untracked) → CLEAN, exactly 85 ordinary, automatic Android / TV",
       RF(g15)?.status === "CLEAN" && RF(g15)?.ordinaryChangeCount === 85 && routes(g15) && S(ext(g15)).routing.platform === "android" && S(ext(g15)).routing.device_type === "tv", JSON.stringify(RF(g15)));
     write(g15, "tv/build.gradle", AGP9(EXACT).replace("YesTv-", "YesTV-"));
-    check("16 DEV-15 − editing that build script is still a routing-relevant change → confirm", confirms(g15) && has(g15, "tv/build.gradle — build or target configuration"), JSON.stringify(RF(g15)));
+    // 2026-12-22, 0.9.9 C8 (owner decision D4): a build.gradle edit that touches no target line (here the
+    // bundle's output name) is routine — it adds or removes no target. It no longer blocks the single target
+    // when the ticket corroborates it (surfaces: android-tv agrees). Before 0.9.9 any edit asked.
+    check("16 DEV-15 C8 editing only the bundle name is routine, listed, and with a corroborating ticket routes automatically", routes(g15) && !has(g15, "tv/build.gradle — build or target configuration") && (RF(g15) as any)?.routineChanges?.some((c: string) => c.startsWith("tv/build.gradle — ")), JSON.stringify(RF(g15)));
+    check("16 DEV-15 C8 …without a corroborating ticket the same edit still asks (D4)", asks(S(ext(g15, {}))), JSON.stringify(S(ext(g15, {}))?.routing));
+    write(g15, "tv/build.gradle", AGP9(EXACT).replace("YesTv-", "YesTV-") + "\nandroid { defaultConfig { applicationId 'tv.yes.other' } }\n");
+    check("16 DEV-15 C8 an edit that touches a target line (applicationId) is still routing-relevant → confirm", confirms(g15) && has(g15, "tv/build.gradle — build or target configuration"), JSON.stringify(RF(g15)));
+    // C8 (Alex, YAMM-1248): .gitignore and Android assets/ changes add or remove no target.
+    const g16 = prep({ "settings.gradle": "include ':app', ':tv'\n", "tv/build.gradle": AGP9(EXACT), "tv/src/main/java/tv/yes/Main.kt": "class Main\n", ".gitignore": "build/\n", "tv/src/main/assets/Config/env.json": "{\"a\":1}\n" });
+    write(g16, ".gitignore", "build/\n.idea/\n");
+    write(g16, "tv/src/main/assets/Config/env.json", "{\"a\":2}\n");
+    write(g16, "tv/src/main/assets/Config/new.json", "{}\n");
+    check("16 C8 .gitignore and Android assets/ changes are routine, and the corroborating ticket routes automatically", routes(g16) && RF(g16)?.status === "CLEAN" && ((RF(g16) as any).routineChanges ?? []).length === 3, JSON.stringify(RF(g16)));
     const n15 = prep({ "settings.gradle": "include ':app', ':tv'\n", "tv/build.gradle": AGP9("intermediaryBundleFile.set(new File(current.parentFile, aabName))") });
     check("16 DEV-15 (negative control) the same module setting AGP's INPUT property → UNKNOWN, confirm", confirms(n15) && RF(n15)?.status === "UNKNOWN", JSON.stringify(RF(n15)));
   }

@@ -7,6 +7,83 @@ and this plugin adheres to [Semantic Versioning](https://semver.org/). The
 version below is the plugin's own `version` in
 [`plugin.json`](.claude-plugin/plugin.json).
 
+## [0.9.9] - 2026-12-29
+
+**Bug Intake and Bug Discovery.** A bug with no stated expected behaviour is never implemented, and goes back to QA with one confirmed comment. Other bugs found during the work are checked against the central branch, searched for duplicates and ticketed with one confirmation, and the work carries on. Alex's verified findings C1–C8 are resolved (C9 is pending evidence). RC-F1 is fixed. Normal-path prompts are unchanged.
+
+**Validation:**
+- Strict: 74 suites, 8,228 assertions, 0 failures.
+- Mutation: 103/103 cumulative for 0.9.9.
+- Migration from 0.9.7 and 0.9.8: 11/11 each.
+- Guardian 0.9.4 and 0.9.5 integration: unchanged.
+- Independent reviews: all findings fixed with regression tests.
+- CI: 8/8, Windows included.
+- **Live Jira** in an isolated sandbox project, through the real plugin with the owner's content-bound approval of every write:
+  - intake;
+  - return to QA (comment, reassignment, transition);
+  - Bug Flow and Feature Flow discovery (link to an existing ticket);
+  - continuation after QA's answer;
+  - PR references;
+  - 15 refused cases (modified payload, replay, unauthorised or hidden project, unconfigured transition, `targetStatus`, local path, bidirectional character, `addGraphContext`, REST through `curl`, dontAsk, missing configuration).
+
+### Known limitations
+- **Windows field validation (FV-099-WIN)** has not been performed. Windows CI is green. Field validation is required before a broad developer rollout.
+- **Generic Jira writes and deletes** (`executeWrite`, `executeDestructive`, `deleteJiraIssue`) are validated by unit tests only. The connector used for live validation doesn't expose them.
+- **The native prompt's rendering of long payloads** was not exercised live (the validation used a relay showing the same text).
+- **The duplicate search** before a discovery ticket is created is not refreshed automatically. It is re-run by procedure; deterministic enforcement is in the 0.9.10 backlog.
+- **Backlog:**
+  - The Jira authorisation is read from the working tree's `.platform-guardian.json`, not from `HEAD`. Every write is still asked with its content.
+  - A Jira issue link through `addGraphContext` is refused (fail closed).
+  - Code that no task recorded is reviewed but reaches readiness without acceptance-criteria verification (pre-existing).
+
+### Added
+- **Expected result provenance (C1–C3).**
+  - Every report declares `expected_basis`: `stated` (checked against the ticket's `source_text`), `developer`, `clarified`, `unknown` or `ambiguous`, with `expected_source`.
+  - A report without a basis is refused, and an invented expected result can't be recorded as stated.
+  - The plan shows `[unknown]` and a blocking behaviour decision with its candidate behaviours.
+  - Plan and cycle approval refuse `EXPECTED_UNRESOLVED`. The native prompt shows `Expected: … (basis: …)`.
+  - A plan becomes approved only on a valid evidence snapshot with a recorded basis. A legacy (pre-0.9.9) snapshot is read again with its basis first (`EXPECTED_PROVENANCE_REQUIRED`, then `PROVENANCE_ADDED`, fingerprint unchanged). Already-approved plans and their cycles continue unchanged (D3).
+  - The decision guard denies, rather than asks, the approval of a never-approved bug plan whose snapshot is missing or unreadable.
+- **Return to QA** (`scripts/bug-clarification.ts`): the "what is missing" note and the exact Jira operations.
+  - The comment.
+  - Reassignment, only to the ticket's reporter or the configured QA owner.
+  - A transition, only the project's configured one.
+  - Each is recorded with its payload hash. The answer re-enters as `clarified` evidence.
+- **Jira write guard** (`hooks/confirm-tracker-writes.json`): every Atlassian MCP write is asked with the full payload and its sha256.
+  - Denied: bypass/dontAsk, unauthorised or undeterminable projects (`.platform-guardian.json` `jira.projects`, D7), unconfigured transitions (D1), secrets, local paths.
+  - Jira writes from the shell are denied.
+- **Bug discovery** (`scripts/discoveries.ts`), in the Bug and Feature flows:
+  - pre-existing vs regression, derived from a central-branch commit the helper verifies;
+  - at most 3 duplicate candidates;
+  - a ticket draft in the QA plugin's bug-writing standard;
+  - one guarded create, recorded with its payload hash.
+- **Verification result `pre_existing`**, which doesn't block. The discovery record travels with the PR, and is listed in the QA handoff and the PR description.
+- **C4:** plan premises (`plan-premises.json`); `PLAN_PREMISE_CHANGED` at check and approval.
+- **C5:** `EVIDENCE_PATH_INVALID` for absolute or temporary evidence paths. New plans cite the canonical snapshot.
+- **C6:** a legacy plan without a snapshot resumes from its own evidence.
+- **C7:** tracker build strings (`1.8.14 (24413)`) are normalised.
+- **C8:** `.gitignore`, Android `assets/` and build.gradle edits that touch no target line are routine. With a corroborating ticket (D4), the single target is routed without asking.
+
+### Fixed
+- **Dependency integrity** (reported from a live feature; owner-approved addition to 0.9.9).
+  - `depends-on` was read by dropping every part it didn't recognise. `T38, T39–T50` became `T38`, and `TBD` or `T1/T2` became no dependency at all. Now ranges expand, and anything else is reported.
+  - The deterministic dependency walk (`walkDependencies`) had no production caller. `task-state.ts` now refuses a start, restart or completion whose closure isn't proven (`DEPENDENCIES_NOT_PROVEN`) or whose declaration is invalid (`DEPENDENCY_DECLARATION_INVALID`), for features and bugs.
+  - The Feature Flow never offers such a task.
+  - Planning approval refuses an invalid graph (`TASK_DEPENDENCY_INVALID`).
+  - Approved plans are never rewritten. A hand-written human-attested completion still satisfies the ordering, listed as an attestation.
+- **Jira writes against the live Atlassian connector** (found in final validation, before any live write).
+  - The connector also offers generic `executeRead` / `executeWrite` / `executeDestructive` tools. The tracker guard now judges the operation they name and its `inputs`: reads stay unasked, the project (D7) and transition (D1) checks apply, and the confirmation and sha cover the whole call. Any other top-level argument, a missing name or non-object inputs is denied.
+  - Payloads match the live tools: `createJiraIssue` takes `issueType` (not `issueTypeName`); the clarification comment is `addOrEditJiraIssueComment`; reassignment is `editJiraIssue` `assignee: {id}`.
+  - An independent review of the guard then found pre-existing gaps, now closed fail-closed: `targetStatus`, a `status` field or an unconfigured transition name beside a configured id is denied (D1); D7 now sees every project or issue reference at any depth (target projects, issue lists, rank anchors, a Project field); a Confluence-looking operation naming a Jira issue is project-gated; a write tier is never read as a read, and a nested execute call is denied; local paths after punctuation and invisible or bidirectional characters are denied.
+  - Live sandbox validation found that the clarification note's question was taken from the plan template's example line inside its HTML comment (`<the question, for QA or the owner>`). The question is now read from the Open Questions section with comments removed (`behaviourQuestion`).
+  - `cloudId` is required by the connector, so `discoveries.ts draft` refuses without `--cloud-id` (`CLOUD_ID_REQUIRED`) and `bug-clarification.ts draft` gives the note with no operations. The drafted payload is then exactly what is sent, and its sha what is recorded.
+- **RC-F1:** the pre-authorised commit accepts several `-m` (a `Co-Authored-By` trailer) and literal `\$`/`` \` ``/`\"`/`\\` inside double quotes. An unescaped `$`, a substitution, any other option or a second command is still never allowed. With Guardian 0.9.4 there is no second prompt.
+
+### Compatibility (D3)
+- 0.9.7 and 0.9.8 snapshots and approved plans continue unchanged, and read as `legacy` (provenance not recorded). Fingerprints are unchanged.
+- Re-reading the same evidence with its basis adds provenance (`PROVENANCE_ADDED`).
+- The Guardian 0.9.4 contract is unchanged.
+
 ## [0.9.8] - 2026-12-21
 
 **Security Hardening and Guardian Compatibility.** These are the fixes from Guardian 0.9.4's review of 0.9.7 (OnO-platform-guardian PR #74), plus independent merge and release approval. Workflows, approvals and prompts on the normal path are unchanged.

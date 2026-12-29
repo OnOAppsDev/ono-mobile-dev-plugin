@@ -93,6 +93,9 @@ const PHASES: Phase[] = [
       "accessibility-declaration",
       "bug-verification",
       "bug-evidence",
+      "bug-intake-integrity",
+      "discoveries",
+      "dependency-integrity",
       "lifecycle-lock",
       "bug-lifecycle",
       "pr-scope",
@@ -113,7 +116,7 @@ const PHASES: Phase[] = [
   {
     name: "Hooks",
     why: "the safety layer that gates every write",
-    suites: ["hooks", "hook-json", "hook-checkout", "decision-call-guard"],
+    suites: ["hooks", "hook-json", "hook-checkout", "decision-call-guard", "tracker-write-guard"],
   },
   {
     name: "Repository",

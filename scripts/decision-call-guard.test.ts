@@ -470,6 +470,56 @@ for (const [name, cmd, exp] of cases) check(name, got(cmd, rootFor(name)) === ex
   for (const c of ["gh pr view 73", "gh pr list", "gh release list", "gh release view v1", "gh api repos/o/r/pulls/1", "git merge --abort", "git log --grep merge"]) check(`D9 reads stay undecided: ${c}`, d(c) === "none", d(c));
 }
 
+// 0.9.9 RC-F1 (owner-approved, scheduled from 0.9.8): the pre-authorised commit accepts a message with a
+// literal dollar sign (\$ inside double quotes, or single quotes) and several -m (a Co-Authored-By trailer),
+// exactly as bash passes them — never an expansion, a substitution, another option or a second command.
+{
+  const t = mkdtempSync(join(tmpdir(), "dcg-rcf1-"));
+  const g = (...a: string[]) => spawnSync("git", a, { cwd: t, encoding: "utf-8" });
+  g("init", "-q", "--bare", "remote.git"); g("init", "-q", "-b", "main", "w");
+  const w = join(t, "w"); const gw = (...a: string[]) => spawnSync("git", ["-C", w, ...a], { encoding: "utf-8" });
+  gw("config", "user.email", "t@t"); gw("config", "user.name", "t"); writeFileSync(join(w, "a"), "a"); gw("add", "a"); gw("commit", "-qm", "a");
+  gw("remote", "add", "origin", join(t, "remote.git")); gw("checkout", "-qb", "fix/bug-43");
+  const READY = () => ({ ok: true, work: "bug:BUG-43", branch: "fix/bug-43" });
+  const dec = (cmd: string) => decide(cmd, R, { cwd: w, readyState: READY })?.decision ?? "none";
+  const allowed: Array<[string, string]> = [
+    ["an escaped dollar sign", 'git commit -m "fix(BUG-43): keep \\$PATH intact"'],
+    ["a dollar amount, escaped", 'git commit -m "fix(BUG-43): price shows \\$5.00"'],
+    ["single quotes keep $ literal", "git commit -m 'fix(BUG-43): price shows $5.00'"],
+    ["a Co-Authored-By trailer as a second -m", 'git commit -m "fix(BUG-43): x" -m "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"'],
+    ["three -m paragraphs", 'git commit -m "fix(BUG-43): x" -m "Body with \\"quotes\\" and a \\\\ backslash" -m "Co-Authored-By: A <a@b>"'],
+    ["an escaped backtick", 'git commit -m "fix(BUG-43): rename \\`total\\`"'],
+    ["a message that mentions git push", 'git commit -m "docs: run \\$ git push origin main to publish"'],
+    ["with cd prefix", `cd "${w}" && git commit -m "fix(BUG-43): \\$x" -m "Co-Authored-By: A <a@b>"`],
+  ];
+  for (const [name, cmd] of allowed) check(`RC-F1 allowed after the ready decision: ${name}`, dec(cmd) === "allow", dec(cmd));
+  const never: Array<[string, string]> = [
+    ["an unescaped $VAR (expanded by the shell)", 'git commit -m "fix: $HOME"'],
+    ["a command substitution", 'git commit -m "fix: $(id)"'],
+    ["an escaped $ before a substitution", 'git commit -m "fix: \\$x $(id)"'],
+    ["a backtick substitution", 'git commit -m "fix: `id`"'],
+    ["a line continuation inside quotes", 'git commit -m "fix: a\\\nb"'],
+    ["an empty second -m", 'git commit -m "fix: x" -m ""'],
+    ["a -m without a message", 'git commit -m "fix: x" -m'],
+    ["--amend after the messages", 'git commit -m "fix: x" -m "y" --amend'],
+    ["-a between the messages", 'git commit -m "fix: x" -a -m "y"'],
+    ["--no-verify", 'git commit -m "x" -m "y" --no-verify'],
+    ["--message=", 'git commit --message="x"'],
+    ["-F (a message file)", "git commit -F msg.txt"],
+    ["a second command after the commit", 'git commit -m "x" -m "y"; git push origin main'],
+    ["a chained push", 'git commit -m "\\$x" && git push origin fix/bug-43'],
+    ["an unbalanced quote", 'git commit -m "x'],
+  ];
+  for (const [name, cmd] of never) check(`RC-F1 never allowed: ${name}`, dec(cmd) !== "allow", dec(cmd));
+  // Read exactly as bash reads it: the escaped quotes keep "; git push origin main ;" inside the one message.
+  check("RC-F1 ; git push inside an escaped-quote message is part of the message, not a command", dec('git commit -m "a\\" ; git push origin main ; echo \\""') === "allow");
+  check("RC-F1 …while the same text unquoted is a push to main and denied", dec('git commit -m "a" ; git push origin main') === "deny");
+  check("RC-F1 the delivery reason keeps Guardian's prefix", ((decide('git commit -m "\\$x" -m "y"', R, { cwd: w, readyState: READY }) as any)?.reason ?? "").startsWith("Delivery authorised in advance"));
+  // A decision call is never loosened by RC-F1: an escape in its arguments still isn't the simple form.
+  check("RC-F1 an escaped character in a decision call's otherwise valid argument is still not the simple form (deny)", decide(`node --no-warnings "${R}/scripts/work-approval.ts" approve "docs/bugs/A\\\\B/bug-work-plan.md" --by "A B" --fingerprint ${FP}`, R, {})?.decision === "deny");
+  check("RC-F1 decision calls still refuse escapes (unchanged)", decide(`node --no-warnings "${R}/scripts/work-approval.ts" approve x --by "A \\$B" --fingerprint ${FP}`, R, {})?.decision === "deny");
+}
+
 // Guardian 0.9.4 integration contract (OnO-platform-guardian hooks/pre-tool-use.sh dev_guard /
 // dev_asks / delivery_authorised): Guardian runs `node <dev root>/hooks/lib/decision-call-guard.mjs hook
 // <dev root>` on the same PreToolUse payload and reads permissionDecision, and for delivery the reason

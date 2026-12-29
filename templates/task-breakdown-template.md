@@ -30,6 +30,8 @@ Both context values are carried over from the DD, never re-derived here:
 
 <!-- One row per task. Each task must be small enough for a single /implement-task run and have acceptance criteria concrete enough to verify without re-reading the whole dev plan. `platform` is always filled, so /implement-task never has to guess which platform skill/agent to route to. Each row carries exactly ONE platform — the same single confirmed platform the DD carries, since a feature never spans platforms. -->
 
+<!-- depends-on (0.9.9): task ids separated by commas, or ranges of the same prefix in ascending order (`T39–T50`, `T39-T50`); `—`, `none` or `N/A` for none. One row per task id. Anything else — `TBD`, `T1/T2`, `T39..T50`, words — is refused at approval and stops the task, never dropped silently. -->
+
 | id | description | platform | files touched | depends-on | size | acceptance criteria |
 |---|---|---|---|---|---|---|
 | T1 | Short imperative description of the task | react-native | `src/features/example/exampleSlice.ts` | — | S / M / L | Concrete, checkable condition(s) that mean this task is done |

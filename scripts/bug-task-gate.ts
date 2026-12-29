@@ -26,8 +26,9 @@
 import { bugGate } from "./bug-implementation.ts";
 import { cycleStatus, readRecord } from "./edit-approval.ts";
 import { lifecycleStop, planBytes } from "./bug-lifecycle.ts";
-import { validateBugWorkPlan } from "./bug-work-plan.ts";
-import { bugKeyOf } from "./task-state.ts";
+import { bugWorkPlanPath, validateBugWorkPlan } from "./bug-work-plan.ts";
+import { join } from "path";
+import { bugKeyOf, dependencyVerdict, describeDependencyProblems, readTaskState } from "./task-state.ts";
 import { withBugLocks } from "./lifecycle-lock.ts";
 
 export type TaskOp = "start" | "restart" | "resume" | "complete" | "checkpoint" | "stop";
@@ -53,6 +54,17 @@ export function bugTaskPrecondition(root: string, work: string, taskId: string, 
   const corr = rec !== null && "record" in rec && (rec.record as any).status === "active" && (rec.record as any).fix_cycle === cycleNow ? (rec.record as any).correction_of : undefined;
   if (corr && corr.task !== taskId) {
     return refuse("CORRECTION_TASK_ONLY", `the cycle's code-edit approval is a correction of ${corr.task} only — ${taskId} needs its own approval`);
+  }
+  // 0.9.9 (dependency integrity): the task's dependencies, deterministically (the same verdict as feature work).
+  if (op === "start" || op === "restart" || op === "complete") {
+    const rel = bugWorkPlanPath(key);
+    if (rel !== null) {
+      const dv = dependencyVerdict(readTaskState(root, work, join(root, rel)).tasks, taskId);
+      if (!dv.ok) {
+        const invalid = dv.problems.some((p) => p.reason !== "unproven" && p.reason !== "in-progress" && p.reason !== "stale");
+        return refuse(invalid ? "DEPENDENCY_DECLARATION_INVALID" : "DEPENDENCIES_NOT_PROVEN", `${op} of ${taskId} — ${describeDependencyProblems(dv.problems)}`, { dependency_problems: dv.problems, route: invalid ? `/analyze-bug ${key} — correct the plan's depends-on, then approve it again` : `/implement-task ${work} <the task named last in each path>` });
+      }
+    }
   }
   const c = cycleStatus({ root, work });
   if (!CYCLE_APPROVAL_VALID.has(String(c.outcome)) || (op === "complete" && c.outcome === "WORK_NOT_IN_PROGRESS")) {

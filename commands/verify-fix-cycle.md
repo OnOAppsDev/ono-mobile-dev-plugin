@@ -70,6 +70,8 @@ node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/bug-verification.ts" record bu
 
 `--by` is the repository's git identity, filled in automatically (`docs/command-handoff.md` § Bug Flow decision calls), never asked. Claude Code's prompt for this call is the developer's one confirmation of the results. Report a refusal verbatim. Never edit the artifact by hand.
 
+**Found another bug while walking the checklist?** Follow `docs/command-handoff.md` § Found another bug?: check it on the central branch; then a regression is `fail`, and a pre-existing defect is `pre_existing` with its discovery (or `blocked` when it stops the item being checked). Then carry on with the walk.
+
 ## 5. Report and continue
 
 Branch on the recorded `status`:

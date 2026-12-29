@@ -320,13 +320,14 @@ try {
       "feature-analysis-template.md": "812f9124fdc61b4c7294f8929213926769d1ac7af6ecae39b102032cb02ef5d8",
       "dd-template.md": "184306c3940ce4702e8ca328f387579b0d7ad0ff8b43f5aada11e0ede548d29d",
       "dev-plan-template.md": "d56d754206e89306fb82a6bee21ac1cadae2cfa8f50d9572dd2d585570912364",
-      "task-breakdown-template.md": "11591a5f24bf1eb76e1f744fe3d42d3629062cec3619bd7c07c2948101619577",
+      // 2026-12-27, 0.9.9 dependency integrity — re-pinned on purpose: one comment above the task table on how depends-on is written (ids or ranges; none forms); the table and frontmatter are unchanged.
+    "task-breakdown-template.md": "2700aafeb3d5ea98c94554da893eb0707b6d786a63dc6a8c8c5c18819a7df0f8",
     };
     for (const [f, h] of Object.entries(TEMPLATES)) check(`28 ${f} is unchanged`, createHash("sha256").update(readFileSync(join(REPO_ROOT, "templates", f))).digest("hex") === h);
     const dir = join(HERE, "fixtures/planning-docs");
     const digest = sha(readdirSync(dir).sort().map((f) => `${f}\0${createHash("sha256").update(readFileSync(join(dir, f))).digest("hex")}`).join("\n"));
-    // Re-pinned for the 0.9.8 release (2026-12-21): only the fixtures' migrated_by stamp moved, as it follows PLUGIN_VERSION.
-    check("29 existing migration fixtures are byte-identical", digest === "sha256:b275e79fe2b4e8cb7bf207680e320bea15870508b853a96389cecf380c6ae752", digest);
+    // Re-pinned for the 0.9.9 release (2026-12-29): only the fixtures' migrated_by stamp moved, as it follows PLUGIN_VERSION.
+    check("29 existing migration fixtures are byte-identical", digest === "sha256:479f10d3d601ee9f00ce8ca59658f5854760629558ee85dff50340283875dfb5", digest);
     const bwpDir = join(HERE, "fixtures/bug-work-plans");
     check("29 the bug-work-plan fixtures are still drafts (approval tests work on copies)", ["bwp-cycle1.md", "bwp-cycle2.md"].every((f) => readFileSync(join(bwpDir, f), "utf-8").includes("status: draft\n")));
     // Step 4 added /analyze-bug, which approves through this helper; no other command calls it.
