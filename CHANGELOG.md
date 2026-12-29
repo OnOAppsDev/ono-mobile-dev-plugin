@@ -7,9 +7,31 @@ and this plugin adheres to [Semantic Versioning](https://semver.org/). The
 version below is the plugin's own `version` in
 [`plugin.json`](.claude-plugin/plugin.json).
 
-## [Unreleased] — 0.9.10 (Release Candidate)
+## [0.9.10] - 2026-12-29
 
-**Feature Execution and Validation Optimization.** Related tasks run and are verified together, without losing a single acceptance criterion.
+**Feature Execution and Validation Optimization.** Related tasks run and are verified together, without losing a single acceptance criterion. Also included: the final Guardian 0.9.6 integration and the security fixes from Tom's review (Jira authorisation only from the reviewed configuration, heredoc delivery commits, merge detection).
+
+> **Guardian 0.9.6 is required for workflows involving bug discoveries** (a Bug or Feature Flow work item with a `discoveries.json`). PR readiness requires that record, and Guardian 0.9.5 or earlier keeps it out of commits. All other flows work with Guardian 0.9.4 or later.
+
+**Validation:**
+- Strict: 75 suites, 8,420 assertions, 0 failures.
+- Mutation:
+  - 0.9.10 feature work: 41/41.
+  - Guardian integration and security extension: 23/24, with 1 proven equivalent.
+- Migration from 0.9.9: 20/20.
+- Guardian `tests/dev-plugin-integration.sh`: 0.9.6 44/45 and 0.9.5 37/39. With only the outdated "asked once" delivery-commit expectations updated, 45/45 and 39/39.
+- Independent reviews, including a security review of the Jira authorisation: all findings fixed with regression tests.
+- CI: 8/8, Windows included.
+- No client Jira writes.
+
+### Known limitations (accepted by the owner)
+- **Windows field validation (FV-099-WIN)** is still outstanding. Windows CI is green. Field validation is required before a broad developer rollout.
+- **Repository identity is a trust boundary.** An agent that repoints origin (`git remote set-url`) to another network repository it can read could make that repository's reviewed configuration authorise a project. Every Jira write is still confirmed with its payload and origin's URL. Repository identity protection is a shared Dev Plugin / Guardian security backlog item (`docs/guardian-integration.md` § 13).
+- **Benchmark measurement:**
+  - The efficiency results come from an IRIS-like fixture; the IRIS field pilot has not run.
+  - "Verification documents" stands in for verification scripts.
+  - The total derived helper-call reduction (−17.8%) misses the discovery's ≥30% target. Redundant calls: −74.8%.
+- **Pre-existing, unchanged:** an allowed delivery commit runs repository-local git hooks. The push check's wrapper coverage falls back to the normal prompt, never to an allow.
 
 ### Added
 - **Execution Blocks.** An optional `## Execution Blocks` table in the Task Breakdown groups cohesive tasks: block, tasks, rationale, verification scenario, risk (`high`, `normal`, `trivial`).
@@ -46,9 +68,6 @@ version below is the plugin's own `version` in
 - Adding blocks to an approved plan goes through the existing re-approval. Completed tasks keep their proof.
 - **A project listed only locally, or on an unmerged branch, is no longer authorised for Jira writes.** Merge the configuration change through review, then `git fetch origin`. Projects already on the reviewed branch work as before.
 - **Minimum Guardian:** 0.9.4 for all flows. **0.9.6** for a work item with a discovery, because `discoveries.json` is required in the PR and Guardian 0.9.5 keeps it out of commits (corrected in `docs/guardian-integration.md`). Guardian 0.9.6 integration: 44/45, and 0.9.5: 37/39. Every difference is the intended no-second-prompt delivery commit (heredoc; on 0.9.5 also the trailer).
-
-### Known limitations
-- **Windows field validation (FV-099-WIN)** is still outstanding.
 
 ## [0.9.9] - 2026-12-29
 
