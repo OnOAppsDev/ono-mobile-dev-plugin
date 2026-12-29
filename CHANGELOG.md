@@ -7,9 +7,34 @@ and this plugin adheres to [Semantic Versioning](https://semver.org/). The
 version below is the plugin's own `version` in
 [`plugin.json`](.claude-plugin/plugin.json).
 
-## [Unreleased] — 0.9.9
+## [0.9.9] - 2026-12-29
 
 **Bug Intake and Bug Discovery.** A bug with no stated expected behaviour is never implemented, and goes back to QA with one confirmed comment. Other bugs found during the work are checked against the central branch, searched for duplicates and ticketed with one confirmation, and the work carries on. Alex's verified findings C1–C8 are resolved (C9 is pending evidence). RC-F1 is fixed. Normal-path prompts are unchanged.
+
+**Validation:**
+- Strict: 74 suites, 8,228 assertions, 0 failures.
+- Mutation: 103/103 cumulative for 0.9.9.
+- Migration from 0.9.7 and 0.9.8: 11/11 each.
+- Guardian 0.9.4 and 0.9.5 integration: unchanged.
+- Independent reviews: all findings fixed with regression tests.
+- CI: 8/8, Windows included.
+- **Live Jira** in an isolated sandbox project, through the real plugin with the owner's content-bound approval of every write:
+  - intake;
+  - return to QA (comment, reassignment, transition);
+  - Bug Flow and Feature Flow discovery (link to an existing ticket);
+  - continuation after QA's answer;
+  - PR references;
+  - 15 refused cases (modified payload, replay, unauthorised or hidden project, unconfigured transition, `targetStatus`, local path, bidirectional character, `addGraphContext`, REST through `curl`, dontAsk, missing configuration).
+
+### Known limitations
+- **Windows field validation (FV-099-WIN)** has not been performed. Windows CI is green. Field validation is required before a broad developer rollout.
+- **Generic Jira writes and deletes** (`executeWrite`, `executeDestructive`, `deleteJiraIssue`) are validated by unit tests only. The connector used for live validation doesn't expose them.
+- **The native prompt's rendering of long payloads** was not exercised live (the validation used a relay showing the same text).
+- **The duplicate search** before a discovery ticket is created is not refreshed automatically. It is re-run by procedure; deterministic enforcement is in the 0.9.10 backlog.
+- **Backlog:**
+  - The Jira authorisation is read from the working tree's `.platform-guardian.json`, not from `HEAD`. Every write is still asked with its content.
+  - A Jira issue link through `addGraphContext` is refused (fail closed).
+  - Code that no task recorded is reviewed but reaches readiness without acceptance-criteria verification (pre-existing).
 
 ### Added
 - **Expected result provenance (C1–C3).**
