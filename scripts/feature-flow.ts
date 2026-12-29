@@ -136,17 +136,25 @@ export function featureStatus(req: { root: string; feature: string; doc?: string
   const verifiedOf = (id: string) => {
     if (!done(id)) return false;
     const b = ctx.blockOf(id);
-    return b === null ? true : ctx.verified(b);
+    return b === null ? true : ctx.fresh(b);
   };
   const tasks = ids.map((id) => ({ id, state: state.tasks[id].state, complete: done(id), ...(ctx.blockOf(id) ? { block: ctx.blockOf(id), verified: verifiedOf(id) } : {}) }));
-  const blockSummary = parsedBlocks.present ? { execution_blocks: parsedBlocks.blocks.map((b) => ({ id: b.id, tasks: b.tasks, risk: b.risk, implemented: b.tasks.every(done), verified: b.tasks.every(done) && ctx.verified(b.id) })) } : {};
+  // 0.9.10 (D11): an advisory overhead signal — how many runs and consolidated verifications the plan implies. Never a gate.
+  const grouped = new Set(parsedBlocks.blocks.flatMap((b) => b.tasks));
+  const singles = ids.filter((id) => !grouped.has(id)).length;
+  const overhead = { tasks: ids.length, blocks: parsedBlocks.blocks.length, ungrouped: singles, implement_runs: parsedBlocks.blocks.length + singles, block_verifications: parsedBlocks.blocks.length, ...(ids.length > 15 && singles > 15 ? { signal: "BREAKDOWN_LARGE_UNGROUPED" } : {}) };
+  const blockSummary = { overhead, ...(parsedBlocks.present ? { execution_blocks: parsedBlocks.blocks.map((b) => ({ id: b.id, tasks: b.tasks, risk: b.risk, implemented: b.tasks.every(done), verified: b.tasks.every(done) && ctx.fresh(b.id) })) } : {}) };
   // 0.9.10 (D8): a block whose tasks are all complete is verified next, once — before more work builds on it.
-  const toVerify = parsedBlocks.blocks.find((b) => b.tasks.length > 0 && b.tasks.every(done) && !ctx.verified(b.id));
+  // During implementation a block verified once stays verified for ordering (its files may change under later
+  // tasks); once every task is done, a block whose verification went stale is verified again, before the review.
+  const toVerify = parsedBlocks.blocks.find((b) => b.tasks.length > 0 && b.tasks.every(done) && !(unfinished.length > 0 ? ctx.verified(b.id) : ctx.fresh(b.id)));
   if (toVerify !== undefined) {
     return out("block-verification-required", {
       tasks, ...blockSummary, block: toVerify.id,
       next_command: nextCommand("verify-block", blockWorkId(f, toVerify.id)),
-      message: `${toVerify.id} (${toVerify.tasks.join(", ")}) is implemented. Next: its one consolidated verification (${toVerify.risk} risk).`,
+      message: unfinished.length === 0 && ctx.verified(toVerify.id)
+        ? `${toVerify.id} was verified, but later work changed its files. Next: verify it again before the review.`
+        : `${toVerify.id} (${toVerify.tasks.join(", ")}) is implemented. Next: its one consolidated verification (${toVerify.risk} risk).`,
     });
   }
   if (unfinished.length > 0) {

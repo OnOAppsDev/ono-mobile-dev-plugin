@@ -262,6 +262,23 @@ try {
     check("V8 verification never wrote task state (each task keeps its own record and criteria)", store.tasks.T2.acceptanceCriteria[0].status === "deferred_to_block_verification");
   }
 
+  /* ── V10. a later task changes a verified block's file (benchmark finding) ── */
+  {
+    // T3 (single, depends on T2 in B1) edits T2's file: B1 stays verified for ordering, and is verified again before review.
+    const r = featureRepo(TMP, `r${++k}`, { tb: "draft", plan: "draft" });
+    withPlan(r, [`| T3 | T3 step | react | \`${CODE1}\` | T2 | S | T3 works |`], BLOCKS(["| B1 | T1, T2 | hook and screen | sign in end to end | normal |"]));
+    approve(r);
+    doTask(r, "T1"); doTask(r, "T2", { deferred: [CRIT.T2[0]] });
+    BV(r, "generate", "B1");
+    BV(r, "record", "B1", "--results", results(join(TMP, `res${k}v.json`), [{ id: "V1", surface: "react", result: "pass" }, { id: "V2", surface: "react", result: "pass" }]), "--by", "dana");
+    start(r, "T3"); put(r.root, CODE1, "export const LoginScreen = () => 3;\n");
+    const c3 = complete(r, "T3");
+    check("V10 a dependent single task that changes a verified block's file still completes (ordering keeps the block verified)", c3.status === "written", show(c3));
+    check("V10 …the block's verification is stale (CODE_CHANGED)", BV(r, "verify", "B1").stale_reasons?.includes("CODE_CHANGED"));
+    const st = featureStatus({ root: r.root, feature: FEATURE });
+    check("V10 …and with every task done, the flow asks to verify it again before the review", st.stage === "block-verification-required" && st.block === "B1" && /verify it again/.test(st.message), show(st));
+  }
+
   /* ── V9. a trivial block: automated evidence alone ─────────────────────── */
   {
     const r = standard("trivial", "high");

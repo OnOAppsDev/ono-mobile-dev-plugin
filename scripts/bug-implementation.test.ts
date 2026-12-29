@@ -10,6 +10,7 @@
  *   node --no-warnings scripts/bug-implementation.test.ts
  */
 
+import { implementTaskText } from "./implement-task-text.ts";
 import { execFileSync, spawnSync } from "child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "fs";
 import { createHash } from "crypto";
@@ -38,7 +39,8 @@ function check(name: string, cond: boolean, detail = ""): void {
     console.log(`FAIL  ${name}${detail ? `  — ${detail}` : ""}`);
   }
 }
-const read = (rel: string): string => readFileSync(join(REPO_ROOT, rel), "utf-8");
+// 0.9.10 (D10): /implement-task as a bug run reads it — §1a inlined from docs/implement-task/bug-work.md.
+const read = (rel: string): string => (rel === "commands/implement-task.md" ? implementTaskText() : readFileSync(join(REPO_ROOT, rel), "utf-8"));
 const sha = (s: string | Buffer) => createHash("sha256").update(s).digest("hex");
 // Node.js preflight: every command that runs a plugin script now opens with the one canonical
 // preflight paragraph (scripts/node-preflight.mjs COMMAND_STEP). Pins are taken without it, so they

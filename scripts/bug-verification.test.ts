@@ -11,6 +11,7 @@
  *   node --no-warnings scripts/bug-verification.test.ts
  */
 
+import { implementTaskText } from "./implement-task-text.ts";
 import { execFileSync } from "child_process";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync, existsSync, readdirSync } from "fs";
 import { createHash } from "crypto";
@@ -40,7 +41,8 @@ function check(name: string, cond: boolean, detail = ""): void {
     console.log(`FAIL  ${name}${detail ? `  — ${detail}` : ""}`);
   }
 }
-const read = (rel: string): string => readFileSync(join(REPO_ROOT, rel), "utf-8");
+// 0.9.10 (D10): /implement-task as a bug run reads it — §1a inlined from docs/implement-task/bug-work.md.
+const read = (rel: string): string => (rel === "commands/implement-task.md" ? implementTaskText() : readFileSync(join(REPO_ROOT, rel), "utf-8"));
 const sha = (s: string | Buffer) => createHash("sha256").update(s).digest("hex");
 const git = (root: string, ...args: string[]) => execFileSync("git", ["-C", root, ...args], { encoding: "utf-8" }).trim();
 

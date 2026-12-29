@@ -423,14 +423,30 @@ export function automatedBlockVerification(req: { root: string; work: string }):
  * 0.9.10 (D6): the dependency verdict's view of a feature's blocks — the block a task is in, and whether a
  * block's verification is fresh and passed (computed once per block, only when asked).
  */
-export function blockContext(root: string, feature: string, tbText: string): BlockContext {
+export function blockContext(root: string, feature: string, tbText: string): BlockContext & { fresh: (block: string) => boolean } {
   const parsed = parseExecutionBlocks(tbText);
-  const seen = new Map<string, boolean>();
+  const seen = new Map<string, Record<string, any>>();
+  const check = (block: string) => {
+    if (!seen.has(block)) seen.set(block, checkBlockVerification({ root, work: blockWorkId(feature, block) }));
+    return seen.get(block)!;
+  };
   return {
     blockOf: (task) => parsed.blocks.find((b) => b.tasks.includes(task))?.id ?? null,
-    verified: (block) => {
-      if (!seen.has(block)) seen.set(block, verifyBlockVerification({ root, work: blockWorkId(feature, block) }).ok === true);
-      return seen.get(block) as boolean;
-    },
+    verified: (block) => orderingVerified(check(block)),
+    fresh: (block) => check(block).status === "passed",
   };
+}
+
+/**
+ * For ordering only (D6): a block counts as verified once its verification passed for the current approved
+ * plan, block row and block task records — even if work after it (a dependent task) has since changed one of
+ * its files. Its behaviour is then verified again before delivery: the review, the QA handoff and PR
+ * readiness require every block fresh, and the flow asks for the re-verification once all tasks are done.
+ * Never true for a failed, incomplete, invalid or missing verification, or when the plan or records moved.
+ */
+export function orderingVerified(c: Record<string, any>): boolean {
+  if (c.status === "passed") return true;
+  if (c.status !== "stale") return false;
+  const reasons: string[] = c.stale_reasons ?? [];
+  return reasons.length > 0 && reasons.every((r) => r === "CODE_CHANGED") && (c.failed ?? []).length === 0 && (c.open ?? []).length === 0 && (c.reasons ?? []).length === 0;
 }

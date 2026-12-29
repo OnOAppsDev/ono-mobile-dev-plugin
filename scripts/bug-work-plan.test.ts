@@ -9,6 +9,7 @@
  *   node --no-warnings scripts/bug-work-plan.test.ts
  */
 
+import { implementTaskText } from "./implement-task-text.ts";
 import { spawnSync } from "child_process";
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "fs";
 import { createHash } from "crypto";
@@ -31,7 +32,8 @@ function check(name: string, cond: boolean, detail = ""): void {
     console.log(`FAIL  ${name}${detail ? `  — ${detail}` : ""}`);
   }
 }
-const read = (rel: string): string => readFileSync(join(REPO_ROOT, rel), "utf-8");
+// 0.9.10 (D10): /implement-task as a bug run reads it — §1a inlined from docs/implement-task/bug-work.md.
+const read = (rel: string): string => (rel === "commands/implement-task.md" ? implementTaskText() : readFileSync(join(REPO_ROOT, rel), "utf-8"));
 const sha = (s: string | Buffer) => `sha256:${createHash("sha256").update(s).digest("hex")}`;
 const api = Plan as any;
 const CYCLE1 = readFileSync(join(FIXTURES, "bwp-cycle1.md"), "utf-8");

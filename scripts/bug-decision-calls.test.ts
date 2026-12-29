@@ -11,6 +11,7 @@
  *   node --no-warnings scripts/bug-decision-calls.test.ts
  */
 
+import { implementTaskText } from "./implement-task-text.ts";
 import { readFileSync, readdirSync, statSync } from "fs";
 import { join, dirname, relative } from "path";
 
@@ -25,7 +26,8 @@ function check(name: string, cond: boolean, detail = ""): void {
   }
 }
 const walk = (d: string): string[] => readdirSync(d).flatMap((f) => (statSync(join(d, f)).isDirectory() ? walk(join(d, f)) : [join(d, f)]));
-const read = (rel: string) => readFileSync(join(REPO_ROOT, rel), "utf-8");
+// 0.9.10 (D10): /implement-task as a bug run reads it — §1a inlined from docs/implement-task/bug-work.md.
+const read = (rel: string): string => (rel === "commands/implement-task.md" ? implementTaskText() : readFileSync(join(REPO_ROOT, rel), "utf-8"));
 
 /** The Bug Flow's human-decision helpers and the verb that records the decision. */
 const DECISIONS: Array<[string, string]> = [
@@ -69,7 +71,8 @@ function main(): void {
   check("pattern: the field case's variable path is detected", VAR_PATH.test(field) && VAR_ASSIGN.test('P="${CLAUDE_PLUGIN_ROOT}/scripts"') && !VAR_PATH.test(ok));
 }
 
-const corpus = ["commands", "skills", "agents"].flatMap((d) => walk(join(REPO_ROOT, d))).filter((f) => f.endsWith(".md"));
+// 0.9.10 (D10): docs/implement-task/ holds instructions a command loads at run time (the bug-work part of /implement-task), so it is scanned like a command.
+const corpus = ["commands", "skills", "agents", "docs/implement-task"].flatMap((d) => walk(join(REPO_ROOT, d))).filter((f) => f.endsWith(".md"));
 const found = new Map<string, number>();
 const offenders: string[] = [];
 const varOffenders: string[] = [];
@@ -94,7 +97,7 @@ check("E1 R1 the plan's approval is the combined decision call in /analyze-bug",
 check("E1 every decision-helper call in commands, skills and agents is one canonical command", offenders.length === 0, offenders.join(", "));
 check("E2 no command, skill or agent reaches a plugin script through a shell variable or assigns ${CLAUDE_PLUGIN_ROOT} to one", varOffenders.length === 0, varOffenders.join(", "));
 for (const rel of [...files].sort()) check(`E3 ${rel}: carries the decision-call rule, verbatim`, read(rel).includes(RULE));
-check("E3 the commands with decision calls are the ones covered (0.9.10: /verify-block records through the same helper)", JSON.stringify([...files].sort()) === JSON.stringify(["commands/analyze-bug.md", "commands/create-dev-qa-notes.md", "commands/implement-task.md", "commands/verify-block.md", "commands/verify-fix-cycle.md"]), JSON.stringify([...files]));
+check("E3 the commands with decision calls are the ones covered (0.9.10: /verify-block records through the same helper)", JSON.stringify([...files].sort()) === JSON.stringify(["commands/analyze-bug.md", "commands/create-dev-qa-notes.md", "commands/verify-block.md", "commands/verify-fix-cycle.md", "docs/implement-task/bug-work.md"]), JSON.stringify([...files]));
 const doc = read("docs/command-handoff.md");
 const sec = doc.slice(doc.indexOf("## Bug Flow decision calls"), doc.indexOf("## Feature open questions"));
 check("E4 command-handoff defines the rule once: the helpers, one simple command, no indirection, Guardian not taught more shell", sec.length > 400 && DECISIONS.every(([h]) => sec.includes(`${h}.ts`)) && /one simple command/.test(sec) && /shell variable/.test(sec) && /isn't taught more shell/.test(sec));

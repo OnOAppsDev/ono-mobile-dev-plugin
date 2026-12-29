@@ -19,7 +19,14 @@ This command verifies; it never changes code, task state or the plan, and never 
 node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/bug-verification.ts" generate "feature:<feature>/B<n>" --root "<TARGET_ROOT>"
 ```
 
-Branch on `outcome` exactly as `commands/verify-fix-cycle.md` §2 does — `VERIFICATION_GENERATED`, `VERIFICATION_CURRENT` (resume; recorded results stay), `VERIFICATION_REGENERATED` (say so in one line) — except that a task still open is `BLOCK_INCOMPLETE` (offer `next_command`, the block's run) and a planning problem is `PLAN_NOT_APPROVED` · `BREAKDOWN_MISSING` · `BLOCK_UNKNOWN` (stop, give the `route`).
+| `outcome` | Do |
+|---|---|
+| `VERIFICATION_GENERATED` | A new checklist. Continue. |
+| `VERIFICATION_CURRENT` | Fresh: resume it. Recorded results stay; only open items are walked. |
+| `VERIFICATION_REGENERATED` | The earlier one was stale (`stale_reasons`). Say so in one line, then continue. |
+| `BLOCK_INCOMPLETE` | **Stop.** A task of the block is open; offer `next_command` (the block's run). |
+| `PLAN_NOT_APPROVED` · `BREAKDOWN_MISSING` · `BLOCK_UNKNOWN` | **Stop** and give the `route`. |
+| `AUTOMATED_TESTING_FAILED` · anything else | **Stop** and report `reason`. |
 
 ## 3. Automated evidence first
 
@@ -30,12 +37,12 @@ node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/bug-verification.ts" automated
 ```
 
 - `VERIFICATION_AUTOMATED` or `VERIFICATION_CURRENT` — a **trivial** block with nothing deferred, no debt and passing automated checks and developer tests for every task: verified, no walk and no question. Go to §5 `passed`.
-- `MANUAL_VERIFICATION_REQUIRED` · `VERIFICATION_DEBT` · `AUTOMATED_EVIDENCE_MISSING` — a person walks it (§4). A normal or high-risk block's scenario is always walked. Show what is needed in the same short shape as `commands/verify-fix-cycle.md` §3 (automated results, then one line per open item), without asking whether to start.
+- `MANUAL_VERIFICATION_REQUIRED` · `VERIFICATION_DEBT` · `AUTOMATED_EVIDENCE_MISSING` — a person walks it (§4). A normal or high-risk block's scenario is always walked. Without asking whether to start, show what is needed: `Automated checks:` one line per command and result, then `Manual verification needed (<B<n>>):` one line per open item.
 - Anything else — stop and report `reason` verbatim.
 
 ## 4. Walk the checklist in one session
 
-Walk it exactly as `commands/verify-fix-cycle.md` §4 says — every item on every surface listed, in plain steps from the item's title and details, the results asked for in one go. For a `fail`, ask where it goes back to: `implementation` with the block's task to fix (the approved design holds and the code is wrong) or `replan` (the design or the breakdown is wrong). **Decision calls** (`docs/command-handoff.md` § *Bug Flow decision calls*): run each decision call below exactly as written, as its own Bash command — the script named by `${CLAUDE_PLUGIN_ROOT}` (or the absolute path it stands for), never through a shell variable, wrapper, script, `eval` or substitution, and never joined to another decision.
+Walk the open items surface by surface, as the artifact groups them — each item on every surface listed under it; one surface never stands for another — in plain steps from the item's title and details, with no implementation details unless asked. At the end, ask for all results in one go: for each item and surface `pass`, `fail`, `blocked` or `not_run`, with notes and evidence where there are any; when the artifact lists VERIFY-4 developer debt, ask whether the developer accepts it explicitly. Write them as a JSON array — `[{"id":"V1","surface":"<surface>","result":"pass","notes":"…","evidence":"…"}]`, with `"route"` and `"task"` on a failure. For a `fail`, ask where it goes back to: `implementation` with the block's task to fix (the approved design holds and the code is wrong) or `replan` (the design or the breakdown is wrong). **Decision calls** (`docs/command-handoff.md` § *Bug Flow decision calls*): run each decision call below exactly as written, as its own Bash command — the script named by `${CLAUDE_PLUGIN_ROOT}` (or the absolute path it stands for), never through a shell variable, wrapper, script, `eval` or substitution, and never joined to another decision.
 
 Record the results with the one decision call:
 
@@ -47,6 +54,6 @@ The results file is written outside `TARGET_ROOT`; `--by` is the repository's gi
 
 ## 5. Report and continue
 
-- **`passed`** — `✓ <B<n>> verified (<automated | by the developer>)`. Then run `node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/feature-flow.ts" status --root "<TARGET_ROOT>" --feature <feature>` and continue with its `next_command` without asking (the next block's run, the next task, or the review), exactly as `/implement-task` §10 continues — every next command re-runs its own gates.
+- **`passed`** — `✓ <B<n>> verified (<automated | by the developer>)`. Then run `node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/feature-flow.ts" status --root "<TARGET_ROOT>" --feature <feature>` and continue with its `next_command` without asking (the next block's run, the next task, or the review), invoking the Skill tool with `next_command.skill` and `next_command.args` verbatim (fall back to `next_command.display`) — every next command re-runs its own gates.
 - **`failed`** — do not continue. Report the failed item, surface and notes. An `implementation` failure offers `next_command` (the named task, re-implemented as a new attempt) and waits for the developer; a `replan` failure gives the `route` (`/dev-feature-start <feature>`): the breakdown changes and is approved again.
 - **`incomplete`** — report what is open; rerunning this command resumes it.
