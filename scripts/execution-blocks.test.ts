@@ -314,6 +314,22 @@ try {
     writeFileSync(r.tb, readFileSync(r.tb, "utf-8").replace(/\n## Execution Blocks[\s\S]*$/, "\n"));
     check("R1 removing the section: no blocks, and a deferral recorded earlier would still be an orphan (none left here)", blocksVerification(r.root, FEATURE, readFileSync(r.tb, "utf-8")).ok === true);
   }
+  for (const [name, change] of [
+    ["section removed", (t: string) => t.replace(/\n## Execution Blocks[\s\S]*$/, "\n")],
+    ["block made high-risk", (t: string) => t.replace("| sign in end to end | normal |", "| sign in end to end | high |")],
+  ] as Array<[string, (t: string) => string]>) {
+    // R1b/R1c: the reviewer's other two replans — the deferred criterion is never dropped.
+    const r = featureRepo(TMP, `r${++k}`, { tb: "draft", plan: "draft" });
+    withPlan(r, [], BLOCKS(["| B1 | T1, T2 | hook and screen | sign in end to end | normal |"]));
+    approve(r);
+    doTask(r, "T1"); doTask(r, "T2", { deferred: [CRIT.T2[0]] });
+    writeFileSync(r.tb, change(readFileSync(r.tb, "utf-8")));
+    git(r.root, "add", "-A"); git(r.root, "commit", "-qm", "replan");
+    approveWritten(r.root, { tb: "approved", plan: "approved" }, "dana", { assess: name });
+    const bv = blocksVerification(r.root, FEATURE, readFileSync(r.tb, "utf-8"));
+    const st = featureStatus({ root: r.root, feature: FEATURE });
+    check(`R1 (${name}) T2's deferred criterion is an orphan: not verified, and the flow sends T2 back`, bv.ok === false && bv.orphans.join() === "T2" && st.stage !== "review-required" && st.stage !== "pre-pr-required", show({ bv, stage: st.stage, next: st.next_command }));
+  }
   {
     // R2 (P2): a malformed artifact is invalid — never a crash, never a pass.
     const r = standard();

@@ -26,7 +26,7 @@ Feature Flow (0.8.0) and the steps both flows now share:
 
 | Helper | Field | Next command |
 |---|---|---|
-| `feature-flow.ts status` | `next_command` | `dev-design-start <feature>` · `dev-feature-start <feature>` · `implement-task <feature> <next unfinished task>` · `review-code --feature <feature>` · `fix-review-comments <record>` · `pre-pr feature:<feature>` — or none, with `waiting_on` naming the human approval (`<path>:<line>` of `status:`) and `after_approval` the command that follows it |
+| `feature-flow.ts status` | `next_command` | `dev-design-start <feature>` · `dev-feature-start <feature>` · `implement-task <feature> <next unfinished task | B<n>>` · `verify-block feature:<feature>/B<n>` (0.9.10: a block whose tasks are all implemented, or one that went stale, before the review) · `review-code --feature <feature>` · `fix-review-comments <record>` · `pre-pr feature:<feature>` — or none, with `waiting_on` naming the human approval (`<path>:<line>` of `status:`) and `after_approval` the command that follows it |
 | `feature-review.ts record` → `FEATURE_REVIEW_RECORDED` | `next_command` | `pre-pr feature:<feature>`; `fix-review-comments <record>` when a Blocking finding was recorded |
 | `feature-review.ts context` → `FEATURE_TESTING_REQUIRED` | `next_command` | `implement-task <feature> <first unfinished task>` |
 | `pre-pr.ts gate` → a blocker | `next_command` | `review-code --bug <key>` / `--feature <feature>`, `verify-fix-cycle bug:<key>`, or `fix-review-comments <record>` |
@@ -87,11 +87,12 @@ Merge and release are never part of this: each needs its own authorisation.
 1. **the planning** — one native confirmation over the Analysis, the Design and the plan set (§ Approving a feature planning document);
 2. **ready** — the feature QA handoff approval, one native confirmation that lists the Major findings it accepts. It also authorises the delivery that follows at once: one commit, the push of the feature branch and a draft PR (`commands/create-dev-qa-notes.md` step 11; 0.9.7 R3, REQ-097-DEL), through the same hook forms as the Bug Flow.
 
-Plus, only when they arise: an answer to a blocking open question, and a code edit **outside** the current task's files (a scope expansion — Claude Code's own prompt from the code-edit hook).
+Plus, only when they arise: an answer to a blocking open question, a code edit **outside** the current task's files (a scope expansion — Claude Code's own prompt from the code-edit hook), and the manual walk of an Execution Block that automated evidence can't cover (0.9.10): the developer gives the results, and the `bug-verification record` decision call is their one confirmation of them — the Bug Flow's verification decision, not a new approval. A trivial block with nothing deferred is verified by automation, with no walk and no question.
 
 **Between them nothing is asked.**
 - Writing the Design after the Analysis, and the breakdown after the Design.
 - Each task in turn, with code edits inside the task's files (its "files touched" and their conventional tests) allowed by the code-edit hook without a prompt.
+- Each Execution Block's run (`implement-task <feature> B<n>`, its tasks one after another) and then its verification (`verify-block feature:<feature>/B<n>`), each invoked at once from `next_command`.
 - Review — with the security pass when the work is security-sensitive — fixing its findings, re-review (at most 2 rounds), the Pre-PR checklist, and writing the QA handoff.
 - Tasks of every platform in scope, in `depends-on` order, each through its own platform lane.
 - No "Continue?", "Implement T2?" or "Review now?".
