@@ -157,6 +157,9 @@ try {
     check("F1 the search is stamped (searched_at) and every candidate is new the first time", c1.ok === true && c1.searched_at === "2026-12-29T10:00:00.000Z" && c1.new_candidates.length === 1 && /picks one/.test(c1.next), JSON.stringify(c1));
     const stale = draftTicket({ root: r.root, work: W, id: d.id, cloudId: "c1", config: CFG, now: T0 + 16 * MIN });
     check("F2 the ONOSBX-3 case: drafting on a search older than 15 minutes is refused (DUPLICATE_SEARCH_STALE)", stale.ok === false && stale.code === "DUPLICATE_SEARCH_STALE", JSON.stringify(stale));
+    // 0.9.10: without a passed config the authorisation is read from the reviewed origin configuration — none here (no origin).
+    const untrusted = draftTicket({ root: r.root, work: W, id: d.id, cloudId: "c1", now: T0 + 5 * MIN });
+    check("F2b no reviewed configuration (no origin): refused, JIRA_AUTHORIZATION_UNTRUSTED, nothing drafted", untrusted.ok === false && untrusted.code === "JIRA_AUTHORIZATION_UNTRUSTED" && /reviewed configuration/.test(untrusted.reason ?? ""), JSON.stringify(untrusted));
     const fresh = draftTicket({ root: r.root, work: W, id: d.id, cloudId: "c1", config: CFG, now: T0 + 5 * MIN });
     check("F3 a fresh search drafts, and records the candidates passed over as declined", fresh.ok === true && JSON.stringify(listDiscoveries({ root: r.root, work: W }).discoveries[0].declined) === '["YSV-201"]', JSON.stringify(fresh));
     const c2 = recordCandidates({ root: r.root, work: W, id: d.id, items: [{ key: "YSV-201", summary: "Home row flickers", status: "Open" }], now: T0 + 30 * MIN });

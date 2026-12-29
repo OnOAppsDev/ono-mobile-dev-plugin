@@ -39,7 +39,7 @@ import { behaviourDecision, behaviourQuestion } from "./expected-result.ts";
 import { writeAtomic } from "./atomic-file.ts";
 import { writeStdout } from "./write-output.ts";
 // @ts-ignore — plain ES module without types
-import { jiraConfig, payloadSha } from "../hooks/lib/tracker-write-guard.mjs";
+import { jiraAuthorization, payloadSha } from "../hooks/lib/tracker-write-guard.mjs";
 
 const ACCOUNT = /^[A-Za-z0-9:_-]{6,128}$/;
 const JIRA_KEY = /^[A-Z][A-Z0-9_]{0,19}-[0-9]+$/;
@@ -62,7 +62,9 @@ export function draftClarification(o: { root: string; key: string; reporter?: st
   const decision = existsSync(planAbs) ? behaviourDecision(readFileSync(planAbs, "utf-8").replace(/\r\n/g, "\n")) : null;
   const question = existsSync(planAbs) ? behaviourQuestion(readFileSync(planAbs, "utf-8").replace(/\r\n/g, "\n")) : "";
   const ext = snap.snapshot.identity.external_ref;
-  const cfg = o.config === undefined ? jiraConfig(root) : o.config;
+  // 0.9.10 (Tom's P0): the reviewed authorisation, as the tracker guard reads it — never the working tree.
+  let cfg = o.config, untrusted: string | null = null;
+  if (cfg === undefined) { const a = jiraAuthorization(root); if (a.ok) cfg = { projects: a.projects, source: a.source }; else { cfg = null; untrusted = a.reason; } }
   const project = ext && JIRA_KEY.test(ext) ? ext.split("-")[0] : null;
   const pc = project ? cfg?.projects?.[project] : undefined;
   const owner = o.reporter ?? (typeof pc?.qa_owner === "string" && ACCOUNT.test(pc.qa_owner) ? pc.qa_owner : undefined);
@@ -83,7 +85,7 @@ export function draftClarification(o: { root: string; key: string; reporter?: st
   const ops: Op[] = [];
   const skipped: string[] = [];
   if (!ext || !JIRA_KEY.test(ext)) skipped.push("no Jira key on this bug — pass the note on yourself");
-  else if (!pc) skipped.push(`project ${project} is not authorised for writes from this repository (.platform-guardian.json jira.projects, decision D7) — pass the note on yourself`);
+  else if (!pc) skipped.push(untrusted !== null ? `the repository's Jira authorisation can't be established from its reviewed configuration (${untrusted}) — pass the note on yourself` : `project ${project} is not authorised for writes from this repository (its reviewed .platform-guardian.json jira.projects on origin, decision D7) — pass the note on yourself`);
   else if (!/^[A-Za-z0-9][A-Za-z0-9.:/_-]{0,199}$/.test(o.cloudId ?? "")) skipped.push("no operations: --cloud-id is required — the Atlassian connector needs the site's cloudId (getAccessibleAtlassianResources, read once), and each drafted payload must be exactly what is sent");
   else {
     const add = (op: Op["op"], tool: string, input: Record<string, unknown>) => ops.push({ op, tool, input, payload_sha256: payloadSha(input) });

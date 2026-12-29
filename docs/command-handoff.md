@@ -130,7 +130,7 @@ Plus, only when they arise: an answer to a blocking open question, a code edit *
    - One that stops the item being checked is recorded as `blocked`, citing the discovery; that item, and the cycle, wait.
    - The discovery record travels with the PR (pr-readiness requires it once it exists). The QA handoff and the PR description list it under "Related issues found during this work".
 
-The project must be authorised for writes in `.platform-guardian.json` (`jira.projects`). Otherwise the helper drafts nothing, and the developer creates the ticket by hand.
+The project must be authorised for writes in `.platform-guardian.json` (`jira.projects`) **as merged on the origin remote's reviewed branch** (0.9.10, `docs/guardian-integration.md` § 13) — a local, staged or unmerged change never authorises it. Otherwise the helper drafts nothing (`PROJECT_UNRESOLVED`, or `JIRA_AUTHORIZATION_UNTRUSTED` when the reviewed configuration can't be read — `git fetch origin` first), and the developer creates the ticket by hand.
 
 ## Approving a feature planning document
 

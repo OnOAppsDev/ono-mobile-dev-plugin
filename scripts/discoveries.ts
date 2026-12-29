@@ -57,7 +57,7 @@ import { resolveBase } from "./pr-scope.ts";
 import { writeAtomic } from "./atomic-file.ts";
 import { writeStdout } from "./write-output.ts";
 // @ts-ignore — plain ES module without types
-import { jiraConfig, payloadSha } from "../hooks/lib/tracker-write-guard.mjs";
+import { jiraAuthorization, payloadSha } from "../hooks/lib/tracker-write-guard.mjs";
 
 export const DISCOVERY_SCHEMA = 1;
 const JIRA_KEY = /^[A-Z][A-Z0-9_]{0,19}-[0-9]+$/;
@@ -222,11 +222,17 @@ export function draftTicket(o: { root: string; work: string; id: string; issueTy
       return refuse("DUPLICATE_SEARCH_STALE", `${d.id}'s duplicate search ${d.searched_at ? `is from ${d.searched_at}` : "has no time recorded (a 0.9.9 record)"} — search Jira again and record the result (discoveries.ts candidates) right before drafting; only candidates not already declined are asked about`);
     }
   }
-  const cfg = o.config === undefined ? jiraConfig(root) : o.config;
+  // 0.9.10 (Tom's P0): the authorisation is the reviewed one the tracker guard reads — never the working tree.
+  let cfg = o.config;
+  if (cfg === undefined) {
+    const a = jiraAuthorization(root);
+    if (!a.ok) return refuse("JIRA_AUTHORIZATION_UNTRUSTED", `the repository's Jira authorisation can't be established from its reviewed configuration: ${a.reason}. Only .platform-guardian.json → "jira" as merged on the origin remote's reviewed branch authorises a project — create the ticket by hand meanwhile`);
+    cfg = { projects: a.projects, source: a.source };
+  }
   const projects = Object.keys(cfg?.projects ?? {});
   const workKey = o.work.split(":")[1];
   const project = projects.length === 1 ? projects[0] : JIRA_KEY.test(workKey) && projects.includes(workKey.split("-")[0]) ? workKey.split("-")[0] : null;
-  if (project === null) return refuse("PROJECT_UNRESOLVED", projects.length ? `more than one Jira project is authorised (${projects.join(", ")}) and this work names none — the ticket's project isn't guessed` : "no Jira project is authorised for this repository (.platform-guardian.json jira.projects, decision D7) — create the ticket by hand");
+  if (project === null) return refuse("PROJECT_UNRESOLVED", projects.length ? `more than one Jira project is authorised (${projects.join(", ")}) and this work names none — the ticket's project isn't guessed` : "no Jira project is authorised for this repository (its reviewed .platform-guardian.json jira.projects on origin, decision D7) — create the ticket by hand");
   const f = d.finding;
   const expected = UNRESOLVED_BASES.has(f.expected_basis) ? "Not stated — needs a product decision." : f.expected;
   const description = [

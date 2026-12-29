@@ -33,10 +33,19 @@ version below is the plugin's own `version` in
 - `/implement-task` loads its bug-work section (`docs/implement-task/bug-work.md`) only for bug work.
 - Planning guidance: tasks are sized by cohesion, not by count.
 
+### Security (Tom's review of 0.9.9 and Guardian 0.9.6)
+- **Jira authorisation comes only from the reviewed configuration (P0).** `.platform-guardian.json` → `jira` is read from the commit the origin remote serves for its reviewed branch, never from the working tree, the index, local commits or refs, or unmerged branches. It fails closed (every write denied, with the reason) when that can't be established. The reviewed objects are hash-verified, and the remote is asked from outside the repository, so replaced or forged objects and repository-local remote aliases don't count. Content-bound approval is unchanged, and the confirmation names the source (`origin/<branch> @ <commit>`). This covers the tracker guard, `discoveries.ts draft` (`JIRA_AUTHORIZATION_UNTRUSTED`) and Bug Flow clarification.
+- **A decision and a merge or release in one command** is now denied by the Dev Plugin itself.
+
+### Changed (Guardian 0.9.6 review)
+- **Heredoc commit messages:** the pre-authorised delivery commit accepts `-m "$(cat <<'EOF' … EOF )"` when its literal message is certain (quoted delimiter; no `' " \` \\ $ #`; balanced parentheses; nothing after the substitution). Any other heredoc keeps the normal confirmation.
+- **Fewer false merge prompts.** A plugin decision call whose `--reason` mentions a merge is shown as the decision, and a plain read-only command (`grep -rn "gh pr merge" docs/`, `git log --grep=…`) is not asked. Any other command naming a merge or release is still asked, whatever wraps it.
+
 ### Compatibility
 - A breakdown without blocks behaves exactly as in 0.9.9: same rows, fingerprints and refusals. No approved plan is rewritten.
 - Adding blocks to an approved plan goes through the existing re-approval. Completed tasks keep their proof.
-- Guardian 0.9.4 and 0.9.5: integration unchanged. No new mandatory dependency.
+- **A project listed only locally, or on an unmerged branch, is no longer authorised for Jira writes.** Merge the configuration change through review, then `git fetch origin`. Projects already on the reviewed branch work as before.
+- **Minimum Guardian:** 0.9.4 for all flows. **0.9.6** for a work item with a discovery, because `discoveries.json` is required in the PR and Guardian 0.9.5 keeps it out of commits (corrected in `docs/guardian-integration.md`). Guardian 0.9.6 integration: 44/45, and 0.9.5: 37/39. Every difference is the intended no-second-prompt delivery commit (heredoc; on 0.9.5 also the trailer).
 
 ### Known limitations
 - **Windows field validation (FV-099-WIN)** is still outstanding.
