@@ -537,6 +537,8 @@ for (const [name, cmd, exp] of cases) check(name, got(cmd, rootFor(name)) === ex
     ["a second command inside the substitution", HD("fix: x", "EOF", '; touch /tmp/pwned)"')],
     ["the delimiter line ends the body early (rest would run)", HD("fix: x\nEOF\ntouch /tmp/pwned")],
     ["another option (--amend)", HD("fix: x", "EOF", ')"', "git commit --amend")],
+    ["a dangling -m before the heredoc (git would take \"-m\" as the message, the body as a pathspec)", HD("fix: x", "EOF", ')"', "git commit -m")],
+    ["a second command before the heredoc -m", HD("fix: x", "EOF", ')"', "git commit -m && echo")],
     ["cat replaced by another program", 'git commit -m "$(sh <<\'EOF\'\nfix: x\nEOF\n)"'],
     ["an empty body", HD("   ")],
   ];
