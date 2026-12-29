@@ -145,6 +145,44 @@ try {
     check("list is read-only and reports the record", listDiscoveries({ root: r.root, work: "feature:watchlist" }).discoveries.length === 1);
     check("a work name that isn't bug:/feature: is refused", listDiscoveries({ root: r.root, work: "../x" }).code === "WORK_INVALID");
   }
+  /* ── F 0.9.10 (D12) the duplicate search is refreshed before a ticket is created ── */
+  {
+    const r = repo();
+    const c = { branch: "develop", commit: r.central, reproduced: true, steps: ["x"] };
+    const W = "bug:YSV-430";
+    const d = addDiscovery({ root: r.root, work: W, finding: FINDING(c) });
+    const T0 = Date.parse("2026-12-29T10:00:00Z");
+    const MIN = 60 * 1000;
+    const c1 = recordCandidates({ root: r.root, work: W, id: d.id, items: [{ key: "YSV-201", summary: "Home row flickers", status: "Open" }], now: T0 });
+    check("F1 the search is stamped (searched_at) and every candidate is new the first time", c1.ok === true && c1.searched_at === "2026-12-29T10:00:00.000Z" && c1.new_candidates.length === 1 && /picks one/.test(c1.next), JSON.stringify(c1));
+    const stale = draftTicket({ root: r.root, work: W, id: d.id, cloudId: "c1", config: CFG, now: T0 + 16 * MIN });
+    check("F2 the ONOSBX-3 case: drafting on a search older than 15 minutes is refused (DUPLICATE_SEARCH_STALE)", stale.ok === false && stale.code === "DUPLICATE_SEARCH_STALE", JSON.stringify(stale));
+    const fresh = draftTicket({ root: r.root, work: W, id: d.id, cloudId: "c1", config: CFG, now: T0 + 5 * MIN });
+    check("F3 a fresh search drafts, and records the candidates passed over as declined", fresh.ok === true && JSON.stringify(listDiscoveries({ root: r.root, work: W }).discoveries[0].declined) === '["YSV-201"]', JSON.stringify(fresh));
+    const c2 = recordCandidates({ root: r.root, work: W, id: d.id, items: [{ key: "YSV-201", summary: "Home row flickers", status: "Open" }], now: T0 + 30 * MIN });
+    check("F4 a refresh that finds only declined tickets asks nothing (no new candidates)", c2.new_candidates.length === 0 && /no question/.test(c2.next), JSON.stringify(c2));
+    const c3 = recordCandidates({ root: r.root, work: W, id: d.id, items: [{ key: "YSV-201", summary: "Home row flickers", status: "Open" }, { key: "YSV-610", summary: "Continue Watching shows a title twice", status: "Open" }], now: T0 + 31 * MIN });
+    check("F5 a newly filed duplicate found by the refresh is the only one asked about (existing workflow: link or none)", c3.new_candidates.length === 1 && c3.new_candidates[0].key === "YSV-610" && /only the new/.test(c3.next), JSON.stringify(c3));
+    const pick = linkTicket({ root: r.root, work: W, id: d.id, key: "YSV-610" });
+    check("F5 …the person picks it: linked, nothing created", pick.ok === true && pick.ticket.kind === "linked");
+
+    const e = addDiscovery({ root: r.root, work: W, finding: FINDING(c, { title: "Search: a second defect" }) });
+    recordCandidates({ root: r.root, work: W, id: e.id, items: [], now: T0 });
+    const dr = draftTicket({ root: r.root, work: W, id: e.id, cloudId: "c1", config: CFG, now: T0 + MIN });
+    const linked = linkTicket({ root: r.root, work: W, id: e.id, key: "YSV-700", payloadSha: dr.payload_sha256, cloudId: "c1", config: CFG });
+    check("F6 recording the key of a ticket created from the drafted payload is never blocked by freshness (payload integrity unchanged)", dr.ok === true && linked.ok === true && linked.ticket.kind === "created", JSON.stringify(linked));
+    check("F7 a search stamped in the future is not fresh", (() => { const x = addDiscovery({ root: r.root, work: W, finding: FINDING(c, { title: "Third" }) }); recordCandidates({ root: r.root, work: W, id: x.id, items: [], now: T0 + 60 * MIN }); return draftTicket({ root: r.root, work: W, id: x.id, cloudId: "c1", config: CFG, now: T0 }).code === "DUPLICATE_SEARCH_STALE"; })());
+    // A 0.9.9 record (no searched_at) is stale: refreshed, never assumed fresh.
+    const legacy = addDiscovery({ root: r.root, work: W, finding: FINDING(c, { title: "Legacy" }) });
+    recordCandidates({ root: r.root, work: W, id: legacy.id, items: [] });
+    const path = join(r.root, "docs/bugs/YSV-430/discoveries.json");
+    const rec = JSON.parse(readFileSync(path, "utf-8"));
+    delete rec.discoveries.find((x: any) => x.id === legacy.id).searched_at;
+    const { payloadSha } = await import("../hooks/lib/tracker-write-guard.mjs" as string);
+    rec.seal = payloadSha({ schema: rec.schema, work: rec.work, discoveries: rec.discoveries });
+    writeFileSync(path, JSON.stringify(rec, null, 2));
+    check("F8 a 0.9.9 record without searched_at is stale until refreshed", draftTicket({ root: r.root, work: W, id: legacy.id, cloudId: "c1", config: CFG }).code === "DUPLICATE_SEARCH_STALE");
+  }
 } finally {
   rmSync(TMP, { recursive: true, force: true });
 }

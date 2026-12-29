@@ -107,6 +107,8 @@ import {
   type ResumeVerdict,
 } from "./task-resume.ts";
 import { writeStdout } from "./write-output.ts";
+import { DEFERRED_TO_BLOCK_VERIFICATION, blockOf, blockProblems, breakdownWarnings, parseExecutionBlocks } from "./execution-blocks.ts";
+export { DEFERRED_TO_BLOCK_VERIFICATION };
 import { evidenceRefusal, evidenceScopeProblem, inspectEvidence, summaryProblem } from "./validation-evidence.ts";
 
 /** Highest schema version this helper understands. Pinned by docs/task-state-contract.md. */
@@ -144,7 +146,7 @@ export interface AcceptanceCriterion {
    * verifies it once for the whole cycle. `passed` is the same as `met: true`; `failed` blocks.
    * Feature work never defers a criterion.
    */
-  status?: "passed" | "failed" | typeof DEFERRED_TO_CYCLE_VERIFICATION;
+  status?: "passed" | "failed" | typeof DEFERRED_TO_CYCLE_VERIFICATION | typeof DEFERRED_TO_BLOCK_VERIFICATION;
 }
 
 export const DEFERRED_TO_CYCLE_VERIFICATION = "deferred_to_cycle_verification";
@@ -188,9 +190,11 @@ export function splitAcceptanceCriteria(cell: string): string[] {
  * Whether one recorded criterion lets a task complete: met (and not marked otherwise), or — for
  * bug work only — explicitly deferred to the cycle's consolidated verification and not met.
  */
-export function criterionSettled(c: AcceptanceCriterion, bugWork: boolean): boolean {
+export function criterionSettled(c: AcceptanceCriterion, bugWork: boolean, blockDeferral = false): boolean {
   if (c.met === true) return c.status === undefined || c.status === "passed";
-  return bugWork && c.met === false && c.status === DEFERRED_TO_CYCLE_VERIFICATION;
+  if (bugWork) return c.met === false && c.status === DEFERRED_TO_CYCLE_VERIFICATION;
+  // 0.9.10 (D4): a feature task in a normal or trivial Execution Block defers to the block's verification.
+  return blockDeferral && c.met === false && c.status === DEFERRED_TO_BLOCK_VERIFICATION;
 }
 
 export interface ValidationEntry {
@@ -358,6 +362,11 @@ export interface TaskView {
   blockers: string[];
   /** ENG-003. Null for a record written before execution tracking — never read as an empty run. */
   execution: ExecutionBlock | null;
+  /**
+   * 0.9.10 (D5): the recorded criteria deferred to the task's Execution Block verification. A complete task
+   * with any is `implemented` until its block's verification passes; with none it is `verified`.
+   */
+  deferredCriteria?: string[];
 }
 
 /** A structurally usable execution block, or null. Anything less is treated as absent. */
@@ -503,7 +512,9 @@ export interface WriteResult {
     | "invalid-state"
     | "unparseable"
     | "write-failed"
-    | "invalid-bug-completion";
+    | "invalid-bug-completion"
+    | "deferral-not-allowed"
+    | "invalid-block-completion";
   summary: string;
   detail?: string;
   /** abandon only: task-owned files whose content differs from the run's baseline. Never touched. */
@@ -732,7 +743,18 @@ function strArray(v: unknown): string[] {
 export interface DependencyProblem {
   /** `["T7","T3","T1"]` — requested task first, offending task last. */
   path: string[];
-  reason: "stale" | "removed" | "in-progress" | "missing" | "cycle" | "unproven" | "unreadable";
+  reason: "stale" | "removed" | "in-progress" | "missing" | "cycle" | "unproven" | "unreadable" | "unverified";
+}
+
+/**
+ * 0.9.10 (D6): what the dependency verdict needs to know about Execution Blocks — the block a task is in
+ * (null for a single task) and whether a block's consolidated verification is fresh and passed. Absent,
+ * no block is verified: an `implemented` task (complete, with criteria deferred to its block) satisfies
+ * only a dependent in its own block.
+ */
+export interface BlockContext {
+  blockOf: (task: string) => string | null;
+  verified: (block: string) => boolean;
 }
 
 /**
@@ -807,7 +829,7 @@ export function walkDependencies(
  *   - anything else (unknown, in progress, blocked, failed, stale, removed, missing, a cycle, an
  *     unreadable declaration) is a problem with its exact path.
  */
-export function dependencyVerdict(tasks: Record<string, TaskView>, requested: string): { ok: boolean; problems: Array<DependencyProblem & { detail?: string }>; attested: string[] } {
+export function dependencyVerdict(tasks: Record<string, TaskView>, requested: string, blocks?: BlockContext): { ok: boolean; problems: Array<DependencyProblem & { detail?: string }>; attested: string[] } {
   const attested: string[] = [];
   const problems: Array<DependencyProblem & { detail?: string }> = [];
   for (const p of walkDependencies(tasks, requested)) {
@@ -831,12 +853,47 @@ export function dependencyVerdict(tasks: Record<string, TaskView>, requested: st
     for (const dep of v.dependsOn ?? []) visit(dep, [...path, id]);
   };
   visit(requested, []);
+  // 0.9.10 (D6): an `implemented` dependency (complete, criteria deferred to its block) satisfies only a
+  // dependent in the same block; any other dependent needs it `verified` — its block's verification passed.
+  const edges = new Set<string>();
+  const walk = (id: string, path: string[]): void => {
+    for (const dep of tasks[id]?.dependsOn ?? []) {
+      const key = `${id}>${dep}`;
+      if (edges.has(key)) continue;
+      edges.add(key);
+      const d = tasks[dep];
+      if (d !== undefined && d.state === "complete" && (d.deferredCriteria?.length ?? 0) > 0) {
+        const bd = blocks?.blockOf(dep) ?? null;
+        const same = bd !== null && blocks?.blockOf(id) === bd;
+        if (!same && !(bd !== null && blocks?.verified(bd) === true)) {
+          problems.push({ path: [...path, id, dep], reason: "unverified", detail: `${dep} is implemented, but ${bd ?? "its block"}'s verification has not passed — ${id} is ${blocks?.blockOf(id) ? `in ${blocks.blockOf(id)}` : "in no block"}` });
+        }
+      }
+      walk(dep, [...path, id]);
+    }
+  };
+  walk(requested, []);
   return { ok: problems.length === 0, problems, attested };
 }
 
 /** One line per problem: `T51 → T38 (unproven)`, `T51 (unreadable: "T39..T50" is not …)`. */
 export function describeDependencyProblems(problems: Array<DependencyProblem & { detail?: string }>): string {
   return problems.map((p) => `${p.path.join(" → ")} (${p.reason}${p.detail ? `: ${p.detail}` : ""})`).join("; ");
+}
+
+/**
+ * 0.9.10 (D2): the breakdown's Execution Blocks, as planning approval checks them — the section's own
+ * problems, unknown or repeated tasks, missing rationale or scenario, an unknown risk, blocks waiting on
+ * each other. Empty when the breakdown has no blocks (the pre-0.9.10 shape) or they are sound.
+ */
+export function breakdownBlockProblems(markdown: string): string[] {
+  const rows = parseBreakdown(taskRowsText(markdown));
+  return blockProblems(parseExecutionBlocks(markdown), rows);
+}
+
+/** 0.9.10: review signals for the planning presentation (BREAKDOWN_LARGE_UNGROUPED); never a refusal. */
+export function breakdownBlockWarnings(markdown: string): Array<{ code: string; message: string }> {
+  return breakdownWarnings(parseExecutionBlocks(markdown), Object.keys(parseBreakdown(taskRowsText(markdown))));
 }
 
 /**
@@ -1007,6 +1064,7 @@ export function readTaskState(
       platform: typeof raw.platform === "string" ? raw.platform : null,
       blockers: strArray(raw.blockers),
       execution: readExecution(raw.execution),
+      deferredCriteria: (Array.isArray(raw.acceptanceCriteria) ? raw.acceptanceCriteria : []).filter((c: any) => isRecord(c) && c.status === DEFERRED_TO_BLOCK_VERIFICATION).map((c: any) => String(c.criterion ?? "").trim()),
     };
   }
 
@@ -1231,8 +1289,8 @@ export function developerTestingProblem(payload: WritePayload): string | null {
  * `complete` record can only exist after section 10 verification succeeded, so the
  * helper refuses rather than trusting the caller.
  */
-export function verificationSatisfied(payload: WritePayload, bugWork = false): boolean {
-  return verificationProblems(payload, bugWork).length === 0;
+export function verificationSatisfied(payload: WritePayload, bugWork = false, blockDeferral = false): boolean {
+  return verificationProblems(payload, bugWork, blockDeferral).length === 0;
 }
 
 /**
@@ -1240,16 +1298,16 @@ export function verificationSatisfied(payload: WritePayload, bugWork = false): b
  * `complete` says what is missing instead of restating the whole rule. `verificationSatisfied`
  * is exactly "this list is empty": the rule itself lives only here.
  */
-export function verificationProblems(payload: WritePayload, bugWork = false): string[] {
+export function verificationProblems(payload: WritePayload, bugWork = false, blockDeferral = false): string[] {
   const problems: string[] = [];
   const ac = payload.acceptanceCriteria ?? [];
   const val = payload.validation ?? [];
   if (ac.length === 0) problems.push("no acceptance criterion is recorded (acceptanceCriteria is empty)");
-  const unsettled = ac.filter((c) => !criterionSettled(c, bugWork));
+  const unsettled = ac.filter((c) => !criterionSettled(c, bugWork, blockDeferral));
   if (unsettled.length > 0) {
     const label = (c: AcceptanceCriterion) => `"${String(c.criterion ?? "").trim() || "(unnamed)"}"`;
     problems.push(
-      `${unsettled.length === 1 ? "an acceptance criterion is" : `${unsettled.length} acceptance criteria are`} not ${bugWork ? "met or deferred to the fix cycle's verification" : "met"}: ${unsettled.map(label).join(", ")}`,
+      `${unsettled.length === 1 ? "an acceptance criterion is" : `${unsettled.length} acceptance criteria are`} not ${bugWork ? "met or deferred to the fix cycle's verification" : blockDeferral ? "met or deferred to the Execution Block's verification" : "met"}: ${unsettled.map(label).join(", ")}`,
     );
   }
   if (val.length === 0) problems.push("no validation entry is recorded (validation is empty)");
@@ -1329,6 +1387,16 @@ export function bugCompletionProblem(payload: WritePayload, row: Record<string, 
   return null;
 }
 
+/** 0.9.10: a block task's row criteria, verbatim, each settled (met, or deferred where the block allows it). */
+export function blockCompletionProblem(payload: WritePayload, row: Record<string, string> | null, block: string, blockDeferral: boolean): string | null {
+  if (row === null) return `Refused: the task's row could not be read from the Task Breakdown (--breakdown).`;
+  const criteria = splitAcceptanceCriteria(row["acceptance criteria"] ?? "");
+  const recorded = new Map((payload.acceptanceCriteria ?? []).map((c) => [String(c.criterion ?? "").trim(), c]));
+  const missing = criteria.filter((c) => { const r = recorded.get(c); return r === undefined || !criterionSettled(r, false, blockDeferral); });
+  if (missing.length === 0) return null;
+  return `Refused: a task of Execution Block ${block} records its row's acceptance criteria verbatim, each met${blockDeferral ? ` or deferred to ${block}'s verification ("${DEFERRED_TO_BLOCK_VERIFICATION}")` : ""} — missing, unmet or rewritten: ${missing.map((c) => `"${c}"`).join(", ")}. The row's criteria, as the plugin splits them (record each one verbatim): ${criteria.map((c, i) => `${i + 1}. "${c}"`).join("; ")}.`;
+}
+
 /**
  * ENG-003. How an `in-progress` write relates to a run already on record:
  *
@@ -1389,7 +1457,27 @@ export function writeTaskState(
     };
   }
 
-  const verification = nextState === "complete" ? verificationProblems(payload, isBugWork(feature)) : [];
+  // 0.9.10 (D4): a feature task in a normal or trivial Execution Block may defer a criterion only a person
+  // can verify to the block's one verification; a high-risk block, a single task and every other status never.
+  // A breakdown without an Execution Blocks section keeps the pre-0.9.10 behaviour exactly (no deferral at all).
+  const parsedBlocks = nextState === "complete" && !isBugWork(feature) && breakdownPath !== undefined && existsSync(breakdownPath)
+    ? parseExecutionBlocks(readFileSync(breakdownPath, "utf-8"))
+    : null;
+  const featureBlock = parsedBlocks === null ? null : blockOf(parsedBlocks, taskId);
+  const blockDeferral = featureBlock !== null && (featureBlock.risk === "normal" || featureBlock.risk === "trivial");
+  if (parsedBlocks?.present === true) {
+    const deferred = (payload.acceptanceCriteria ?? []).filter((c) => c?.status === DEFERRED_TO_BLOCK_VERIFICATION || c?.status === DEFERRED_TO_CYCLE_VERIFICATION);
+    if (deferred.length > 0 && (!blockDeferral || deferred.some((c) => c.status === DEFERRED_TO_CYCLE_VERIFICATION))) {
+      const why = deferred.some((c) => c.status === DEFERRED_TO_CYCLE_VERIFICATION)
+        ? `"${DEFERRED_TO_CYCLE_VERIFICATION}" is bug work's status — a feature task in a normal or trivial Execution Block uses "${DEFERRED_TO_BLOCK_VERIFICATION}"`
+        : featureBlock === null
+          ? `${taskId} is in no Execution Block, so nothing is deferred: its criteria are met inside the task`
+          : `${taskId} is in ${featureBlock.id}, a ${featureBlock.risk ?? "unknown"}-risk block — its functional criteria are checked inside the task, early, never deferred`;
+      return refuse(path, taskId, "deferral-not-allowed", `Refused: ${why} (deferred: ${deferred.map((c) => `"${String(c.criterion ?? "").trim()}"`).join(", ")}). Check them now and record them met, or record \`blocked\`.`);
+    }
+  }
+
+  const verification = nextState === "complete" ? verificationProblems(payload, isBugWork(feature), blockDeferral) : [];
   if (verification.length > 0) {
     return {
       status: "refused",
@@ -1417,6 +1505,13 @@ export function writeTaskState(
     const text = breakdownPath !== undefined && existsSync(breakdownPath) ? readFileSync(breakdownPath, "utf-8") : "";
     const problem = bugCompletionProblem(payload, rowCells(text, taskId));
     if (problem !== null) return refuse(path, taskId, "invalid-bug-completion", problem);
+  }
+
+  // 0.9.10 (D4, 100% AC coverage): a block task records its row's acceptance criteria verbatim, each met or
+  // (in a normal or trivial block) deferred — what the block's verification lists is exactly the row's text.
+  if (featureBlock !== null) {
+    const problem = blockCompletionProblem(payload, rowCells(readFileSync(breakdownPath as string, "utf-8"), taskId), featureBlock.id, blockDeferral);
+    if (problem !== null) return refuse(path, taskId, "invalid-block-completion", problem);
   }
 
   const loaded = loadForWrite(path, feature, taskId);

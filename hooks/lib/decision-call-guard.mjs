@@ -45,7 +45,7 @@ const WHAT = {
   "edit-approval approve": "Approve the fix cycle (code edits inside its scope)",
   "edit-approval expand": "Add one file to the approved scope",
   "bug-transition apply": "Apply a bug lifecycle decision",
-  "bug-verification record": "Record the fix cycle's verification results",
+  "bug-verification record": "Record the verification results (a bug's fix cycle, or a feature's Execution Block)",
   "qa-handoff-gate approve": "Hand the bug fix to QA (ready for PR)",
   "lifecycle-lock recover": "Recover a stuck lifecycle lock",
   "feature-questions answer": "Record the answer(s) to the feature's open questions",

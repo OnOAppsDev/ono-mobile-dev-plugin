@@ -30,6 +30,8 @@ import { planningSet, planningSetRequest, planningStep } from "./feature-plannin
 import { fingerprintBody } from "./migrate-planning-doc.ts";
 import { matchesSomeLineEndingForm } from "./line-endings.ts";
 import { dependencyVerdict, describeDependencyProblems, readTaskState } from "./task-state.ts";
+import { blockContext, blockWorkId } from "./block-verification.ts";
+import { parseExecutionBlocks } from "./execution-blocks.ts";
 import { nextCommand, type NextCommand } from "./next-command.ts";
 import { resolveFeatureDocs, type FeatureDoc, type ResolvedFeatureDocs } from "./feature-docs.ts";
 import { approvalRequest, type ApprovalRequest, type FeatureApprovalKind } from "./feature-approval.ts";
@@ -49,6 +51,7 @@ export type Stage =
   | "upstream-stale"
   | "implementation"
   | "dependencies-blocked"
+  | "block-verification-required"
   | "review-required"
   | "review-blocking"
   | "pre-pr-required"
@@ -125,16 +128,36 @@ export function featureStatus(req: { root: string; feature: string; doc?: string
   const ids = Object.keys(state.tasks);
   const done = (id: string) => state.tasks[id]?.deterministicProof === true;
   const unfinished = ids.filter((id) => !done(id));
-  const tasks = ids.map((id) => ({ id, state: state.tasks[id].state, complete: done(id) }));
+  // 0.9.10 (D5): derived status — a complete task with criteria deferred to its Execution Block is
+  // `implemented` until the block's verification passes, then `verified`. Nothing new is stored.
+  const tbText = r.tb.buf.toString("utf-8");
+  const parsedBlocks = parseExecutionBlocks(tbText);
+  const ctx = blockContext(r.root, f, tbText);
+  const verifiedOf = (id: string) => {
+    if (!done(id)) return false;
+    const b = ctx.blockOf(id);
+    return b === null ? true : ctx.verified(b);
+  };
+  const tasks = ids.map((id) => ({ id, state: state.tasks[id].state, complete: done(id), ...(ctx.blockOf(id) ? { block: ctx.blockOf(id), verified: verifiedOf(id) } : {}) }));
+  const blockSummary = parsedBlocks.present ? { execution_blocks: parsedBlocks.blocks.map((b) => ({ id: b.id, tasks: b.tasks, risk: b.risk, implemented: b.tasks.every(done), verified: b.tasks.every(done) && ctx.verified(b.id) })) } : {};
+  // 0.9.10 (D8): a block whose tasks are all complete is verified next, once — before more work builds on it.
+  const toVerify = parsedBlocks.blocks.find((b) => b.tasks.length > 0 && b.tasks.every(done) && !ctx.verified(b.id));
+  if (toVerify !== undefined) {
+    return out("block-verification-required", {
+      tasks, ...blockSummary, block: toVerify.id,
+      next_command: nextCommand("verify-block", blockWorkId(f, toVerify.id)),
+      message: `${toVerify.id} (${toVerify.tasks.join(", ")}) is implemented. Next: its one consolidated verification (${toVerify.risk} risk).`,
+    });
+  }
   if (unfinished.length > 0) {
     // 0.9.9 (dependency integrity): the same deterministic verdict as the task gate — the transitive
     // closure, every declared dependency (ranges expanded, an unreadable part a stop, never dropped).
-    const verdicts = new Map(unfinished.map((id) => [id, dependencyVerdict(state.tasks, id)]));
+    const verdicts = new Map(unfinished.map((id) => [id, dependencyVerdict(state.tasks, id, ctx)]));
     const runnable = unfinished.find((id) => verdicts.get(id)!.ok);
     if (runnable === undefined) {
       const invalid = unfinished.flatMap((id) => verdicts.get(id)!.problems.filter((p) => (p.reason === "unreadable" || p.reason === "missing" || p.reason === "cycle" || p.reason === "removed") && p.path.length > 1 || p.reason === "unreadable"));
       return out("dependencies-blocked", {
-        tasks,
+        tasks, ...blockSummary,
         ...(invalid.length ? { dependency_problems: invalid, next_command: nextCommand("dev-feature-start", f) } : {}),
         message: invalid.length
           ? `Tasks ${unfinished.join(", ")} can't start: the Task Breakdown's dependency declarations are invalid — ${describeDependencyProblems(invalid)}. Next: correct the depends-on cells (task ids, or a range such as T39–T50) and approve the planning again.`
@@ -143,7 +166,13 @@ export function featureStatus(req: { root: string; feature: string; doc?: string
     }
     const s = state.tasks[runnable].state;
     const verb = s === "in-progress" ? "resume" : s === "blocked" || s === "failed" ? "retry" : "implement";
-    return out("implementation", { tasks, next_task: runnable, next_command: nextCommand("implement-task", `${f} ${runnable}`), message: `Next: ${verb} ${runnable} (${ids.length - unfinished.length}/${ids.length} tasks complete).` });
+    // 0.9.10 (D3): a task in an Execution Block runs in its block's one run — every remaining task of the block, in dependency order.
+    const inBlock = ctx.blockOf(runnable);
+    if (inBlock !== null) {
+      const left = parsedBlocks.blocks.find((b) => b.id === inBlock)!.tasks.filter((t) => !done(t));
+      return out("implementation", { tasks, ...blockSummary, next_task: runnable, next_block: inBlock, next_command: nextCommand("implement-task", `${f} ${inBlock}`), message: `Next: ${verb} ${inBlock} — ${left.join(", ")} in one run (${ids.length - unfinished.length}/${ids.length} tasks complete).` });
+    }
+    return out("implementation", { tasks, ...blockSummary, next_task: runnable, next_command: nextCommand("implement-task", `${f} ${runnable}`), message: `Next: ${verb} ${runnable} (${ids.length - unfinished.length}/${ids.length} tasks complete).` });
   }
 
   // 6. Internal review, bound to the intended pull request's scope.

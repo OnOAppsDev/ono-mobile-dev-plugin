@@ -23,7 +23,8 @@ import { FEATURE_SLUG, withFeatureLock } from "./lifecycle-lock.ts";
 import { readFrontmatter } from "./task-resume.ts";
 import { existsSync, readFileSync, realpathSync } from "fs";
 import { relative, resolve, sep } from "path";
-import { breakdownDependencyProblems } from "./task-state.ts";
+import { breakdownBlockProblems, breakdownBlockWarnings, breakdownDependencyProblems } from "./task-state.ts";
+import { parseExecutionBlocks } from "./execution-blocks.ts";
 
 export type PlanningStep =
   | { state: "analysis-missing" }
@@ -115,6 +116,12 @@ export function planningSetRequest(set: PlanningSet): Record<string, any> {
   const documents = set.pending.flatMap((p) => p.request.documents);
   const names = set.pending.map((p) => NAMES[p.kind]).join(", the ");
   const questions = set.pending.flatMap((p) => p.request.questions ?? []);
+  // 0.9.10 (D2): the blocks are presented with the plan, inside the same one decision; the size signal is advisory.
+  const tbText = set.pending[set.pending.length - 1].doc.buf.toString("utf-8");
+  const blocks = parseExecutionBlocks(tbText).blocks;
+  const warnings = breakdownBlockWarnings(tbText);
+  const blockNote = blocks.length ? ` Its Execution Blocks — ${blocks.map((b) => `${b.id} (${b.tasks.join(", ")}; ${b.risk ?? "?"} risk)`).join(", ")} — are each implemented in one run and verified once, together; high-risk blocks are checked inside each task.` : "";
+  const warnNote = warnings.length ? ` Note: ${warnings.map((w) => w.message).join(" ")}.` : "";
   return {
     kind: "feature-planning",
     feature: set.feature,
@@ -122,12 +129,14 @@ export function planningSetRequest(set: PlanningSet): Record<string, any> {
     approval_status: "draft",
     approval_fingerprint: set.fingerprint,
     documents,
-    question: `The planning for "${set.feature}" is ready for your review — the ${names}: ${documents.map((d) => d.path).join(", ")}. Do you approve them, as they stand, as one decision? It also authorises implementing every task in the plan, with code edits inside each task's files allowed without asking again.`,
+    question: `The planning for "${set.feature}" is ready for your review — the ${names}: ${documents.map((d) => d.path).join(", ")}. Do you approve them, as they stand, as one decision? It also authorises implementing every task in the plan, with code edits inside each task's files allowed without asking again.${blockNote}${warnNote}`,
     answer: "Approve",
     command: /["$`\\\r\n%!]/.test(WORK_APPROVAL_SCRIPT + tb) ? null : `node --no-warnings "${WORK_APPROVAL_SCRIPT}" approve "${tb}" --kind feature-planning --by "<your name>" --fingerprint ${set.fingerprint}`,
     questions,
     questions_gate: { ok: true, file: null, reasons: [] },
     consistency: { ok: true },
+    ...(blocks.length ? { execution_blocks: blocks.map((b) => ({ id: b.id, tasks: b.tasks, risk: b.risk })) } : {}),
+    ...(warnings.length ? { warnings } : {}),
   };
 }
 
@@ -155,6 +164,8 @@ export function approvePlanningSet(path: string, options: { by?: string; fingerp
     // 0.9.9 (dependency integrity): checked before any member is approved, so a refusal approves nothing.
     const dp = breakdownDependencyProblems(readFileSync(docs.tb.abs, "utf-8"));
     if (dp.length) return refuse("TASK_DEPENDENCY_INVALID", `${docs.tb.rel}: the depends-on declarations are invalid — ${dp.join("; ")}. Use task ids, or a range such as T39–T50; nothing was approved`, { dependency_problems: dp });
+    const bp = breakdownBlockProblems(readFileSync(docs.tb.abs, "utf-8"));
+    if (bp.length) return refuse("EXECUTION_BLOCKS_INVALID", `${docs.tb.rel}: the Execution Blocks are invalid — ${bp.join("; ")}; nothing was approved`, { block_problems: bp });
     if (options.fingerprint !== set.fingerprint) return refuse("FINGERPRINT_MISMATCH", `the planning documents are not the content that was presented: their fingerprint is ${set.fingerprint}, not ${options.fingerprint ?? "(none)"} — present them again and ask again; nothing was approved`, { approval_fingerprint: set.fingerprint });
     const approved: string[] = [];
     for (const p of set.pending) {
@@ -163,7 +174,8 @@ export function approvePlanningSet(path: string, options: { by?: string; fingerp
       if (one.ok !== true) return { ...refuse(String(one.code ?? one.outcome ?? "REFUSED"), `${one.reason ?? "refused"} — ${approved.length ? `approved before the refusal: ${approved.join(", ")}` : "nothing was approved"}`), approved };
       approved.push(p.doc.rel);
     }
-    return { ok: true, outcome: "PLANNING_APPROVED", feature: slug, approval_fingerprint: set.fingerprint, approved, approved_by: options.by };
+    const warnings = breakdownBlockWarnings(readFileSync(docs.tb.abs, "utf-8"));
+    return { ok: true, outcome: "PLANNING_APPROVED", feature: slug, approval_fingerprint: set.fingerprint, approved, approved_by: options.by, ...(warnings.length ? { warnings } : {}) };
   });
   return r as Record<string, any>;
 }

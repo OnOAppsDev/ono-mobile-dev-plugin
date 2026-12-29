@@ -303,7 +303,7 @@ try {
     check("E2 feature-questions.ts gate points a task boundary to that check (never a partial verdict)", q.ok === false && q.code === "STAGE_TASK", JSON.stringify(q));
   }
   {
-    check("E3 the planning-complete stages are exactly the flow's post-approval stages", JSON.stringify([...PLANNING_COMPLETE].sort()) === JSON.stringify(["dependencies-blocked", "implementation", "pre-pr-required", "ready-for-pr", "review-blocking", "review-required"]));
+    check("E3 the planning-complete stages are exactly the flow's post-approval stages", JSON.stringify([...PLANNING_COMPLETE].sort()) === JSON.stringify(["block-verification-required", "dependencies-blocked", "implementation", "pre-pr-required", "ready-for-pr", "review-blocking", "review-required"]));
     const src = readFileSync(join(HERE, "feature-task-gate.ts"), "utf-8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
     check("E4 the gate never reads a document's status field, and never writes", !/\.status\s*===\s*"approved"|fm\.status|writeFileSync|writeAtomic/.test(src));
     const hook = readFileSync(join(REPO_ROOT, "hooks/require-approval-before-code.sh"), "utf-8");

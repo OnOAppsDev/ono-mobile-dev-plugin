@@ -1,6 +1,6 @@
 ---
 description: Implement a single approved task from a feature's task breakdown, or from a bug's approved Bug Work Plan (bug:<bug_key>).
-argument-hint: [feature | bug:<bug_key>] [task-id] [--restart | --abandon] [--qa-repo=<path> | --report=<path>]
+argument-hint: [feature | bug:<bug_key>] [task-id | B<n>] [--restart | --abandon] [--qa-repo=<path> | --report=<path>]
 ---
 
 **Node.js preflight — first, before any plugin script.** Run `node "${CLAUDE_PLUGIN_ROOT}/scripts/node-preflight.mjs"`. If it exits non-zero, stop: show the developer its `message` verbatim and run nothing else — this command's helper scripts cannot run on that Node.js (README § Requirements).
@@ -19,7 +19,23 @@ Parse `$ARGUMENTS` as `[feature] [task-id]` (e.g. `biometric-login T3`).
 - A **feature identifier is required** to disambiguate — task ids are not globally unique (every feature's breakdown starts at `T1`).
 - If the task id is missing, or the feature is missing/ambiguous, or the pair cannot identify exactly one task, **stop and ask the user for `[feature] [task-id]`.** Do not guess.
 - An optional **lifecycle flag** may follow: `--restart` (discard the active run and start a new attempt) or `--abandon` (end the active run as `failed`). Without one, an interrupted run is **resumed automatically** when §6 verifies it — the developer is never asked to choose. Both flags act only on an `in-progress` task; see §6.
+- **An Execution Block (0.9.10).** `<feature> B<n>` (e.g. `iris-dai B2`) names an Execution Block of the feature's approved breakdown: follow §1b — its tasks run in this one run, one at a time.
 - **Work type.** No `bug:` prefix means feature work, exactly as before: every section below applies unchanged. `bug:<bug_key>` (e.g. `bug:BUG-43 T1`) means bug work: follow §1a, which says what replaces §3–§5a for it. Bug work is only ever the explicit `bug:` prefix — it is never inferred from a feature or task name.
+
+## 1b. Execution Block runs (`<feature> B<n>`, 0.9.10)
+
+A block is a set of approved tasks that share components and one verification scenario (`docs/planning-doc-contract.md` § *Execution Blocks*). It runs in **this one invocation**: these instructions are loaded once, and each task of the block goes through §2–§10 exactly as a single task does — its own gates, its own `in-progress` and `complete` records, its own acceptance criteria and its own developer tests. Nothing about a task's checks is skipped; what is saved is the repeated orchestration between tasks.
+
+1. Resolve `TARGET_ROOT` and the breakdown (§2–§4) once, then read the block, read-only:
+
+   ```
+   node --no-warnings "${CLAUDE_PLUGIN_ROOT}/scripts/execution-blocks.ts" order --breakdown "<absolute Task Breakdown path>" --block B<n>
+   ```
+
+   `order` is the block's tasks in dependency order; `risk` and `defers` say how manual criteria are handled (step 3). `BLOCK_UNKNOWN` → stop and list `blocks`.
+2. Take the first task of `order` that is not complete, and run §5–§10 for it. §5–§5b (approval, consistency, accessibility) are decided once per run and re-checked per task only where their helper is per task (the task gate and §6 run for every task). When the task is recorded `complete`, run `feature-flow.ts status` (as §10 says). If its `next_block` is still `B<n>`, continue at once with its `next_task` — no question, no new invocation. Otherwise the block is done or stopped: follow `next_command` exactly as §10 does (`block-verification-required` → `/verify-block feature:<feature>/B<n>`).
+3. **Manual criteria.** In a `normal` or `trivial` block (`defers: true`), a criterion only a person can verify (a visual check against the design, a device-only behaviour) is recorded `{ "criterion", "met": false, "status": "deferred_to_block_verification" }`: the block's one verification checks it. Everything automated still runs in the task, and a failing automated check still blocks it. In a `high` block (`defers: false`) nothing is deferred: each criterion is verified inside its task, early, as for a single task. A block task records its row's acceptance criteria **verbatim** (`invalid-block-completion` otherwise).
+4. A refusal, a blocker or a failure stops the block at that task, exactly as it stops a single task (§7c, §10). Rerunning `/implement-task <feature> B<n>` resumes it: completed tasks are skipped and an interrupted run is resumed by §6.
 
 ## 1a. Bug work (`bug:<bug_key>`)
 
@@ -489,7 +505,7 @@ Pass the actual document **paths**, preserving the source-of-truth hierarchy —
 
 ## 9. Scope: exactly one task
 
-Implement only the selected task. Do **not** auto-continue to the next task, implement dependency tasks, expand the task, change approved API contracts/business rules, edit the DD/plan silently, or resolve blockers. If the task cannot be completed within its approved scope, **stop, report the conflict, and recommend a new task or a DD amendment** rather than absorbing the extra work.
+Implement only the selected task — or, in a block run (§1b), the block's tasks one at a time, each within its own scope. Do **not** auto-continue to a task outside the block, implement dependency tasks, expand the task, change approved API contracts/business rules, edit the DD/plan silently, or resolve blockers. If the task cannot be completed within its approved scope, **stop, report the conflict, and recommend a new task or a DD amendment** rather than absorbing the extra work.
 
 ## 10. Completion handling (report; do not mutate status)
 
@@ -521,7 +537,7 @@ After the platform skill finishes, require its structured completion report and 
     --payload '{"platform":"…","filesChanged":[…],"standardIds":[…],"validation":[{"command":"…","result":"pass"}],"acceptanceCriteria":[{"criterion":"…","met":true}],"developerTesting":{…},"deviations":[],"blockers":[]}'
   ```
 
-  **A terminal `complete` may only be written after the verification above succeeds.** The helper enforces this structurally: it refuses `complete` unless every acceptance criterion is recorded and met and at least one validation entry is present, returning `refused: complete-without-verification`. If it refuses, report that verbatim and record `failed` instead.
+  **A terminal `complete` may only be written after the verification above succeeds.** The helper enforces this structurally: it refuses `complete` unless every acceptance criterion is recorded and met (or, in a normal or trivial Execution Block, deferred to the block's verification — §1b) and at least one validation entry is present, returning `refused: complete-without-verification`. If it refuses, report that verbatim and record `failed` instead.
 
   **Every validation the report cites must still hold.** On a resumed run, a result carried forward is valid only while its covered files and planning basis are unchanged; anything in `validations.rerun` must have been re-run and checkpointed. A validation whose evidence file changed, was deleted or no longer resolves safely is in `validations.rerun` with that exact reason; legacy evidence that was never content-bound appears in `validations.warnings` and is credited as no evidence. The helper refuses `complete` citing a recorded validation that no longer holds (`refused: complete-with-stale-validation`) — re-run it rather than restating the old result.
 

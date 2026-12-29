@@ -21,12 +21,16 @@
  *                 - unclassified: no central-branch check yet — never pre_existing.
  *               The expected result follows intake's rule (0.9.9): its basis is stated, never invented.
  *   candidates  the duplicate search's result: at most 3 tickets (key, summary, status, assignee) found by
- *               a Jira search, or none. Required before a ticket is drafted.
+ *               a Jira search, or none. Required before a ticket is drafted. 0.9.10 (D12): stamped with
+ *               `searched_at`, and the result names the candidates that are new since the person last
+ *               declined the shown ones — only those are asked about.
  *   draft       the createJiraIssue payload in the QA plugin's bug-writing standard (report-bug.md:
  *               numbered steps, visible screen titles, quoted labels, expected and actual, severity,
  *               surfaces, build, evidence), and its sha256. Only for a project authorised in
  *               .platform-guardian.json (D7). Nothing is sent from here: the tracker guard asks once,
- *               with the full payload.
+ *               with the full payload. 0.9.10 (D12): refused (DUPLICATE_SEARCH_STALE) unless the duplicate
+ *               search was refreshed within the last 15 minutes, so a ticket is never created on an old search;
+ *               the candidates it was drafted past are recorded as declined.
  *   link        records the ticket:
  *                 - an existing duplicate the person picked (one of the candidates); or
  *                 - the ticket created from exactly the drafted payload (--payload-sha must match).
@@ -74,6 +78,10 @@ type Discovery = {
   central: { branch: string; commit: string; reproduced: boolean; steps: string[] } | null;
   classification: "pre_existing" | "regression" | "unclassified";
   candidates: Array<{ key: string; summary: string; status: string; assignee: string | null }> | null;
+  /** 0.9.10 (D12): when the candidates were last searched (ISO 8601); absent on a 0.9.9 record, which is stale. */
+  searched_at?: string | null;
+  /** 0.9.10 (D12): candidate keys the person was shown and declined (recorded when the ticket is drafted). */
+  declined?: string[];
   ticket: { kind: "linked" | "created"; key: string; payload_sha256: string | null } | null;
 };
 type Record_ = { schema: number; work: string; discoveries: Discovery[]; seal?: string };
@@ -170,7 +178,10 @@ export function addDiscovery(o: { root: string; work: string; finding: Record<st
   };
 }
 
-export function recordCandidates(o: { root: string; work: string; id: string; items: unknown }): Record<string, any> {
+/** 0.9.10 (D12): how recent the duplicate search must be when a ticket is drafted. */
+export const DUPLICATE_SEARCH_FRESH_MS = 15 * 60 * 1000;
+
+export function recordCandidates(o: { root: string; work: string; id: string; items: unknown; now?: number }): Record<string, any> {
   const root = realpathSync(o.root);
   const l = load(root, o.work);
   if ("error" in l) return refuse(l.error, l.reason);
@@ -181,13 +192,20 @@ export function recordCandidates(o: { root: string; work: string; id: string; it
   const items = (o.items as any[]).map((c) => ({ key: one(c?.key), summary: one(c?.summary).slice(0, 200), status: one(c?.status), assignee: c?.assignee ? one(c.assignee) : null }));
   if (items.some((c) => !JIRA_KEY.test(c.key) || !c.summary)) return refuse("CANDIDATES_INVALID", "each candidate has a Jira key and its summary");
   d.candidates = items;
+  d.searched_at = new Date(o.now ?? Date.now()).toISOString();
+  const declined = d.declined ?? [];
+  const fresh = items.filter((c) => !declined.includes(c.key));
   const err = save(root, l.rel, l.rec);
   if (err) return refuse("WRITE_FAILED", err);
-  return { ok: true, outcome: "CANDIDATES_RECORDED", id: d.id, candidates: items, next: items.length ? "show them; the person picks one (link --key) or none (draft)" : "none found: draft the ticket" };
+  const next = !items.length ? "none found: draft the ticket"
+    : !fresh.length ? "every candidate was already shown and declined: draft the ticket — no question"
+    : declined.length ? "show only the new candidate(s); the person picks one (link --key) or none (draft)"
+    : "show them; the person picks one (link --key) or none (draft)";
+  return { ok: true, outcome: "CANDIDATES_RECORDED", id: d.id, candidates: items, new_candidates: fresh, declined, searched_at: d.searched_at, next };
 }
 
 /** The createJiraIssue payload for a discovery, in the QA plugin's bug-writing standard. */
-export function draftTicket(o: { root: string; work: string; id: string; issueType?: string; cloudId?: string; config?: any }): Record<string, any> {
+export function draftTicket(o: { root: string; work: string; id: string; issueType?: string; cloudId?: string; config?: any; now?: number; rederive?: boolean }): Record<string, any> {
   const root = realpathSync(o.root);
   const l = load(root, o.work);
   if ("error" in l) return refuse(l.error, l.reason);
@@ -195,6 +213,15 @@ export function draftTicket(o: { root: string; work: string; id: string; issueTy
   if (!d) return refuse("DISCOVERY_UNKNOWN", `${o.id} is not a discovery of ${o.work}`);
   if (d.classification !== "pre_existing") return refuse("NOT_PRE_EXISTING", d.classification === "regression" ? "a regression is fixed in this work, not ticketed" : "it was not reproduced on the central branch — check it there first");
   if (d.candidates === null) return refuse("DUPLICATE_SEARCH_REQUIRED", "search Jira for duplicates first and record the result (discoveries.ts candidates — [] when none)");
+  // 0.9.10 (D12): a ticket is drafted only on a fresh search — never on one made before others could file it.
+  // Re-deriving the payload of a ticket already created (link --payload-sha) is not a new draft.
+  if (o.rederive !== true) {
+    const at = d.searched_at ? Date.parse(d.searched_at) : NaN;
+    const now = o.now ?? Date.now();
+    if (!Number.isFinite(at) || now - at > DUPLICATE_SEARCH_FRESH_MS || at - now > 60 * 1000) {
+      return refuse("DUPLICATE_SEARCH_STALE", `${d.id}'s duplicate search ${d.searched_at ? `is from ${d.searched_at}` : "has no time recorded (a 0.9.9 record)"} — search Jira again and record the result (discoveries.ts candidates) right before drafting; only candidates not already declined are asked about`);
+    }
+  }
   const cfg = o.config === undefined ? jiraConfig(root) : o.config;
   const projects = Object.keys(cfg?.projects ?? {});
   const workKey = o.work.split(":")[1];
@@ -219,6 +246,15 @@ export function draftTicket(o: { root: string; work: string; id: string; issueTy
   // `issueType` (it rejects unknown keys), so the drafted payload is exactly what can be sent — and its sha what is linked.
   if (!CLOUD_ID.test(o.cloudId ?? "")) return refuse("CLOUD_ID_REQUIRED", "--cloud-id is required: the Atlassian connector's createJiraIssue needs the site's cloudId (getAccessibleAtlassianResources, read once), and the drafted payload must be exactly what is sent");
   const input = { cloudId: o.cloudId, projectKey: project, issueType: o.issueType ?? "Bug", summary: f.title, description };
+  if (o.rederive !== true) {
+    // The candidates shown with this search were passed over for a new ticket: a later refresh asks only about new ones.
+    const keys = [...new Set([...(d.declined ?? []), ...d.candidates.map((c) => c.key)])];
+    if (keys.join(",") !== (d.declined ?? []).join(",")) {
+      d.declined = keys;
+      const err = save(root, l.rel, l.rec);
+      if (err) return refuse("WRITE_FAILED", err);
+    }
+  }
   return { ok: true, outcome: "DRAFTED", id: d.id, tool: "createJiraIssue", input, payload_sha256: payloadSha(input), standard: "QA plugin commands/report-bug.md (bug-writing rules): visible screen titles, the full navigation path, quoted labels, numbered steps, expected and actual" };
 }
 
@@ -231,7 +267,7 @@ export function linkTicket(o: { root: string; work: string; id: string; key: str
   if (!JIRA_KEY.test(o.key ?? "")) return refuse("KEY_INVALID", "--key is the Jira key");
   let ticket: Discovery["ticket"];
   if (o.payloadSha !== undefined) {
-    const dr = draftTicket(o);
+    const dr = draftTicket({ ...o, rederive: true });
     if (dr.ok !== true) return dr;
     if (o.key.split("-")[0] !== dr.input.projectKey) return refuse("KEY_PROJECT_MISMATCH", `${o.key} is not in ${dr.input.projectKey}, the project the drafted ticket was created in`);
     if (dr.payload_sha256 !== o.payloadSha) return refuse("PAYLOAD_MISMATCH", `the ticket was created from another payload (${o.payloadSha}), not the drafted one (${dr.payload_sha256}) — nothing was recorded`);

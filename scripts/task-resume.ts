@@ -21,6 +21,7 @@
  * the single definition of where frontmatter ends.
  */
 
+import { withoutBlocksSection } from "./execution-blocks.ts";
 import { readFileSync, readdirSync, realpathSync } from "fs";
 import { join, isAbsolute, relative, resolve, sep } from "path";
 import { createHash } from "crypto";
@@ -368,7 +369,9 @@ export function isBugPlan(fm: Frontmatter | null | undefined): boolean {
 export function taskRowsText(markdownIn: string, planType?: "bug"): string {
   // 0.9.6 (scope integrity): a caller that already holds a validated Bug Work Plan passes "bug", so the
   // plan type is the validator's and is never re-decided from a second frontmatter parse of other bytes.
-  if (planType !== "bug" && !isBugPlan(readFrontmatter(Buffer.from(markdownIn, "utf-8")))) return markdownIn;
+  // 0.9.10 (D1): a feature breakdown is read whole, except its Execution Blocks section — block rows (B1 …)
+  // are never task rows. A breakdown without the section reads exactly as before.
+  if (planType !== "bug" && !isBugPlan(readFrontmatter(Buffer.from(markdownIn, "utf-8")))) return withoutBlocksSection(markdownIn);
   // DEV-46: the sections are found in the plan's LF form, so a plan checked out with CRLF has the same
   // rows (a row's fingerprint is whitespace-normalised, so it is the same either way).
   const markdown = markdownIn.replace(/\r\n/g, "\n");

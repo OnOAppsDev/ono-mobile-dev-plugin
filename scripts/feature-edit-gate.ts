@@ -31,6 +31,7 @@
  * D-q4: never reads the questions file — question blockers are the task-state gate's (B3a), not this.
  */
 
+import { blockOf, parseExecutionBlocks } from "./execution-blocks.ts";
 import { execFileSync } from "child_process";
 import { existsSync, readdirSync, readFileSync } from "fs";
 import { join, relative, sep, isAbsolute } from "path";
@@ -174,7 +175,11 @@ function enforce(root: string, feature: string, abs: string, recorded: InProgres
     const x = relative(root, abs);
     return x.startsWith("..") || isAbsolute(x) ? null : x.split(sep).join("/");
   })();
-  const sc = taskScope(r.tb?.buf?.toString("utf-8") ?? "", t.task);
+  // 0.9.10 (D9): a task of an Execution Block edits within its block's approved scope — the union of the
+  // block's rows (they were grouped because they share components), never beyond it.
+  const tbText = r.tb?.buf?.toString("utf-8") ?? "";
+  const blk = blockOf(parseExecutionBlocks(tbText), t.task);
+  const sc = blk === null ? taskScope(tbText, t.task) : blk.tasks.map((x) => taskScope(tbText, x)).reduce((a, b) => ({ files: [...new Set([...a.files, ...b.files])], allowed: [...new Set([...a.allowed, ...b.allowed])].sort(), ambiguous: a.ambiguous ?? b.ambiguous }));
   const files = sc.files;
   const head = `Feature ${feature}, task ${t.task} (run ${t.record?.runId ?? "?"}): planning approved and current.`;
   const tail = `${recorded.length > 1 ? ` Other runs in progress: ${recorded.slice(1).map(label).join(", ")}.` : ""}${legacyNote}${elsewhereNote}${storeNote}`;
@@ -184,7 +189,7 @@ function enforce(root: string, feature: string, abs: string, recorded: InProgres
       outcome: "FEATURE_SCOPE_APPROVED",
       work_id: `${feature} ${t.task}`,
       reason: "in the approved scope of the task the developer's planning approval covers",
-      hook_note: `${head} ${rel} is in ${t.task}'s approved scope.${tail}`,
+      hook_note: `${head} ${rel} is in ${blk === null ? `${t.task}'s` : `${blk.id}'s (${t.task}'s block)`} approved scope.${tail}`,
     };
   }
   const why =

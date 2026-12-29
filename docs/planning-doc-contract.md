@@ -56,6 +56,49 @@ The four feature kinds are untouched. When `bug-work-plan` gains a v2, append a
 `external_ref`, `origin`) and the reserved `approved_*` fields then belong with the
 protected keys. No step may write them.
 
+## Execution Blocks
+
+0.9.10 (Feature Execution and Validation Optimization). A Task Breakdown may end with one optional
+`## Execution Blocks` section. It is **body content**, not frontmatter: it needs no schema version, no
+migration, and no new approval. It is part of what the one planning approval binds (a change to it after
+approval makes the plan stale, like any other body change).
+
+| block | tasks | rationale | verification scenario | risk |
+|---|---|---|---|---|
+| `B<n>`, unique | task ids or same-prefix ranges; a task in one block at most | why they belong together | the one end-to-end check covering them | `high` · `normal` · `trivial` |
+
+- **Reader.** [`scripts/execution-blocks.ts`](../scripts/execution-blocks.ts) is the only reader (pure). Task
+  rows are read from the breakdown **without** this section (`taskRowsText`), so `B1` rows are never tasks. A
+  breakdown without the section reads byte for byte as before, so every existing fingerprint, approval
+  and task record is unchanged. Existing approved plans are never rewritten to add blocks: their tasks run
+  singly, exactly as before; blocks arrive with the next regeneration through `/dev-feature-start`.
+- **Validation at planning approval** (`feature-approval.ts`, `feature-planning.ts`, next to the 0.9.9
+  dependency check). Refused as `EXECUTION_BLOCKS_INVALID`, approving nothing:
+  - two sections, or a section with no block;
+  - a missing column, a block id that isn't `B<n>` or repeats;
+  - a task with no row, or a task in two blocks;
+  - an unreadable tasks part;
+  - an empty rationale or scenario, or an unknown risk;
+  - blocks waiting on each other through any chain of dependencies (a deadlock no verification could
+    break).
+- **Review signal.** `BREAKDOWN_LARGE_UNGROUPED`: more than 15 tasks with more than 15 of them in no block.
+  It is shown in the approval question and returned as `warnings`, and is never a refusal.
+- **Execution.** `/implement-task <feature> B<n>` runs the block's remaining tasks one at a time, in
+  dependency order, in one run. Every task keeps its own record, attempt, scope and criteria
+  (`docs/task-state-contract.md` § *Execution Blocks*). The edit gate allows the union of the block's
+  rows' files.
+- **Verification.** `/verify-block feature:<feature>/B<n>`, through
+  `bug-verification.ts generate|check|automated|record|verify` (the Bug Flow's consolidated verification
+  and its one decision call; [`scripts/block-verification.ts`](../scripts/block-verification.ts)). The
+  artifact is `docs/reviews/<feature>/verification-B<n>.md`. It is bound to:
+  - the plan's approval fingerprint;
+  - the block row;
+  - the block's task records;
+  - the content of the block's files.
+- **Gates.** The Feature Flow stops at `block-verification-required` as soon as a block is implemented.
+  The review (`FEATURE_BLOCK_VERIFICATION_REQUIRED`), the QA handoff (H5) and PR readiness
+  (`BLOCK_VERIFICATION_REQUIRED`) need every block verified and fresh: implemented is not verified.
+
 ## Feature Analysis version history
 
 Recovered from this repository's own git history; each row is a real contract
