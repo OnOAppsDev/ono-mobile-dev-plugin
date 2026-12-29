@@ -223,7 +223,8 @@ function evaluate(root: string, work: string, base: string | null, data: string 
         const text = docs.tb.buf.toString("utf-8");
         // 0.9.10 (D8): every Execution Block verified, fresh — implemented is not verified.
         const bv = blocksVerification(root, f, text);
-        if (!bv.ok) blockers.push({ code: "BLOCK_VERIFICATION_REQUIRED", message: `Execution Block(s) not verified: ${bv.blocks.filter((b) => b.status !== "passed").map((b) => `${b.block} (${b.status})`).join(", ")} — /verify-block feature:${f}/${bv.unverified[0]}` });
+        if (bv.unverified.length) blockers.push({ code: "BLOCK_VERIFICATION_REQUIRED", message: `Execution Block(s) not verified: ${bv.blocks.filter((b) => b.status !== "passed").map((b) => `${b.block} (${b.status})`).join(", ")} — /verify-block feature:${f}/${bv.unverified[0]}` });
+        if (bv.orphans.length) blockers.push({ code: "DEFERRED_CRITERIA_UNVERIFIED", message: `${bv.orphans.join(", ")} deferred acceptance criteria to an Execution Block that no longer verifies them — /implement-task ${f} ${bv.orphans[0]} (a new attempt checks them in the task)` });
         const ids = (v.scoped_tasks?.length ? v.scoped_tasks : [...text.matchAll(/^\|\s*(T\d+)\s*\|/gm)].map((m) => m[1])) as string[];
         acceptance = ids.map((id) => ({ task: id, criterion: rowCells(text, id)?.["acceptance criteria"] ?? "" })).filter((a) => a.criterion !== "");
       }

@@ -7,6 +7,40 @@ and this plugin adheres to [Semantic Versioning](https://semver.org/). The
 version below is the plugin's own `version` in
 [`plugin.json`](.claude-plugin/plugin.json).
 
+## [Unreleased] — 0.9.10 (Release Candidate)
+
+**Feature Execution and Validation Optimization.** Related tasks run and are verified together, without losing a single acceptance criterion.
+
+### Added
+- **Execution Blocks.** An optional `## Execution Blocks` table in the Task Breakdown groups cohesive tasks: block, tasks, rationale, verification scenario, risk (`high`, `normal`, `trivial`).
+  - It is validated at the existing planning approval (`EXECUTION_BLOCKS_INVALID`). No new approval stage.
+  - More than 15 ungrouped tasks is a warning (`BREAKDOWN_LARGE_UNGROUPED`), never a refusal.
+- **Block runs.** `/implement-task <feature> B<n>` runs a block's tasks one at a time, in dependency order, in one run. Each task keeps its own record, attempt, scope and criteria.
+  - Repository-wide checks run once per block. High-risk work keeps full early validation.
+- **Consolidated block verification.** `/verify-block feature:<feature>/B<n>` runs through the Bug Flow's `bug-verification.ts` and its one decision call.
+  - One checklist per block: the block's scenario plus every deferred criterion.
+  - It is bound to the block's rows, task records and file contents, and goes stale on change.
+  - A trivial block may be verified by automation. Normal and high-risk blocks need a person.
+- **Implemented vs verified.** Normal and trivial block tasks may defer manual criteria to the block verification (`deferred_to_block_verification`).
+  - A dependent in another block needs the block verified (`unverified`). All 0.9.9 dependency refusals still apply.
+  - Review, QA handoff and PR readiness need every block verified and current.
+- **Advisory overhead signal** in `feature-flow status`: runs, blocks and ungrouped tasks.
+
+### Changed
+- **Duplicate-search refresh (deferred from 0.9.9).** Drafting a discovered-bug ticket needs a duplicate search from the last 15 minutes (`DUPLICATE_SEARCH_STALE`).
+  - Candidates already declined don't ask again. A new candidate goes through the existing duplicate workflow.
+  - Linking a ticket created from a drafted payload is unchanged.
+- `/implement-task` loads its bug-work section (`docs/implement-task/bug-work.md`) only for bug work.
+- Planning guidance: tasks are sized by cohesion, not by count.
+
+### Compatibility
+- A breakdown without blocks behaves exactly as in 0.9.9: same rows, fingerprints and refusals. No approved plan is rewritten.
+- Adding blocks to an approved plan goes through the existing re-approval. Completed tasks keep their proof.
+- Guardian 0.9.4 and 0.9.5: integration unchanged. No new mandatory dependency.
+
+### Known limitations
+- **Windows field validation (FV-099-WIN)** is still outstanding.
+
 ## [0.9.9] - 2026-12-29
 
 **Bug Intake and Bug Discovery.** A bug with no stated expected behaviour is never implemented, and goes back to QA with one confirmed comment. Other bugs found during the work are checked against the central branch, searched for duplicates and ticketed with one confirmation, and the work carries on. Alex's verified findings C1–C8 are resolved (C9 is pending evidence). RC-F1 is fixed. Normal-path prompts are unchanged.

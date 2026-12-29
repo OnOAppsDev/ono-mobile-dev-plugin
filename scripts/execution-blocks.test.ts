@@ -18,14 +18,15 @@
 import { spawnSync } from "child_process";
 import { readFileSync, rmSync, writeFileSync } from "fs";
 import { join } from "path";
-import { FEATURE, CODE1, CODE2, TEST1, TEST_CMD, featureRepo, put, git, tmpRoot, type FeatureRepo } from "./feature-fixture.ts";
+import { FEATURE, CODE1, CODE2, TEST1, TEST_CMD, featureRepo, put, git, tmpRoot, approveWritten, type FeatureRepo } from "./feature-fixture.ts";
 import { contentFingerprint, verifyFeatureApproval, approveFeature, approvalRequest } from "./feature-approval.ts";
 import { blockOrder, blockProblems, breakdownWarnings, parseExecutionBlocks, readTaskList, withoutBlocksSection } from "./execution-blocks.ts";
 import { breakdownBlockProblems, parseBreakdown, readTaskState, stateFilePath } from "./task-state.ts";
 import { taskRowsText } from "./task-resume.ts";
 import { featureStatus } from "./feature-flow.ts";
 import { featureReviewContext } from "./feature-review.ts";
-import { blockVerificationPath } from "./block-verification.ts";
+import { blockVerificationPath, blocksVerification } from "./block-verification.ts";
+import { readinessChecks } from "./feature-qa-handoff.ts";
 import { approvePlanningSet } from "./feature-planning.ts";
 import { featureEditVerdict } from "./feature-edit-gate.ts";
 
@@ -175,6 +176,7 @@ try {
     const fp = q?.approval_fingerprint ?? /--fingerprint (sha256:[0-9a-f]{64})/.exec(q?.command ?? "")?.[1];
     const ps = approvePlanningSet(s.tb, { by: "dana", fingerprint: fp, root: s.root });
     check("A2 the one planning-set approval refuses invalid blocks before any member is approved", ps.ok === false && ps.code === "EXECUTION_BLOCKS_INVALID", show(ps));
+    check("A2 …not even the Feature Analysis or the Design", verifyFeatureApproval(s.root, "feature-analysis", join(s.root, "docs/login/login-feature-analysis.md")).status !== "approved" && verifyFeatureApproval(s.root, "dd", join(s.root, "docs/login/login-DD.md")).status !== "approved");
 
     const g = featureRepo(TMP, `r${++k}`, { fa: "proposed", dd: "draft", tb: "draft", plan: "draft" });
     withPlan(g, [], BLOCKS(["| B1 | T1, T2 | hook and screen | sign in end to end | normal |"]));
@@ -213,6 +215,8 @@ try {
     check("V3 a failure names a task of the block (FAIL_TASK_REQUIRED for T3)", f1.code === "FAIL_TASK_REQUIRED", show(f1));
     const f2 = BV(r, "record", "B1", "--results", results(join(TMP, `res${k}b.json`), [{ id: "V1", surface: "react", result: "fail", route: "implementation", task: "T2", notes: "code screen rejects 6 digits" }]), "--by", "dana");
     check("V3 a failure routes to the named task's new attempt", f2.ok === true && f2.status === "failed" && f2.next_command?.args === `${FEATURE} T2`, show(f2));
+    const s3f = start(r, "T3");
+    check("D1b a failed block verification never counts as verified for ordering (T3 still refused)", s3f.status === "refused" && s3f.reason === "DEPENDENCIES_NOT_PROVEN", show(s3f));
     const p1 = BV(r, "record", "B1", "--results", results(join(TMP, `res${k}c.json`), [{ id: "V1", surface: "react", result: "pass" }, { id: "V2", surface: "react", result: "pass", evidence: "manual" }]), "--by", "dana");
     check("V4 every item passed: the block is verified", p1.ok === true && p1.status === "passed" && p1.verified === true, show(p1));
     const st2 = featureStatus({ root: r.root, feature: FEATURE });
@@ -279,6 +283,79 @@ try {
     check("V10 …and with every task done, the flow asks to verify it again before the review", st.stage === "block-verification-required" && st.block === "B1" && /verify it again/.test(st.message), show(st));
   }
 
+  /* ── R. independent-review regressions (0.9.10) ─────────────────────────── */
+  {
+    // R1 (P1): a replan moves T2 — whose criterion was deferred — out of its block. The criterion is never dropped.
+    const r = featureRepo(TMP, `r${++k}`, { tb: "draft", plan: "draft" });
+    withPlan(r, [], BLOCKS(["| B1 | T1, T2 | hook and screen | sign in end to end | normal |"]));
+    approve(r);
+    doTask(r, "T1"); doTask(r, "T2", { deferred: [CRIT.T2[0]] });
+    writeFileSync(r.tb, readFileSync(r.tb, "utf-8").replace("| B1 | T1, T2 |", "| B1 | T1 |"));
+    git(r.root, "add", "-A"); git(r.root, "commit", "-qm", "replan");
+    approveWritten(r.root, { tb: "approved", plan: "approved" }, "dana", { assess: "T2 leaves the block; no row changed" });
+    check("R1 fixture: the replan is approved", verifyFeatureApproval(r.root, "feature-plan", r.tb).status === "approved");
+    BV(r, "generate", "B1");
+    BV(r, "record", "B1", "--results", results(join(TMP, `res${k}r.json`), [{ id: "V1", surface: "react", result: "pass" }]), "--by", "dana");
+    const bv = blocksVerification(r.root, FEATURE, readFileSync(r.tb, "utf-8"));
+    check("R1 B1 passes, but T2's deferred criterion is an orphan — not verified", bv.ok === false && bv.orphans.join() === "T2", show(bv));
+    const st = featureStatus({ root: r.root, feature: FEATURE });
+    check("R1 the flow never reaches the review: a new attempt of T2 checks it inside the task", st.stage === "implementation" && st.next_command?.args === `${FEATURE} T2` && st.deferred_unverified?.join() === "T2", show(st));
+    const rc = featureReviewContext({ root: r.root, feature: FEATURE }) as any;
+    check("R1 the review refuses (FEATURE_DEFERRED_CRITERIA_UNVERIFIED)", rc.outcome === "FEATURE_DEFERRED_CRITERIA_UNVERIFIED", show(rc));
+    const pr = node("pr-readiness.ts", ["check", "--root", r.root, "--contract", "1", "--work", `feature:${FEATURE}`]);
+    check("R1 PR readiness blocks it (DEFERRED_CRITERIA_UNVERIFIED)", (pr.blockers ?? []).some((b: any) => b.code === "DEFERRED_CRITERIA_UNVERIFIED"), show(pr.blockers));
+    check("R1 the QA handoff refuses (DEFERRED_CRITERIA_UNVERIFIED)", (readinessChecks(r.root, FEATURE, r.tb, null) as any[]).some((x) => x.code === "DEFERRED_CRITERIA_UNVERIFIED"));
+    const rs = start(r, "T2", "restart");
+    code(r, "T2", 9);
+    const rc2 = complete(r, "T2");
+    check("R1 the new attempt (restart) completes with the criterion met in the task", rs.status === "written" && rc2.status === "written", show({ rs, rc2 }));
+    check("R1 …and then the orphan is gone", blocksVerification(r.root, FEATURE, readFileSync(r.tb, "utf-8")).orphans.length === 0);
+    // The whole section removed: the same protection.
+    writeFileSync(r.tb, readFileSync(r.tb, "utf-8").replace(/\n## Execution Blocks[\s\S]*$/, "\n"));
+    check("R1 removing the section: no blocks, and a deferral recorded earlier would still be an orphan (none left here)", blocksVerification(r.root, FEATURE, readFileSync(r.tb, "utf-8")).ok === true);
+  }
+  {
+    // R2 (P2): a malformed artifact is invalid — never a crash, never a pass.
+    const r = standard();
+    doTask(r, "T1"); doTask(r, "T2", { deferred: [CRIT.T2[0]] });
+    put(r.root, blockVerificationPath(FEATURE, "B1"), '---\ngenerated_by: bug-verification\n---\n<!-- block-verification-state\n{"schema":1,"feature":"login","block":"B1"}\n-->\n');
+    const v = BV(r, "verify", "B1");
+    check("R2 a malformed artifact is invalid", v.status === "invalid" && /malformed/.test(v.reason), show(v));
+    check("R2 the QA handoff still blocks (BLOCK_VERIFICATION_REQUIRED)", (readinessChecks(r.root, FEATURE, r.tb, null) as any[]).some((x) => x.code === "BLOCK_VERIFICATION_REQUIRED"));
+    const g = BV(r, "generate", "B1");
+    check("R2 generate replaces it (recovery without a hand edit)", g.ok === true, show(g));
+  }
+  {
+    // R3 (P2): pre_existing is refused for a block's criterion, not only for its scenario.
+    const r = standard();
+    doTask(r, "T1"); doTask(r, "T2", { deferred: [CRIT.T2[0]] });
+    BV(r, "generate", "B1");
+    const x = BV(r, "record", "B1", "--results", results(join(TMP, `res${k}p.json`), [{ id: "V1", surface: "react", result: "pass" }, { id: "V2", surface: "react", result: "pre_existing", discovery: "D1" }]), "--by", "dana");
+    check("R3 a deferred criterion can't be recorded pre_existing (PRE_EXISTING_NOT_ALLOWED)", x.code === "PRE_EXISTING_NOT_ALLOWED", show(x));
+  }
+  {
+    // R4 (P3): a commented-out heading never hides task rows.
+    const md = "<!--\n## Execution Blocks\nexample\n-->\n| id | description | platform | files touched | depends-on | size | acceptance criteria |\n|---|---|---|---|---|---|---|\n| T1 | a | react | `a.ts` | — | S | a |\n";
+    check("R4 a commented-out Execution Blocks heading keeps every task row", withoutBlocksSection(md) === md && taskRowsText(md).includes("| T1 |"));
+  }
+  {
+    // R5 (P3): re-approving the plan for an unrelated change does not re-open a verified block.
+    const r = standard();
+    doTask(r, "T1"); doTask(r, "T2", { deferred: [CRIT.T2[0]] });
+    BV(r, "generate", "B1");
+    BV(r, "record", "B1", "--results", results(join(TMP, `res${k}u.json`), [{ id: "V1", surface: "react", result: "pass" }, { id: "V2", surface: "react", result: "pass" }]), "--by", "dana");
+    writeFileSync(r.tb, readFileSync(r.tb, "utf-8").replace("| B2 | T4–T5 | follow-up screens |", "| B2 | T4–T5 | follow-up screens, reworded |"));
+    git(r.root, "add", "-A"); git(r.root, "commit", "-qm", "reword B2");
+    check("R5 while the change is unapproved, B1 is stale (PLAN_NOT_APPROVED)", BV(r, "verify", "B1").stale_reasons?.includes("PLAN_NOT_APPROVED"));
+    approveWritten(r.root, { tb: "approved", plan: "approved" }, "dana", { assess: "B2 rationale reworded" });
+    const v = BV(r, "verify", "B1");
+    check("R5 re-approved for an unrelated change, B1 stays verified", v.status === "passed", show(v));
+    writeFileSync(r.tb, readFileSync(r.tb, "utf-8").replace("| T2 | ", "| T2 | Reworded "));
+    git(r.root, "add", "-A"); git(r.root, "commit", "-qm", "reword T2");
+    approveWritten(r.root, { tb: "approved", plan: "approved" }, "dana", { assess: "T2 reworded" });
+    check("R5 …but a change to one of B1's own rows makes it stale (PLAN_CHANGED)", BV(r, "verify", "B1").stale_reasons?.includes("PLAN_CHANGED"));
+  }
+
   /* ── V9. a trivial block: automated evidence alone ─────────────────────── */
   {
     const r = standard("trivial", "high");
@@ -288,6 +365,12 @@ try {
     check("V9 a trivial block with nothing deferred and passing tests is verified automatically", a.ok === true && a.outcome === "VERIFICATION_AUTOMATED" && a.status === "passed", show(a));
     const got = readFileSync(join(r.root, blockVerificationPath(FEATURE, "B1")), "utf-8");
     check("V9 …recorded by \"automated\", never read as a person's attestation", /"by": "automated"/.test(got));
+    // A normal block with nothing deferred is still walked by a person: its scenario is never automated.
+    const n = standard("normal", "high");
+    doTask(n, "T1"); doTask(n, "T2");
+    BV(n, "generate", "B1");
+    const na = BV(n, "automated", "B1");
+    check("V9 a normal block with nothing deferred is still never verified by automation", na.code === "MANUAL_VERIFICATION_REQUIRED" && /normal-risk/.test(na.reason), show(na));
   }
 
   /* ── S. the edit gate's block scope ────────────────────────────────────── */

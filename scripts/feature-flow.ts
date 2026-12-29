@@ -30,7 +30,7 @@ import { planningSet, planningSetRequest, planningStep } from "./feature-plannin
 import { fingerprintBody } from "./migrate-planning-doc.ts";
 import { matchesSomeLineEndingForm } from "./line-endings.ts";
 import { dependencyVerdict, describeDependencyProblems, readTaskState } from "./task-state.ts";
-import { blockContext, blockWorkId } from "./block-verification.ts";
+import { blockContext, blockWorkId, orphanedDeferrals } from "./block-verification.ts";
 import { parseExecutionBlocks } from "./execution-blocks.ts";
 import { nextCommand, type NextCommand } from "./next-command.ts";
 import { resolveFeatureDocs, type FeatureDoc, type ResolvedFeatureDocs } from "./feature-docs.ts";
@@ -148,6 +148,12 @@ export function featureStatus(req: { root: string; feature: string; doc?: string
   // During implementation a block verified once stays verified for ordering (its files may change under later
   // tasks); once every task is done, a block whose verification went stale is verified again, before the review.
   const toVerify = parsedBlocks.blocks.find((b) => b.tasks.length > 0 && b.tasks.every(done) && !(unfinished.length > 0 ? ctx.verified(b.id) : ctx.fresh(b.id)));
+  // Review 0.9.10 (P1): a complete task whose deferred criteria no block verifies any more (the plan changed) is not verified:
+  // it goes back for a new attempt that checks them inside the task — never silently through to the review.
+  const orphans = orphanedDeferrals(r.root, f, tbText);
+  if (orphans.length > 0 && unfinished.length === 0) {
+    return out("implementation", { tasks, ...blockSummary, next_task: orphans[0], deferred_unverified: orphans, next_command: nextCommand("implement-task", `${f} ${orphans[0]}`), message: `${orphans.join(", ")} deferred acceptance criteria to an Execution Block that no longer verifies them (the plan changed). Next: a new attempt of ${orphans[0]} that checks them inside the task.` });
+  }
   if (toVerify !== undefined) {
     return out("block-verification-required", {
       tasks, ...blockSummary, block: toVerify.id,

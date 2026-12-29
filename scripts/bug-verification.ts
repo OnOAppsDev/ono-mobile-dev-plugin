@@ -61,7 +61,7 @@ import { nextCommand, type NextCommand } from "./next-command.ts";
 import { writeStdout } from "./write-output.ts";
 import { isRenderedForm, matchesSomeLineEndingForm } from "./line-endings.ts";
 import { lifecycleStop } from "./bug-lifecycle.ts";
-import { withBugLocks } from "./lifecycle-lock.ts";
+import { withBugLocks, withFeatureLock } from "./lifecycle-lock.ts";
 import { listDiscoveries } from "./discoveries.ts";
 import { automatedBlockVerification, checkBlockVerification, generateBlockVerification, parseBlockWork, recordBlockVerification, verifyBlockVerification } from "./block-verification.ts";
 
@@ -534,7 +534,9 @@ if (invokedDirectly) {
     const key = bugKeyOf(work);
     return key === null || !root || !existsSync(root) ? fn() : withBugLocks(realpathSync(root), [key], `bug-verification ${cmd}`, fn);
   };
-  if (cmd === "generate") print(block ? generateBlockVerification({ root, work }) : locked(() => generateVerification({ root, work })));
+  // Review 0.9.10: a block's generate and record run under the feature's lifecycle lock, as a bug's run under its bug lock.
+  const featureLocked = (fn: () => Record<string, any>) => (!root || !existsSync(root) ? fn() : withFeatureLock(realpathSync(root), (parseBlockWork(work) as { feature: string }).feature, `bug-verification ${cmd}`, fn));
+  if (cmd === "generate") print(block ? featureLocked(() => generateBlockVerification({ root, work })) : locked(() => generateVerification({ root, work })));
   else if (cmd === "check") print(block ? checkBlockVerification({ root, work }) : checkVerification({ root, work, cycle: flag(args, "--cycle") ? Number(flag(args, "--cycle")) : undefined }));
   else if (cmd === "verify") print(block ? verifyBlockVerification({ root, work }) : verifyVerification({ root, work }));
   else if (cmd === "automated") print(block ? automatedBlockVerification({ root, work }) : locked(() => recordAutomatedVerification({ root, work })));
@@ -547,7 +549,7 @@ if (invokedDirectly) {
       print({ ok: false, outcome: "REFUSED", code: "RESULTS_UNREADABLE", reason: `${file} is not a JSON array of results` });
       process.exit(0);
     }
-    if (block) print(recordBlockVerification({ root, work, results, by: flag(args, "--by"), acceptDebt: args.includes("--accept-debt"), identityProblem: plainIdentityProblem as any }));
+    if (block) print(featureLocked(() => recordBlockVerification({ root, work, results, by: flag(args, "--by"), acceptDebt: args.includes("--accept-debt"), identityProblem: plainIdentityProblem as any })));
     else print(locked(() => recordVerification({ root, work, results, by: flag(args, "--by"), acceptDebt: args.includes("--accept-debt") })));
   } else print({ ok: false, outcome: "UNKNOWN_COMMAND", reason: "usage: bug-verification.ts generate|check|automated|record|verify bug:<bug_key>|feature:<feature>/B<n> --root <dir> …" });
 }

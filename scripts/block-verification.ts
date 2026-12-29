@@ -40,7 +40,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, unlinkSy
 import { dirname, join } from "path";
 import { createHash } from "crypto";
 import { resolveFeatureDocs } from "./feature-docs.ts";
-import { contentFingerprint as planFingerprint, verifyFeatureApproval } from "./feature-approval.ts";
+import { verifyFeatureApproval } from "./feature-approval.ts";
 import { readTaskState, stateFilePath, type BlockContext } from "./task-state.ts";
 import { filesFromCell, rowCells, taskRowsText } from "./task-resume.ts";
 import { DEFERRED_TO_BLOCK_VERIFICATION, findBlock, parseExecutionBlocks, type ExecutionBlock, type ParsedBlocks } from "./execution-blocks.ts";
@@ -68,7 +68,8 @@ export function parseBlockWork(work: string): { feature: string; block: string }
 
 type Item = { id: string; kind: "scenario" | "criterion"; title: string; detail: string[]; sources: string[]; surfaces: string[] };
 type Result = { result: (typeof RESULTS)[number]; notes: string | null; evidence: string | null; route: (typeof ROUTES)[number] | null; task: string | null; by: string; discovery?: string; ticket?: string | null };
-type Binding = { plan_fingerprint: string; block_row_fingerprint: string; task_state_fingerprint: string; files_fingerprint: string };
+/** Review 0.9.10: bound to the block's own rows (its task rows and its block row), not the whole plan — re-approving the plan for an unrelated change does not re-open every block; the plan must still be approved and current. */
+type Binding = { rows_fingerprint: string; block_row_fingerprint: string; task_state_fingerprint: string; files_fingerprint: string };
 type State = {
   schema: number; feature: string; block: string; risk: string;
   binding: Binding;
@@ -120,8 +121,9 @@ function blockFiles(l: Loaded, raw: Record<string, any>): string[] {
 }
 
 function bindingNow(l: Loaded): Binding | { unavailable: string } {
-  const fp = planFingerprint(l.root, "feature-plan", l.tbAbs);
-  if (!fp.ok) return { unavailable: "the Dev Plan and Task Breakdown's fingerprint could not be computed" };
+  const rowsText = taskRowsText(l.tbText);
+  const cells = l.block.tasks.map((t) => rowCells(rowsText, t));
+  if (cells.some((c) => c === null)) return { unavailable: "a task row of the block could not be read from the Task Breakdown" };
   const raw = rawTasks(l);
   const mine = Object.fromEntries(l.block.tasks.map((t) => [t, raw[t] ?? null]));
   const files = blockFiles(l, raw).map((f) => {
@@ -131,7 +133,7 @@ function bindingNow(l: Loaded): Binding | { unavailable: string } {
     return `${f}\0${h}`;
   });
   return {
-    plan_fingerprint: fp.fingerprint,
+    rows_fingerprint: sha(canonical(cells)),
     block_row_fingerprint: sha(l.block.raw),
     task_state_fingerprint: sha(canonical(mine)),
     files_fingerprint: sha(files.join("\n")),
@@ -211,7 +213,7 @@ function render(s: State): string {
   const json = JSON.stringify(s, null, 2).replace(/--/g, "-\\u002d");
   return [
     "---", `verification_schema: ${BLOCK_VERIFICATION_SCHEMA}`, "work_type: feature-block", `feature: ${s.feature}`, `block: ${s.block}`, `risk: ${s.risk}`,
-    `plan_fingerprint: ${s.binding.plan_fingerprint}`, `block_row_fingerprint: ${s.binding.block_row_fingerprint}`,
+    `rows_fingerprint: ${s.binding.rows_fingerprint}`, `block_row_fingerprint: ${s.binding.block_row_fingerprint}`,
     `task_state_fingerprint: ${s.binding.task_state_fingerprint}`, `files_fingerprint: ${s.binding.files_fingerprint}`,
     `status: ${sum.status}`, "generated_by: bug-verification", "---", "",
     `# Execution Block ${s.block} Verification — ${s.feature}`, "",
@@ -239,6 +241,13 @@ export function parseBlockArtifact(raw: string, feature: string, block: string):
   let s: State;
   try { s = JSON.parse(text.slice(at + MARKER.length + 1, text.lastIndexOf("\n-->"))); } catch { return { invalid: "the verification state is not readable" }; }
   if (s?.schema !== BLOCK_VERIFICATION_SCHEMA || s.feature !== feature || s.block !== block) return { invalid: "the artifact is not this block's verification" };
+  // Review 0.9.10 (P2): the shape is checked before anything renders it — a malformed artifact is invalid, never a crash.
+  const arr = (x: unknown) => Array.isArray(x);
+  const okShape = typeof s.risk === "string" && s.binding !== null && typeof s.binding === "object" && ["rows_fingerprint", "block_row_fingerprint", "task_state_fingerprint", "files_fingerprint"].every((k) => typeof (s.binding as any)[k] === "string")
+    && arr(s.surfaces) && s.surfaces.every((x) => typeof x === "string") && arr(s.items) && s.items.every((it) => it && typeof it.id === "string" && typeof it.title === "string" && arr(it.detail) && arr(it.sources) && arr(it.surfaces))
+    && arr(s.changed) && arr(s.automated) && arr(s.developer_debt) && arr(s.qa_debt) && s.results !== null && typeof s.results === "object" && !arr(s.results)
+    && Object.values(s.results).every((r) => r && (RESULTS as readonly string[]).includes(r.result)) && (s.accepted_debt === null || typeof s.accepted_debt?.by === "string");
+  if (!okShape) return { invalid: "the verification state is malformed" };
   if (!isRenderedForm(raw, render(s))) return { invalid: "the artifact was edited outside scripts/bug-verification.ts" };
   return { state: s };
 }
@@ -285,8 +294,8 @@ export function checkBlockVerification(req: { root: string; work: string }): Rec
   const stale: string[] = [];
   if ("unavailable" in now) stale.push("PLAN_UNREADABLE");
   else {
-    if (now.plan_fingerprint !== s.binding.plan_fingerprint) stale.push("PLAN_CHANGED");
-    else if (verifyFeatureApproval(l.root, "feature-plan", l.tbAbs).status !== "approved") stale.push("PLAN_NOT_APPROVED");
+    if (now.rows_fingerprint !== s.binding.rows_fingerprint) stale.push("PLAN_CHANGED");
+    if (verifyFeatureApproval(l.root, "feature-plan", l.tbAbs).status !== "approved") stale.push("PLAN_NOT_APPROVED");
     if (now.block_row_fingerprint !== s.binding.block_row_fingerprint) stale.push("BLOCK_CHANGED");
     if (now.task_state_fingerprint !== s.binding.task_state_fingerprint) stale.push("TASK_STATE_CHANGED");
     if (now.files_fingerprint !== s.binding.files_fingerprint) stale.push("CODE_CHANGED");
@@ -314,12 +323,29 @@ export function verifyBlockVerification(req: { root: string; work: string }): Re
  * the QA handoff and PR readiness share (D8). `ok` when the breakdown has no blocks (the pre-0.9.10 shape)
  * or every block's verification is fresh and passed.
  */
-export function blocksVerification(root: string, feature: string, tbText: string): { ok: boolean; blocks: Array<{ block: string; status: string; reason: string; risk: string | null }>; unverified: string[] } {
+export function blocksVerification(root: string, feature: string, tbText: string): { ok: boolean; blocks: Array<{ block: string; status: string; reason: string; risk: string | null }>; unverified: string[]; orphans: string[] } {
   const parsed = parseExecutionBlocks(tbText);
-  if (!parsed.present) return { ok: true, blocks: [], unverified: [] };
+  const orphans = orphanedDeferrals(root, feature, tbText);
+  if (!parsed.present) return { ok: orphans.length === 0, blocks: [], unverified: [], orphans };
   const blocks = parsed.blocks.map((b) => { const v = verifyBlockVerification({ root, work: blockWorkId(feature, b.id) }); return { block: b.id, status: v.status, reason: v.reason, risk: b.risk }; });
   const unverified = blocks.filter((b) => b.status !== "passed").map((b) => b.block);
-  return { ok: unverified.length === 0, blocks, unverified };
+  return { ok: unverified.length === 0 && orphans.length === 0, blocks, unverified, orphans };
+}
+
+/**
+ * Review 0.9.10 (P1): complete tasks whose deferred criteria no block will verify — after a replan moved the task
+ * out of its block, into a high-risk block, or removed the section. Such a task is implemented, never verified:
+ * it needs a new attempt that checks those criteria inside the task. No criterion is silently dropped.
+ */
+export function orphanedDeferrals(root: string, feature: string, tbText: string): string[] {
+  const parsed = parseExecutionBlocks(tbText);
+  let store: Record<string, any> = {};
+  try { store = JSON.parse(readFileSync(stateFilePath(root, feature), "utf-8")).tasks ?? {}; } catch { store = {}; }
+  return Object.entries(store).filter(([id, t]) => {
+    if (t?.state !== "complete" || !(t.acceptanceCriteria ?? []).some((c: any) => c?.status === DEFERRED_TO_BLOCK_VERIFICATION)) return false;
+    const b = parsed.blocks.find((x) => x.tasks.includes(id));
+    return b === undefined || (b.risk !== "normal" && b.risk !== "trivial");
+  }).map(([id]) => id).sort();
 }
 
 /* --------------------------------------------------------------- generate */
@@ -371,15 +397,13 @@ export function recordBlockVerification(req: { root: string; work: string; resul
       }
     }
     let found: Record<string, any> | null = null;
-    if (x.result === "pre_existing" || (x.result === "blocked" && x.discovery !== undefined)) {
+    // Review 0.9.10 (P2): every block item checks this feature's own work (its scenario, or a task's acceptance criterion),
+    // which the central branch can't have — so it passes or fails; another defect found while checking it is blocked, citing its discovery.
+    if (x.result === "pre_existing") return refuse("PRE_EXISTING_NOT_ALLOWED", `${k}: a block item checks this feature's own work — it passes or fails; another defect found here is blocked (citing its discovery)`);
+    if (x.result === "blocked" && x.discovery !== undefined) {
       const ds = listDiscoveries({ root: l.root, work: `feature:${l.feature}` });
       found = ds.ok === true ? (ds.discoveries as any[]).find((d) => d.id === x.discovery) ?? null : null;
-      if (found === null) return refuse("DISCOVERY_REQUIRED", `${k}: ${x.result === "pre_existing" ? "pre_existing" : "a blocked item citing a discovery"} names its discovery (discoveries.ts add — D<n>), and ${JSON.stringify(x.discovery ?? null)} is not one`);
-      if (x.result === "pre_existing") {
-        if (found.classification !== "pre_existing") return refuse("NOT_PRE_EXISTING", `${k}: discovery ${found.id} is ${found.classification} — only a defect reproduced on the central branch is pre-existing`);
-        if (s.items.find((it) => it.id === x.id)?.kind === "scenario") return refuse("PRE_EXISTING_NOT_ALLOWED", `${k}: the block's scenario checks this block's own work — it passes or fails; another defect found here is blocked (citing its discovery)`);
-        if (found.found_during?.item !== x.id) return refuse("DISCOVERY_ITEM_MISMATCH", `${k}: discovery ${found.id} was found at ${JSON.stringify(found.found_during?.item ?? null)}, not ${x.id}`);
-      }
+      if (found === null) return refuse("DISCOVERY_REQUIRED", `${k}: a blocked item citing a discovery names it (discoveries.ts add — D<n>), and ${JSON.stringify(x.discovery ?? null)} is not one`);
     }
     next[k] = { result: x.result, notes: x.notes ? oneLine(x.notes) : null, evidence: x.evidence ? oneLine(x.evidence) : null, route, task, by: (req.by as string).trim(), ...(found ? { discovery: found.id, ticket: found.ticket?.key ?? null } : {}) };
   }

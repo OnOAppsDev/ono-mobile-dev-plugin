@@ -91,13 +91,22 @@ approval makes the plan stale, like any other body change).
   `bug-verification.ts generate|check|automated|record|verify` (the Bug Flow's consolidated verification
   and its one decision call; [`scripts/block-verification.ts`](../scripts/block-verification.ts)). The
   artifact is `docs/reviews/<feature>/verification-B<n>.md`. It is bound to:
-  - the plan's approval fingerprint;
+  - the block's own task rows (not the whole plan, so re-approving an unrelated change keeps it
+    verified), while the plan must stay approved (`PLAN_NOT_APPROVED`);
   - the block row;
   - the block's task records;
   - the content of the block's files.
+
+  Every block item checks the feature's own work, so it passes or fails and is never `pre_existing`.
+  A malformed artifact is `invalid` and `generate` replaces it.
 - **Gates.** The Feature Flow stops at `block-verification-required` as soon as a block is implemented.
   The review (`FEATURE_BLOCK_VERIFICATION_REQUIRED`), the QA handoff (H5) and PR readiness
   (`BLOCK_VERIFICATION_REQUIRED`) need every block verified and fresh: implemented is not verified.
+- **Replans.** A complete task whose deferred criteria no block verifies any more (it left its block,
+  its block became high-risk, or the section was removed) is implemented, not verified. The flow sends
+  it back for a new attempt (`--mode restart`) that checks those criteria inside the task. The review
+  (`FEATURE_DEFERRED_CRITERIA_UNVERIFIED`), the QA handoff and PR readiness
+  (`DEFERRED_CRITERIA_UNVERIFIED`) refuse until then.
 
 ## Feature Analysis version history
 

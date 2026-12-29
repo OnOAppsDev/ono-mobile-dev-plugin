@@ -222,6 +222,9 @@ export function featureReviewContext(req: { root: string; feature: string; doc?:
   }
   // 0.9.10 (D8): an implemented Execution Block is verified before the review — implemented is not verified.
   const bv = blocksVerification(docs.root, f, docs.tb!.buf.toString("utf-8"));
+  if (bv.orphans.length) {
+    return { ok: false, outcome: "FEATURE_DEFERRED_CRITERIA_UNVERIFIED", reason: `${bv.orphans.join(", ")} deferred acceptance criteria to an Execution Block that no longer verifies them (the plan changed) — a new attempt checks them inside the task before the review`, next_command: nextCommand("implement-task", `${f} ${bv.orphans[0]}`) };
+  }
   if (!bv.ok) {
     return { ok: false, outcome: "FEATURE_BLOCK_VERIFICATION_REQUIRED", reason: `Execution Block(s) ${bv.unverified.join(", ")} are not verified (${bv.blocks.filter((b) => b.status !== "passed").map((b) => `${b.block}: ${b.status}`).join(", ")}) — each block's one consolidated verification comes before the review`, next_command: nextCommand("verify-block", `feature:${f}/${bv.unverified[0]}`) };
   }

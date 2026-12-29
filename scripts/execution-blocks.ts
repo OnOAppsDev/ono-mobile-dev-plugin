@@ -76,7 +76,8 @@ function spans(lines: string[]): Array<[number, number]> {
 /** The breakdown without its Execution Blocks section(s): block rows are never read as task rows. */
 export function withoutBlocksSection(markdown: string): string {
   const lines = markdown.split("\n");
-  const sp = spans(lines);
+  // Review 0.9.10 (P3): headings inside HTML comments are not headings — the same blanking the parser applies.
+  const sp = spans(markdown.replace(/<!--[\s\S]*?-->/g, (c) => c.replace(/[^\n]/g, " ")).split("\n"));
   if (sp.length === 0) return markdown;
   return lines.filter((_, i) => !sp.some(([a, b]) => i >= a && i < b)).join("\n");
 }
