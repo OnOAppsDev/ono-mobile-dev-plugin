@@ -321,13 +321,14 @@ try {
       "dd-template.md": "184306c3940ce4702e8ca328f387579b0d7ad0ff8b43f5aada11e0ede548d29d",
       "dev-plan-template.md": "d56d754206e89306fb82a6bee21ac1cadae2cfa8f50d9572dd2d585570912364",
       // 2026-12-27, 0.9.9 dependency integrity — re-pinned on purpose: one comment above the task table on how depends-on is written (ids or ranges; none forms); the table and frontmatter are unchanged.
-    "task-breakdown-template.md": "2700aafeb3d5ea98c94554da893eb0707b6d786a63dc6a8c8c5c18819a7df0f8",
+      // 2026-12-29, 0.9.10 Execution Blocks — re-pinned on purpose: the row comment sizes tasks by cohesion, and the optional Execution Blocks section follows the table; table and frontmatter unchanged.
+    "task-breakdown-template.md": "d83d49dddb0bc15da7c399214eb69ca5736e91df740cc5b15db9a5f37f9377db",
     };
     for (const [f, h] of Object.entries(TEMPLATES)) check(`28 ${f} is unchanged`, createHash("sha256").update(readFileSync(join(REPO_ROOT, "templates", f))).digest("hex") === h);
     const dir = join(HERE, "fixtures/planning-docs");
     const digest = sha(readdirSync(dir).sort().map((f) => `${f}\0${createHash("sha256").update(readFileSync(join(dir, f))).digest("hex")}`).join("\n"));
-    // Re-pinned for the 0.9.9 release (2026-12-29): only the fixtures' migrated_by stamp moved, as it follows PLUGIN_VERSION.
-    check("29 existing migration fixtures are byte-identical", digest === "sha256:479f10d3d601ee9f00ce8ca59658f5854760629558ee85dff50340283875dfb5", digest);
+    // Re-pinned for the 0.9.10 release (2026-12-29): only the fixtures' migrated_by stamp moved, as it follows PLUGIN_VERSION.
+    check("29 existing migration fixtures are byte-identical", digest === "sha256:57b0f6e524f140cb28658e74814075236601c6b05b026b76e672210da8d35676", digest);
     const bwpDir = join(HERE, "fixtures/bug-work-plans");
     check("29 the bug-work-plan fixtures are still drafts (approval tests work on copies)", ["bwp-cycle1.md", "bwp-cycle2.md"].every((f) => readFileSync(join(bwpDir, f), "utf-8").includes("status: draft\n")));
     // Step 4 added /analyze-bug, which approves through this helper; no other command calls it.

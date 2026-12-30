@@ -45,7 +45,7 @@ const WHAT = {
   "edit-approval approve": "Approve the fix cycle (code edits inside its scope)",
   "edit-approval expand": "Add one file to the approved scope",
   "bug-transition apply": "Apply a bug lifecycle decision",
-  "bug-verification record": "Record the fix cycle's verification results",
+  "bug-verification record": "Record the verification results (a bug's fix cycle, or a feature's Execution Block)",
   "qa-handoff-gate approve": "Hand the bug fix to QA (ready for PR)",
   "lifecycle-lock recover": "Recover a stuck lifecycle lock",
   "feature-questions answer": "Record the answer(s) to the feature's open questions",
@@ -313,8 +313,46 @@ function summary(call, extra = []) {
 const PROTECTED = new Set(["main", "master"]);
 const SAFE_PATH = /^[A-Za-z0-9_./@+,=:-][A-Za-z0-9_./@+,=: -]*$/;
 
+/**
+ * 0.9.10 (Guardian 0.9.6 note): the commit message as a quoted heredoc — the form Claude Code writes —
+ *   git commit [-m "<message>"]… -m "$(cat <<'DELIM'
+ *   <body>
+ *   DELIM
+ *   )"
+ * accepted only when its literal content and command boundaries are certain: a single-quoted delimiter
+ * (nothing in the body is expanded), the body ends at its first line equal to the delimiter, only `)"`
+ * follows it, and the body holds none of ' " ` \ $ (so no shell — bash 3.2's naive $(…) scanner included —
+ * can leave the outer double-quoted word; # because bash 3.2 reads a comment inside $(…)) and balanced parentheses (so that scanner reads the same text).
+ * Anything else is not the delivery form and keeps the normal confirmation.
+ */
+export function heredocCommit(cmd) {
+  const s = String(cmd).replace(/\s+$/, "");
+  const at = s.indexOf(' -m "$(cat <<');
+  if (at < 0) return null;
+  const head = words(s.slice(0, at).trim(), false, true);
+  if (!head || !head.length) return null;
+  let k = 0, cwd = null;
+  if (head[0] === "cd" && typeof head[1] === "string" && head[2]?.op === "&&") { cwd = head[1]; k = 3; }
+  const r = head.slice(k);
+  if (r.some((x) => typeof x !== "string") || r[0] !== "git" || r[1] !== "commit" || r.length % 2 !== 0 || !r.slice(2).every((x, i) => (i % 2 === 0 ? x === "-m" : x.trim() !== ""))) return null;
+  const m = /^ ?'([A-Za-z_][A-Za-z0-9_]{0,31})'\n/.exec(s.slice(at + ' -m "$(cat <<'.length));
+  if (!m) return null;
+  const lines = s.slice(at + ' -m "$(cat <<'.length + m[0].length).split("\n");
+  const end = lines.indexOf(m[1]);
+  if (end < 1) return null;
+  if (lines.slice(end + 1).join("\n") !== ')"') return null;
+  const body = lines.slice(0, end).join("\n");
+  if (!body.trim() || /['"`\\$#\r\u0000]/.test(body)) return null;
+  let depth = 0;
+  for (const c of body) { if (c === "(") depth++; else if (c === ")" && --depth < 0) return null; }
+  if (depth !== 0) return null;
+  return { step: "commit", cwd, heredoc: true, message: body };
+}
+
 /** The delivery step a command is, in its one allowed form, or null. */
 export function deliveryForm(cmd) {
+  const hd = heredocCommit(cmd);
+  if (hd) return hd;
   const w = words(cmd.trim(), false, true);
   if (!w || !w.length) return null;
   let k = 0, cwd = null;
@@ -597,8 +635,27 @@ const API_WRITE = /(-X|--method|--request)[\s=]*['"]?(PUT|POST|PATCH|DELETE)\b|\
 const MERGE_ENDPOINT = /\/(pulls|pullrequests|merge_requests)\/\d+\/merge\b|mergePullRequest|mergeRequestAccept|merge_request_accept/i;
 const RELEASE_ENDPOINT = /\/releases(\b|\/)/i;
 
+/**
+ * 0.9.10 (Tom's review of 0.9.9; independent review): a merge or release named anywhere in the command is asked —
+ * whatever wraps it (timeout, nice, if/while, !, find -exec, a git alias, a subshell, a process substitution) —
+ * EXCEPT in a command proven to only read or print text: plain words (no substitution, redirection, pipe or
+ * second command but `&&`), each command one of grep / egrep / fgrep / echo / printf or `git log|grep|show|diff`
+ * with nothing before the subcommand. `grep -rn "gh pr merge" docs/` is then not asked; anything uncertain is.
+ */
+const TEXT_ONLY = new Set(["grep", "egrep", "fgrep", "echo", "printf"]);
+const GIT_READS = new Set(["log", "grep", "show", "diff"]);
+export function onlyReadsText(cmd) {
+  const w = words(String(cmd).replace(OUTPUT_FILTERS, "").trim());
+  if (!w || !w.length) return false;
+  const segs = [[]];
+  for (const x of w) { if (typeof x !== "string") { if (x.op !== "&&") return false; segs.push([]); } else segs[segs.length - 1].push(x); }
+  return segs.every((t) => t.length > 0 && (TEXT_ONLY.has(t[0]) || (t[0] === "git" && GIT_READS.has(t[1] ?? ""))));
+}
 export function mergeOrRelease(cmd) {
-  const c = `${flatten(cmd)} ${flattenPath(cmd)}`.replace(/\s+/g, " ");
+  if (onlyReadsText(cmd)) return null;
+  // Three readings: quotes removed; backslashes as path separators; a backslash-newline joined as bash joins it.
+  const joined = String(cmd).replace(/\\\r?\n/g, "").replace(/['"\\]/g, "");
+  const c = `${flatten(cmd)} ${flattenPath(cmd)} ${joined}`.replace(/\s+/g, " ");
   for (const [re, what] of MERGE_RELEASE) if (re.test(c)) return what;
   if (API_CLIENT.test(c)) {
     if (/mergePullRequest/i.test(c)) return "Merge a pull request (GraphQL)";
@@ -640,8 +697,14 @@ const PLACEHOLDERS = new Set(["null", "none", "n/a", "na", "tbd", "todo", "true"
 /** The hook decision for one Bash command: { decision, reason } or null (no decision). */
 export function decide(cmd, root, ctx = {}) {
   if (typeof cmd !== "string") return null;
+  // 0.9.10 (Tom's review): a command proven to be ONE literal command — a plugin helper call (simpleCall) or the
+  // delivery form (deliveryForm) — is judged as itself first: merge or release words inside its quoted
+  // arguments are data. Neither form can hold a substitution, a second command or an expansion.
+  const literal = simpleCall(cmd, root, ctx.platform) !== null || deliveryForm(cmd) !== null;
   // 0.9.8 (D9): merge and release are always their own decision — never part of the delivery.
-  const mr = mergeOrRelease(cmd);
+  const mr = literal ? null : mergeOrRelease(cmd);
+  // 0.9.10: a decision and a merge / release in one command is refused — one click can't approve two decisions.
+  if (mr && (MENTION.test(flatten(cmd)) || MENTION.test(flattenPath(cmd)))) return { decision: "deny", reason: `${mr} and a Dev Plugin decision in one command — one confirmation can't approve two separate decisions. Nothing was run. Run the decision on its own, then the ${mr.toLowerCase()} as its own command.` };
   if (mr) {
     if (NO_PROMPT_MODES.has(ctx.mode)) return { decision: "deny", reason: `${mr} is a separate decision only the developer makes, and permission mode ${ctx.mode} shows no confirmation prompt — nothing was run. Switch to the default or auto mode (Shift+Tab) if you want it.` };
     return { decision: "ask", reason: `${mr} — a separate decision. It is never part of the delivery authorised in advance (commit, push, draft PR). Approve only if you asked for exactly this.` };
@@ -650,7 +713,8 @@ export function decide(cmd, root, ctx = {}) {
   const jw = jiraShellWrite(cmd);
   if (jw) return { decision: "deny", reason: `${jw} can't be checked by the Dev Plugin — the project's authorisation, the workflow transition and the full payload are checked only for the Atlassian MCP tools (createJiraIssue, addOrEditJiraIssueComment, editJiraIssue, transitionJiraIssue). Nothing was sent. Use those tools, or make the change in Jira yourself.` };
   // 0.9.8 (P0-2): every push is judged by its effective destination before anything else.
-  const pv = pushVerdict(cmd, ctx.cwd ?? process.cwd());
+  // A literal heredoc commit (heredocCommit) is one `git commit` — a push named in its message is data.
+  const pv = heredocCommit(cmd) ? null : pushVerdict(cmd, ctx.cwd ?? process.cwd());
   if (pv?.deny) return { decision: "deny", reason: pv.reason };
   const d = deliveryForm(cmd);
   if (d) {

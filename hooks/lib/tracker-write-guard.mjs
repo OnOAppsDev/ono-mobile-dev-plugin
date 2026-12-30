@@ -96,19 +96,124 @@ function strings(v, out = []) {
   return out;
 }
 
-/** The repository's Jira authorisation: { projects: { KEY: { needs_info_transition?, qa_owner? } } } or null. */
-export function jiraConfig(cwd) {
+/**
+ * The repository's TRUSTED Jira authorisation (0.9.10, Tom's P0 on 0.9.9): `.platform-guardian.json` → `jira`, read
+ * from the reviewed configuration the origin remote serves — never from the working tree, the index, a local
+ * commit or a local ref, all of which an agent can change after a refusal.
+ *
+ *   1. origin has exactly one URL, a network URL (https / ssh / scp-like), with no URL rewrite (insteadOf);
+ *   2. the remote is asked which commit its default branch (HEAD) is at — `git ls-remote <url>` run OUTSIDE the
+ *      repository (an empty temporary directory), so no repository-local setting (a `remote.<url>.url` alias,
+ *      proxy, CA, insteadOf, ssh command, upload-pack) shapes the answer; ext/file protocols are off;
+ *   3. when that commit's config names a `centralBranch`, the remote's commit for that branch is used instead
+ *      (the team's reviewed integration branch, named by reviewed content);
+ *   4. the commit must already be in the local object store — else `git fetch origin` first. Its commit, root tree
+ *      and config blob are read with replace objects off and their hashes recomputed here (review 0.9.10: git
+ *      itself neither re-hashes a loose object nor ignores refs/replace), so content that doesn't hash to the
+ *      commit origin reported is refused — a forged or replaced object can't speak for the reviewed commit;
+ *   5. its `.platform-guardian.json` is parsed like JSON.parse (the last duplicate key wins, as Guardian reads it).
+ * Anything that can't be established → { ok: false, reason } and every caller fails closed.
+ * `trust.allowLocalRemote` exists only for unit tests that call this function directly; the hook never passes it.
+ */
+export function jiraAuthorization(cwd, trust = {}) {
+  const { execFileSync } = process.getBuiltinModule("child_process");
+  const env = { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "", SSH_ASKPASS: "" };
+  const git = (args, timeout = 5000) => execFileSync("git", args, { cwd, encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"], timeout, env }).trim();
+  const raw = (args) => execFileSync("git", args, { cwd, stdio: ["ignore", "pipe", "ignore"], timeout: 5000, env: { ...env, GIT_NO_REPLACE_OBJECTS: "1" }, maxBuffer: 64 * 1024 * 1024 });
+  const fail = (reason) => ({ ok: false, reason });
+  let top;
+  try { top = git(["rev-parse", "--show-toplevel"]); } catch { return fail("this is not a git repository"); }
+  let urls = [], resolved = "";
+  try { urls = git(["-C", top, "config", "--get-all", "remote.origin.url"]).split("\n").filter(Boolean); } catch { urls = []; }
+  if (urls.length !== 1) return fail(urls.length ? "the origin remote has several URLs" : "the repository has no origin remote");
+  const url = urls[0];
+  try { resolved = git(["-C", top, "ls-remote", "--get-url", "origin"]); } catch { return fail("the origin remote's URL can't be read"); }
+  if (resolved !== url) return fail("the origin remote's URL is rewritten by git configuration (insteadOf)");
+  const network = /^(https|ssh|git\+ssh|ssh\+git):\/\/[^/]+\/./i.test(url) || /^[^/@:\\]+@[^/:]+:(?!\/)./.test(url) || /^[A-Za-z0-9.-]+\.[A-Za-z]{2,}:(?!\/)[^:]+$/.test(url);
+  if (!network && trust.allowLocalRemote !== true) return fail("the origin remote is not a network repository (a local path or file:// URL can be created on this machine)");
+  const { mkdtempSync, rmSync } = process.getBuiltinModule("fs");
+  const { tmpdir } = process.getBuiltinModule("os");
+  const { createHash } = process.getBuiltinModule("crypto");
+  const HARD = ["-c", "core.sshCommand=ssh", "-c", "http.sslVerify=true", "-c", "protocol.ext.allow=never", ...(trust.allowLocalRemote === true ? [] : ["-c", "protocol.file.allow=never"])];
+  const outside = (args, timeout) => {
+    const d = mkdtempSync(`${tmpdir()}/ono-jira-auth-`);
+    try {
+      const e = { ...env, GIT_CEILING_DIRECTORIES: d };
+      for (const k of ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT"]) delete e[k];
+      return execFileSync("git", args, { cwd: d, encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"], timeout, env: e }).trim();
+    } finally { rmSync(d, { recursive: true, force: true }); }
+  };
+  try { if (outside(["ls-remote", "--get-url", url], 5000) !== url) return fail("the origin remote's URL is rewritten by git configuration (insteadOf)"); } catch { return fail("the origin remote's URL can't be read"); }
+  const remoteSha = (ref) => {
+    const out = outside([...HARD, "ls-remote", ...(ref === "HEAD" ? ["--symref"] : []), url, ref], 8000);
+    const lines = out.split("\n");
+    const sym = /^ref: refs\/heads\/(\S+)\tHEAD$/.exec(lines.find((l) => l.startsWith("ref: ")) ?? "");
+    const want = ref === "HEAD" ? "HEAD" : ref;
+    const row = lines.find((l) => /^[0-9a-f]{40,64}\t/.test(l) && l.split("\t")[1] === want);
+    return row ? { sha: row.split("\t")[0], branch: ref === "HEAD" ? sym?.[1] ?? null : ref.replace(/^refs\/heads\//, "") } : null;
+  };
+  // An object read by its id, its hash recomputed: content that doesn't hash to the id is refused.
+  const verified = (type, id) => {
+    const body = raw(["-C", top, "--no-replace-objects", "cat-file", type, id]);
+    const algo = id.length === 64 ? "sha256" : "sha1";
+    const h = createHash(algo).update(Buffer.from(`${type} ${body.length}\0`)).update(body).digest("hex");
+    if (h !== id) throw Object.assign(new Error("forged"), { forged: true });
+    return body;
+  };
+  const configAt = (sha) => {
+    let commit;
+    try { git(["-C", top, "--no-replace-objects", "cat-file", "-e", `${sha}^{commit}`]); } catch { return { missing: true }; }
+    try { commit = verified("commit", sha).toString("utf-8"); } catch (e) { return e.forged ? { forged: true } : { missing: true }; }
+    const tree = /^tree ([0-9a-f]{40,64})\n/.exec(commit)?.[1];
+    if (!tree) return { forged: true };
+    let entries;
+    try { entries = verified("tree", tree); } catch (e) { return e.forged ? { forged: true } : { missing: true }; }
+    const len = sha.length / 2;
+    let blob = null;
+    for (let i = 0; i < entries.length;) {
+      const sp = entries.indexOf(0x20, i), nul = entries.indexOf(0, sp);
+      if (sp < 0 || nul < 0 || nul + 1 + len > entries.length) return { forged: true };
+      const mode = entries.subarray(i, sp).toString(), name = entries.subarray(sp + 1, nul).toString("utf-8");
+      if (name === ".platform-guardian.json" && /^100(644|755)$/.test(mode)) blob = entries.subarray(nul + 1, nul + 1 + len).toString("hex");
+      i = nul + 1 + len;
+    }
+    if (!blob) return { config: null };
+    let text;
+    try { text = verified("blob", blob).toString("utf-8"); } catch (e) { return e.forged ? { forged: true } : { missing: true }; }
+    try { return { config: JSON.parse(text) }; } catch { return { invalid: true }; }
+  };
+  let head;
+  try { head = remoteSha("HEAD"); } catch { return fail("the origin remote can't be reached to confirm its reviewed configuration"); }
+  if (!head) return fail("the origin remote reports no default branch");
+  let at = { ...head }, got = configAt(head.sha);
+  if (got.missing) return fail(`the reviewed commit ${head.sha.slice(0, 12)} of origin/${head.branch ?? "HEAD"} isn't fetched yet — run git fetch origin`);
+  if (got.forged) return fail(`the local copy of origin/${head.branch ?? "HEAD"}'s reviewed commit ${head.sha.slice(0, 12)} doesn't match its hash (replaced or altered objects)`);
+  if (got.invalid) return fail(`origin/${head.branch ?? "HEAD"}'s .platform-guardian.json is not valid JSON`);
+  const central = typeof got.config?.centralBranch === "string" ? got.config.centralBranch.trim().replace(/^refs\/heads\//, "") : "";
+  if (central && central !== head.branch) {
+    if (!/^[A-Za-z0-9._\/-]+$/.test(central) || central.startsWith("-")) return fail(`the reviewed centralBranch ${JSON.stringify(central)} is not a branch name`);
+    let c;
+    try { c = remoteSha(`refs/heads/${central}`); } catch { return fail("the origin remote can't be reached to confirm its reviewed configuration"); }
+    if (!c) return fail(`the reviewed centralBranch ${central} doesn't exist on origin`);
+    at = c; got = configAt(c.sha);
+    if (got.missing) return fail(`the reviewed commit ${c.sha.slice(0, 12)} of origin/${central} isn't fetched yet — run git fetch origin`);
+    if (got.forged) return fail(`the local copy of origin/${central}'s reviewed commit ${c.sha.slice(0, 12)} doesn't match its hash (replaced or altered objects)`);
+    if (got.invalid) return fail(`origin/${central}'s .platform-guardian.json is not valid JSON`);
+  }
+  const j = got.config?.jira;
+  const source = { remote: url, branch: at.branch, commit: at.sha };
+  if (!j || typeof j !== "object") return { ok: true, projects: {}, source };
+  const projects = {};
+  if (Array.isArray(j.projects)) for (const k of j.projects) { if (typeof k === "string") projects[k] = {}; }
+  else if (j.projects && typeof j.projects === "object") for (const [k, v] of Object.entries(j.projects)) projects[k] = v && typeof v === "object" ? v : {};
+  return { ok: true, projects, source };
+}
+
+/** The trusted authorisation as { projects, source } — or null when it can't be established (callers fail closed). */
+export function jiraConfig(cwd, trust = {}) {
   try {
-    const { execFileSync } = process.getBuiltinModule("child_process");
-    const { readFileSync } = process.getBuiltinModule("fs");
-    const { join } = process.getBuiltinModule("path");
-    const top = execFileSync("git", ["-C", cwd, "rev-parse", "--show-toplevel"], { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"], timeout: 5000 }).trim();
-    const j = JSON.parse(readFileSync(join(top, ".platform-guardian.json"), "utf-8"))?.jira;
-    if (!j || typeof j !== "object") return null;
-    const projects = {};
-    if (Array.isArray(j.projects)) for (const k of j.projects) { if (typeof k === "string") projects[k] = {}; }
-    else if (j.projects && typeof j.projects === "object") for (const [k, v] of Object.entries(j.projects)) projects[k] = v && typeof v === "object" ? v : {};
-    return { projects };
+    const a = jiraAuthorization(cwd, trust);
+    return a.ok ? { projects: a.projects, source: a.source } : null;
   } catch {
     return null;
   }
@@ -184,9 +289,15 @@ export function decideTracker(tool, rawInput, ctx = {}) {
   }
   const project = projectOf(input);
   if (project === null) return deny("the Jira project it writes to can't be determined from the call (a single project key or issue key), so its authorisation can't be checked (fail closed)");
-  const cfg = ctx.config === undefined ? jiraConfig(ctx.cwd ?? process.cwd()) : ctx.config;
+  let cfg = ctx.config, untrusted = null;
+  if (cfg === undefined) {
+    let a;
+    try { a = jiraAuthorization(ctx.cwd ?? process.cwd(), ctx.trust ?? {}); } catch { a = { ok: false, reason: "the reviewed configuration can't be read" }; }
+    if (a.ok) cfg = { projects: a.projects, source: a.source }; else { cfg = null; untrusted = a.reason; }
+  }
+  if (untrusted !== null) return deny(`the repository's Jira authorisation can't be established from its reviewed configuration: ${untrusted}. Jira authorisation is read only from .platform-guardian.json → "jira" as merged on the origin remote's reviewed branch — never from local changes, staged changes or unmerged commits (fail closed)`);
   const p = cfg?.projects?.[project];
-  if (!p) return deny(`project ${project} is not authorised for writes from this repository. A team authorises it by committing it in .platform-guardian.json → "jira": { "projects": { "${project}": {} } } (owner decision D7: no write to an unconfigured project)`);
+  if (!p) return deny(`project ${project} is not authorised for writes from this repository. A team authorises it in .platform-guardian.json → "jira": { "projects": { "${project}": {} } }, merged through a reviewed pull request into the branch origin serves as reviewed${cfg?.source ? ` (read from origin/${cfg.source.branch} @ ${String(cfg.source.commit).slice(0, 12)})` : ""}; a local, staged or unmerged change never authorises it (owner decision D7: no write to an unconfigured project)`);
   // Review (final validation): every transition selector present must be a configured one; a status target
   // (targetStatus, status) resolves a transition the configuration never named — denied (D1).
   const i0 = input ?? {};
@@ -205,7 +316,7 @@ export function decideTracker(tool, rawInput, ctx = {}) {
   const assignee = input?.assignee_account_id ?? input?.assignee?.id ?? input?.assignee ?? input?.fields?.assignee?.accountId ?? input?.fields?.assignee?.id ?? input?.additional_fields?.assignee?.accountId;
   const lines = [
     `ONO TRACKER WRITE — ${op}${via} on ${input?.issueIdOrKey ?? input?.issueKey ?? project}${destructive ? " (DESTRUCTIVE: it removes or changes data permanently)" : ""}`,
-    `Project ${project} — authorised for this repository in .platform-guardian.json.`,
+    `Project ${project} — authorised for this repository in its reviewed .platform-guardian.json${cfg?.source ? ` (origin/${cfg.source.branch} @ ${String(cfg.source.commit).slice(0, 12)}, origin = ${cfg.source.remote})` : ""}.`,
     ...(assignee !== undefined ? [`Assignee: ${JSON.stringify(assignee)} — only the ticket's reporter or the project's configured QA owner; never a guess (D1).`] : []),
     ...(transitionId !== undefined ? [`Transition: ${transitionId} (configured for ${project}).`] : []),
     `Exactly this payload is sent (sha256 ${payloadSha(sent).slice(7, 23)}…); anything different asks again:`,

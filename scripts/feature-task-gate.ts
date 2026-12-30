@@ -34,11 +34,12 @@ import { loadFeatureDoc, resolveFeatureDocs } from "./feature-docs.ts";
 import { questionsGate, questionsPath, type GateDocs } from "./feature-questions.ts";
 import { withFeatureLock } from "./lifecycle-lock.ts";
 import { dependencyVerdict, describeDependencyProblems, readTaskState } from "./task-state.ts";
+import { blockContext } from "./block-verification.ts";
 
 export type TaskOp = "start" | "restart" | "resume" | "complete" | "checkpoint" | "stop";
 
 /** Flow stages at which every planning approval is in place and current. */
-export const PLANNING_COMPLETE = new Set(["implementation", "dependencies-blocked", "review-required", "review-blocking", "pre-pr-required", "ready-for-pr"]);
+export const PLANNING_COMPLETE = new Set(["implementation", "dependencies-blocked", "block-verification-required", "review-required", "review-blocking", "pre-pr-required", "ready-for-pr"]);
 
 const AUTHORISING = new Set<TaskOp>(["start", "restart", "resume", "complete"]);
 
@@ -102,14 +103,19 @@ export function featureTaskPrecondition(rootIn: string, feature: string, taskId:
   // proven (walkDependencies), no unreadable depends-on part, no missing task, no cycle. A start, a new
   // attempt and a completion are refused otherwise; a resumed run is judged when it completes.
   if (op === "start" || op === "restart" || op === "complete") {
-    const dv = dependencyVerdict(readTaskState(root, feature, r.tb.abs).tasks, taskId);
+    const ctx = blockContext(root, feature, r.tb.buf.toString("utf-8"));
+    const dv = dependencyVerdict(readTaskState(root, feature, r.tb.abs).tasks, taskId, ctx);
+    const unv = dv.problems.find((p) => p.reason === "unverified");
+    const unverifiedBlock = unv ? ctx.blockOf(unv.path[unv.path.length - 1]) : null;
     if (!dv.ok) {
       const invalid = dv.problems.some((p) => p.reason === "unreadable" || p.reason === "missing" || p.reason === "cycle" || p.reason === "removed");
       return refusal(taskId, invalid ? "DEPENDENCY_DECLARATION_INVALID" : "DEPENDENCIES_NOT_PROVEN", `${op} of ${taskId} — ${invalid ? "its dependency declaration is invalid" : "a dependency is not complete"}: ${describeDependencyProblems(dv.problems)}`, {
         dependency_problems: dv.problems,
         route: invalid
           ? `/dev-feature-start ${feature} — correct the Task Breakdown's depends-on (task ids, or a range such as T39–T50), then approve the planning again`
-          : `/implement-task ${feature} <the task named last in each path> — or, for work done outside the plugin, a person records it as a human-attested complete`,
+          : unverifiedBlock !== null
+            ? `/verify-block feature:${feature}/${unverifiedBlock} — the dependency is implemented; its Execution Block's verification must pass before work outside the block builds on it`
+            : `/implement-task ${feature} <the task named last in each path> — or, for work done outside the plugin, a person records it as a human-attested complete`,
       });
     }
   }

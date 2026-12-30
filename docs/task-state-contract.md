@@ -103,7 +103,7 @@ a random component. A `resume` is the same run and never increments it.
 {
   "taskStateSchemaVersion": 1,
   "feature": "biometric-login",
-  "producedBy": { "plugin": "ono-mobile-dev-plugin", "version": "0.9.9" },
+  "producedBy": { "plugin": "ono-mobile-dev-plugin", "version": "0.9.10" },
   "tasks": {
     "T1": {
       "state": "complete",
@@ -579,7 +579,7 @@ A run on a plan records `plan` and `evidence` in its `upstream`. A plan change t
 
 The `chain` verdict for a plan names that gate and never reports a stale feature stage.
 
-**Deferred criteria (bug work only).** An acceptance criterion carries an optional `status`: `passed` (the same as `met: true`), `failed` (blocks `complete`), or `deferred_to_cycle_verification`, recorded `{ "criterion", "met": false, "status": "deferred_to_cycle_verification" }`. A deferred criterion is neither met nor failed: the task may complete, and the cycle's consolidated verification (`scripts/bug-verification.ts`, `docs/bug-work-plan-contract.md` § *Consolidated verification*) verifies it once for the whole cycle. A deferred criterion can never also be met. Feature work cannot defer a criterion: its `complete` still needs every criterion `met: true` (`complete-without-verification`). Automated checks are unchanged — validation entries are required and a failing developer test blocks, for bug work as for feature work.
+**Deferred criteria (bug work only).** An acceptance criterion carries an optional `status`: `passed` (the same as `met: true`), `failed` (blocks `complete`), or `deferred_to_cycle_verification`, recorded `{ "criterion", "met": false, "status": "deferred_to_cycle_verification" }`. A deferred criterion is neither met nor failed: the task may complete, and the cycle's consolidated verification (`scripts/bug-verification.ts`, `docs/bug-work-plan-contract.md` § *Consolidated verification*) verifies it once for the whole cycle. A deferred criterion can never also be met. Feature work defers only inside an Execution Block (0.9.10, below); a feature with no Execution Blocks section still needs every criterion `met: true` (`complete-without-verification`), exactly as before. Automated checks are unchanged — validation entries are required and a failing developer test blocks, for bug work as for feature work.
 
 **Bug completion (`invalid-bug-completion`).** On top of every `complete` rule above:
 - The plan row's acceptance criteria are recorded verbatim and settled: met, or — for a criterion only a person can verify — deferred to the fix cycle's consolidated verification.
@@ -588,6 +588,12 @@ The `chain` verdict for a plan names that gate and never reports a stale feature
   - `developerTesting.regression`, either:
     - `{ "command", "failedBefore": true, "passesAfter": true }`, where the command is one of the passing `developerTesting.runs`; or
     - `{ "notFeasibleReason" }`, plus a `VERIFY-4` developer-testing debt owned by `developer`.
+
+**Execution Blocks (0.9.10).** A feature's Task Breakdown may group tasks into Execution Blocks (`docs/planning-doc-contract.md` § *Execution Blocks*). Each task keeps its own record, attempt and criteria; nothing new is stored.
+- **Deferral (`deferral-not-allowed`).** A task of a `normal` or `trivial` block may record a criterion only a person can verify `{ "criterion", "met": false, "status": "deferred_to_block_verification" }`; the block's one consolidated verification (`bug-verification.ts … feature:<feature>/B<n>`) checks it. A task of a `high` block, a task in no block, and `deferred_to_cycle_verification` (bug work's) are refused.
+- **Block completion (`invalid-block-completion`).** A block task records its row's acceptance criteria verbatim, each met or (where allowed) deferred — so the block's checklist lists exactly the row's text and no criterion is dropped.
+- **Derived status.** A complete task with deferred criteria is *implemented*; it is *verified* once its block's verification is fresh and passed (`feature-flow.ts` reports both). A task with no deferred criterion, or a single task, is verified when complete.
+- **Dependencies.** An implemented task satisfies a dependent in its own block only; any other dependent needs it verified (`dependencyVerdict` reason `unverified`, refused `DEPENDENCIES_NOT_PROVEN` with the route `/verify-block`).
 
 ## Bug work: direct invocation (0.9.5)
 

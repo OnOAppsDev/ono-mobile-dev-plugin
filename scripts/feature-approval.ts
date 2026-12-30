@@ -70,7 +70,8 @@ import { canonicalLineEndings } from "./line-endings.ts";
 import { questionsGate, KIND_STAGE, type GateDocs, type GateResult, type QuestionView } from "./feature-questions.ts";
 import { FEATURE_SLUG, withFeatureLock } from "./lifecycle-lock.ts";
 import { writeStdout } from "./write-output.ts";
-import { breakdownDependencyProblems } from "./task-state.ts";
+import { breakdownBlockProblems, breakdownBlockWarnings, breakdownDependencyProblems } from "./task-state.ts";
+import { parseExecutionBlocks } from "./execution-blocks.ts";
 
 export type FeatureApprovalKind = "feature-analysis" | "dd" | "feature-plan" | "feature-qa-handoff";
 export type Role = "feature-analysis" | "dd" | "dev-plan" | "task-breakdown" | "qa-handoff";
@@ -686,6 +687,9 @@ export function approveFeature(root: string, kind: FeatureApprovalKind, path: st
     const tb = c.members.find((m) => m.role === "task-breakdown");
     const dp = tb ? breakdownDependencyProblems(tb.buf.toString("utf-8")) : [];
     if (dp.length) return refuse("TASK_DEPENDENCY_INVALID", `${tb!.rel}: the depends-on declarations are invalid — ${dp.join("; ")}. Use task ids, or a range such as T39–T50; nothing was approved`, { dependency_problems: dp });
+    // 0.9.10 (D2): the Execution Blocks are part of what is approved — invalid blocks are never approved.
+    const bp = tb ? breakdownBlockProblems(tb.buf.toString("utf-8")) : [];
+    if (bp.length) return refuse("EXECUTION_BLOCKS_INVALID", `${tb!.rel}: the Execution Blocks are invalid — ${bp.join("; ")}; nothing was approved`, { block_problems: bp });
   }
   // B4b: the kind's own preconditions (the handoff: approved chain, fresh review, no Blocking finding,
   // every task complete, the Major acknowledgements, the QA sections), under the same lock.
@@ -891,7 +895,13 @@ export function approvalRequest(root: string, kind: FeatureApprovalKind, path: s
   const qg = approvalQuestionsGate(root, kind, c);
   const cc = consistencyCheck(root, kind, c);
   // The questions and consistency sentences go before the reply instruction, so the stated answer stays last.
-  const qs = questionsSentence(label, qg.questions, mode === "reconfirm" ? "Reconfirming" : "Approving") + consistencySentence(kind, cc, mode === "reconfirm" ? "Reconfirming" : "Approving") + (HOOKS[kind]?.questionSentence?.(root, c) ?? "");
+  // 0.9.10 (D2): a Task Breakdown's Execution Blocks are presented with it; the size signal is advisory.
+  const tbMember = kind === "feature-plan" ? c.members.find((m) => m.role === "task-breakdown") : undefined;
+  const tbText = tbMember ? tbMember.buf.toString("utf-8") : "";
+  const blocks = tbMember ? parseExecutionBlocks(tbText).blocks : [];
+  const blockWarnings = tbMember ? breakdownBlockWarnings(tbText) : [];
+  const blockSentence = (blocks.length ? ` Its Execution Blocks — ${blocks.map((b) => `${b.id} (${b.tasks.join(", ")}; ${b.risk ?? "?"} risk)`).join(", ")} — are each implemented in one run and verified once, together; high-risk blocks are checked inside each task.` : "") + (blockWarnings.length ? ` Note: ${blockWarnings.map((w) => w.message).join(" ")}.` : "");
+  const qs = questionsSentence(label, qg.questions, mode === "reconfirm" ? "Reconfirming" : "Approving") + consistencySentence(kind, cc, mode === "reconfirm" ? "Reconfirming" : "Approving") + (HOOKS[kind]?.questionSentence?.(root, c) ?? "") + blockSentence;
   if (qs) {
     const at = question.search(/ To (approve|reconfirm), reply: /);
     question = at < 0 ? question + qs : question.slice(0, at) + qs + question.slice(at);
@@ -917,6 +927,8 @@ export function approvalRequest(root: string, kind: FeatureApprovalKind, path: s
     questions: qg.questions,
     questions_gate: { ok: qg.ok, file: qg.file, reasons: qg.reasons.map((r) => ({ code: r.code, message: r.message })) },
     consistency: cc,
+    ...(blocks.length ? { execution_blocks: blocks.map((b) => ({ id: b.id, tasks: b.tasks, risk: b.risk })) } : {}),
+    ...(blockWarnings.length ? { warnings: blockWarnings } : {}),
   };
 }
 

@@ -499,7 +499,8 @@ try {
       // Re-pinned for 0.9.7 R4 (2026-12-20), owner-authorised final validation: the Feature Flow tool discipline also forbids inline code (node -e, python -c), after a live run raised one inline-code prompt; no Bug Flow step changed.
       "commands/dev-design-start.md": "e072daeeaffd8e9c6ee5cf04222a5a5922d461c88ffb66c79cef6f03bf5f7c4d",
       // Re-pinned for 0.9.7 R4 (2026-12-20), owner-authorised final validation: the Feature Flow tool discipline also forbids inline code (node -e, python -c), after a live run raised one inline-code prompt; no Bug Flow step changed.
-      "commands/dev-feature-start.md": "b25451026b4975811d51e285f0ffb03ae8f3fbc1ce5141f0364453cc89601e92",
+      // Re-pinned for 0.9.10 (2026-12-29), owner-authorised Execution Blocks: step 5 sizes tasks by cohesion and groups them into Execution Blocks; the approval step names B1 and the EXECUTION_BLOCKS_INVALID / BREAKDOWN_LARGE_UNGROUPED outcomes; no Bug Flow step changed. execution-blocks.test.ts pins them.
+      "commands/dev-feature-start.md": "7f058d812ca5f875ad2b2f31d107b67b378628166c5bccab8b830bfb6a669a01",
       // Step 7 extended /create-dev-qa-notes with bug:<key>; qa-handoff-gate.test.ts pins its feature body verbatim.
       // Re-pinned for 0.9.6 DEV-41 with DEV-16 B4b (2026-12-16), owner condition: /prepare-mobile-release step 5 now runs the release open-questions gate (feature-release-gate.ts); nothing else moved. feature-qa-handoff.test.ts (B4b-39) pins the step.
       "commands/prepare-mobile-release.md": "d8ea0619f3a100992d8c55cc058ad235ccc5ddb0b7ba0b0c7f5c981592a2bddd",

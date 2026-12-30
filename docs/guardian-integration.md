@@ -276,12 +276,12 @@ part is listed separately and is a **release** requirement, not an implementatio
 - **RC-F1:** the pre-authorised commit is `git commit -m <message> [-m <paragraph>]…`. Inside double quotes `\$`, `` \` ``, `\"` and `\\` are literal; an unescaped `$`, a substitution or any other option is never allowed. With Guardian 0.9.4, a commit with a `$` in its message or a `Co-Authored-By` trailer now gets no second prompt.
 - **Jira writes:** a separate hook, `hooks/confirm-tracker-writes.json` → `hooks/lib/tracker-write-guard.mjs`, on `mcp__*atlassian|jira|confluence*` tools.
   - Every write is asked with the full payload and its sha256.
-  - Denied: bypass/dontAsk, a project not in `.platform-guardian.json` `jira.projects`, a project that can't be determined (every project or issue reference at any depth must name the one authorised project), an unconfigured transition or a status target (`targetStatus`, `status`), a secret, a local path or invisible/bidirectional characters, a payload too long to show.
+  - Denied: bypass/dontAsk, a project not in `.platform-guardian.json` `jira.projects` (0.9.10: read only from the reviewed configuration on origin — § 13), a project that can't be determined (every project or issue reference at any depth must name the one authorised project), an unconfigured transition or a status target (`targetStatus`, `status`), a secret, a local path or invisible/bidirectional characters, a payload too long to show.
   - Reads get no decision.
   - The connector's generic `executeRead` / `executeWrite` / `executeDestructive` tools are judged by the operation they name (`name`) and its `inputs`; any other top-level argument, a missing name or non-object inputs is denied. The confirmation shows, and the sha binds, the whole call.
   - Jira writes from the shell (REST API, acli) are denied by the decision guard.
   - The decision guard's contract above is unchanged.
-- **New records** live under `docs/bugs/**` and `docs/reviews/**`, which Guardian's commit allowlist already covers: `plan-premises.json`, `clarification.json`, `discoveries.json`.
+- **New records** live under `docs/bugs/**` and `docs/reviews/**`: `plan-premises.json`, `clarification.json`, `discoveries.json`. *Corrected in 0.9.10:* Guardian 0.9.5's allowlist covers these paths only as **stays out unless asked**, not as required commit content. PR readiness requires `discoveries.json` once it exists, so a work item with a discovery needs **Guardian 0.9.6** (`requiredInPr`) for its delivery commit to carry it; with Guardian 0.9.5 the `git add` is refused and readiness reports `REQUIRED_DOCS_NOT_COMMITTED`. `clarification.json` and `plan-premises.json` are not required and stay out.
 
 **Older Guardian (0.9.3 and earlier).**
 - It asks on its known decision helpers, and on every commit and push, as before. Claude Code merges simultaneous asks into one dialog, so there are two prompts at delivery.
@@ -290,6 +290,43 @@ part is listed separately and is a **release** requirement, not an implementatio
 **Guardian's integration test** (`tests/dev-plugin-integration.sh`, 0.9.7 section), run against 0.9.8: 33 of 35. The two differences are expected, stricter behaviour:
 - `Bug-Transition.ts` is now denied by the Dev guard, where Guardian's test expected Guardian's own ask.
 - Its fixture has no `origin` remote, so the push destination can't be resolved and is refused. With an `origin`, the same push is "Delivery authorised in advance".
+
+## 13. 0.9.10: trusted Jira authorisation, heredoc commits, merge detection (Tom's review of 0.9.9 / Guardian 0.9.6)
+
+**Jira authorisation is read only from the reviewed configuration (P0).** `hooks/lib/tracker-write-guard.mjs` `jiraAuthorization` — used by the tracker guard, `discoveries.ts` and `bug-clarification.ts` — reads `.platform-guardian.json` → `jira` from the commit the **origin remote** serves for its default branch (`git ls-remote --symref origin HEAD`), or for the `centralBranch` that commit names, and only once that commit is fetched. The working tree, the index, local commits, local refs (`origin/main` can be moved locally) and unmerged branches (pushed or not) never authorise a project. Fail closed — every write denied, with the reason — when origin is missing, has several URLs, is rewritten by `insteadOf`, is a local path or `file://`/plain `http://` URL, can't be reached, or its reviewed commit isn't fetched (`git fetch origin`). `ls-remote` runs **outside the repository** (an empty temporary directory), so no repository-local setting — a `remote.<url>.url` alias, proxy, CA, ssh command — shapes the answer. The reviewed commit, its root tree and the config blob are read with replace objects off and **their hashes recomputed** by the dev plugin (independent review: git neither re-hashes loose objects nor ignores `refs/replace`), so a replaced or forged object is refused. Content-bound approval is unchanged: the confirmation shows the payload and its sha256, and now names the reviewed source (`origin/<branch> @ <commit>, origin = <url>`). Independent of Guardian 0.9.6's ask on edits to the `jira` key; with Guardian 0.9.5 the dev plugin's check alone holds.
+- *Stated limit — repointing origin (assessed, not a regression).* The trust anchor is the repository the configured origin URL names, plus the developer's own global git/ssh configuration. An agent that repoints origin can make another repository's reviewed configuration speak.
+  - **It is not a regression.** Through 0.9.9 the working-tree file authorised, so one file edit was enough. Now an agent needs all of:
+    1. a change to `.git/config` — `git remote set-url`, which Claude Code's permission flow shows unless the developer allowed it;
+    2. a network repository the developer's credentials can read, whose reviewed default branch lists the target project — one created with `gh repo create` and a push (more commands), or an existing repository legitimately authorised for that project;
+    3. a `git fetch` of it.
+  - **The developer still decides.** Every Jira write is still a confirmation that shows the full payload, its sha256 and `origin = <url>`, so a repointed origin is visible at the moment of approval.
+  - **Why existing mechanisms can't close it:**
+    - Neither the Dev Plugin nor Guardian 0.9.6 guards remote configuration: Guardian's write guard protects `.git/ono-locks/*` and the `jira` key, not `.git/config`; the Dev push check judges where a push goes, not URL changes.
+    - Remote-tracking refs and every record in the repository are agent-writable.
+    - An identity declared in the reviewed configuration is self-asserted by whichever repository is queried.
+    - Closing the gap needs an identity pinned outside the repository — new infrastructure, out of scope.
+    - An ask on `git remote set-url` would be defence in depth only: a Write to `.git/config` or a script gets around it.
+  - **Residual risk: low.** The project list is a scope rule, not the authorisation. The developer's per-write confirmation is the authorisation, and it is unchanged.
+- *Team impact:* a project listed only locally, or on an unmerged branch, is no longer authorised — merge the configuration change through review, then `git fetch origin`.
+
+**Heredoc commit messages.** The pre-authorised commit now also accepts `git commit [-m "<message>"]… -m "$(cat <<'DELIM'` … `DELIM` `)"` (`heredocCommit`), and only when the literal message is certain: a single-quoted delimiter, the body ending at its first delimiter line, only `)"` after it, no `'` `"` `` ` `` `\` `$` `#` in the body (bash 3.2 reads `#` as a comment inside `$(…)`) and balanced parentheses (checked identical in bash 3.2, bash, zsh and sh). Any other heredoc (unquoted delimiter, an apostrophe or `$` in the message, anything after the substitution) keeps the normal confirmation. With Guardian 0.9.6 a qualifying heredoc delivery commit gets no second prompt; Guardian's integration test still expects "asked once" — an outdated expectation, as RC-F1's was.
+
+**Decision and merge / release detection.** A command proven to be one literal command — a plugin helper call or the delivery form — is judged as itself first, so merge or release words in its quoted arguments (a decision's `--reason`, a commit message) are data: a decision is asked as `ONO DECISION —`, never as a merge. A command proven to only read or print text — plain words joined by `&&` at most, each `grep`/`egrep`/`fgrep`/`echo`/`printf` or `git log|grep|show|diff` — is not asked either (`grep -rn "gh pr merge" docs/`). Everything else keeps the 0.9.8 rule: a merge or release named anywhere is asked, whatever wraps it (`timeout`, `nice`, `if`/`while`, `!`, `find -exec`, a git alias, a subshell, a process substitution, a backslash-newline split). A first command-position matcher missed these wrapped forms and was replaced after the independent review. A decision and a merge or release in one command is now **denied by the dev plugin itself** (Guardian refuses it too). Merge and release keep their own ask, denied in bypass/dontAsk.
+
+**Execution Blocks.** `bug-verification record "feature:<f>/B<n>"` is the existing decision call (Guardian silent, the dev plugin asks); `execution-blocks.ts order` and `bug-verification automated` are routine on both sides. Block verification artifacts (`docs/reviews/<f>/verification-B<n>.md`) are not required in the PR (as a bug's `verification-c<n>.md`), so Guardian keeping them out of commits is correct.
+
+**Minimum Guardian per workflow.**
+
+| Workflow | Guardian |
+|---|---|
+| Feature and Bug Flow, Execution Blocks, trusted Jira authorisation, heredoc / trailer delivery commits | 0.9.4 or later (one prompt per decision; delivery without a second prompt) |
+| A work item with a discovery (`discoveries.json` required in the PR) | **0.9.6** |
+| Guarding an edit of `.platform-guardian.json` → `jira` before it is reviewed | 0.9.6 (the dev plugin's own check needs no Guardian) |
+| Bugs sent back to QA shown as waiting at session start | 0.9.6 |
+
+**Verified against the released Guardian** (`v0.9.6` at `1d3ea69`, and `v0.9.5`):
+- `tests/dev-plugin-integration.sh`: 0.9.6 44/45 and 0.9.5 37/39, every difference the intended no-second-prompt delivery commit (heredoc; on 0.9.5 also the trailer).
+- `Task Planning/dev-plugin-0.9.10/validation/guardian096-check.sh` (both sides' real hooks): 0.9.6 15/15, 0.9.5 14/14 — the `jira` edit asked (0.9.6) / not guarded (0.9.5) while the dev plugin denies a locally added project; `discoveries.json` committed (0.9.6) / refused (0.9.5); block verification artifacts stay out; the block decision asked once; routine helpers silent; merge and release asked; decision + merge refused.
 
 ## Unchanged
 

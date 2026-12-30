@@ -29,7 +29,7 @@ import { createHash } from "crypto";
 import { tmpdir } from "os";
 import { dirname, join } from "path";
 // @ts-ignore — plain ES module without types
-import { decide, DECISION_VERBS, readyState } from "../hooks/lib/decision-call-guard.mjs";
+import { decide, DECISION_VERBS, readyState, heredocCommit } from "../hooks/lib/decision-call-guard.mjs";
 
 const HERE = import.meta.dirname ?? __dirname;
 const REPO_ROOT = dirname(HERE);
@@ -512,6 +512,39 @@ for (const [name, cmd, exp] of cases) check(name, got(cmd, rootFor(name)) === ex
   ];
   for (const [name, cmd] of never) check(`RC-F1 never allowed: ${name}`, dec(cmd) !== "allow", dec(cmd));
   // Read exactly as bash reads it: the escaped quotes keep "; git push origin main ;" inside the one message.
+  // 0.9.10 (Guardian 0.9.6 note): the quoted-heredoc message Claude Code writes — literal only.
+  const HD = (body: string, delim = "EOF", tail = ')"', pre = "git commit") => `${pre} -m "$(cat <<'${delim}'\n${body}\n${delim}\n${tail}`;
+  const hdOk: Array<[string, string]> = [
+    ["a heredoc message with a trailer", HD("feat(cart): add the badge\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>")],
+    ["a heredoc after -m subject", HD("Body line (with parens)", "MSG", ')"', 'git commit -m "feat: x"')],
+    ["a heredoc with cd prefix", HD("fix: y", "EOF", ')"', `cd "${w}" && git commit`)],
+    ["a heredoc mentioning gh pr merge and git push (data)", HD("docs: never gh pr merge here; git push origin main is refused")],
+  ];
+  for (const [name, cmd] of hdOk) check(`HD allowed after the ready decision: ${name}`, dec(cmd) === "allow", dec(cmd));
+  const hdNever: Array<[string, string]> = [
+    ["an unquoted delimiter (expansion)", "git commit -m \"$(cat <<EOF\nfix: $(whoami)\nEOF\n)\""],
+    ["a double-quoted delimiter", 'git commit -m "$(cat <<"EOF"\nfix: x\nEOF\n)"'],
+    ["a $ in the body", HD("fix: $(touch /tmp/pwned)")],
+    ["a backtick in the body", HD("fix: `id`")],
+    ["a double quote in the body (could leave the outer word)", HD('fix: x)" ; touch /tmp/pwned ; echo "')],
+    ["an apostrophe in the body", HD("fix: don't")],
+    ["a backslash in the body", HD("fix: a\\b")],
+    ["unbalanced parentheses (bash 3.2 reads them differently)", HD("fix: a)")],
+    ["an unclosed parenthesis", HD("fix: (a")],
+    ["a # in the body (bash 3.2 reads a comment inside $(…): message would differ)", HD("x # (\n) y")],
+    ["an unquoted delimiter even with a plain body", 'git commit -m "$(cat <<EOF\nfix: plain\nEOF\n)"'],
+    ["a command after the heredoc", HD("fix: x", "EOF", ')" && git push origin main')],
+    ["a second command inside the substitution", HD("fix: x", "EOF", '; touch /tmp/pwned)"')],
+    ["the delimiter line ends the body early (rest would run)", HD("fix: x\nEOF\ntouch /tmp/pwned")],
+    ["another option (--amend)", HD("fix: x", "EOF", ')"', "git commit --amend")],
+    ["a dangling -m before the heredoc (git would take \"-m\" as the message, the body as a pathspec)", HD("fix: x", "EOF", ')"', "git commit -m")],
+    ["a second command before the heredoc -m", HD("fix: x", "EOF", ')"', "git commit -m && echo")],
+    ["cat replaced by another program", 'git commit -m "$(sh <<\'EOF\'\nfix: x\nEOF\n)"'],
+    ["an empty body", HD("   ")],
+  ];
+  for (const [name, cmd] of hdNever) check(`HD never allowed: ${name}`, dec(cmd) !== "allow", dec(cmd));
+  check("HD the literal message is what the parser returns", JSON.stringify(heredocCommit(HD("feat: a\n\nCo-Authored-By: B <b@c>"))?.message) === JSON.stringify("feat: a\n\nCo-Authored-By: B <b@c>"));
+  check("HD without the ready decision the heredoc commit is not allowed (normal confirmation)", decide(HD("feat: x"), R, { cwd: w, readyState: () => ({ ok: false }) }) === null);
   check("RC-F1 ; git push inside an escaped-quote message is part of the message, not a command", dec('git commit -m "a\\" ; git push origin main ; echo \\""') === "allow");
   check("RC-F1 …while the same text unquoted is a push to main and denied", dec('git commit -m "a" ; git push origin main') === "deny");
   check("RC-F1 the delivery reason keeps Guardian's prefix", ((decide('git commit -m "\\$x" -m "y"', R, { cwd: w, readyState: READY }) as any)?.reason ?? "").startsWith("Delivery authorised in advance"));
@@ -539,6 +572,46 @@ for (const [name, cmd, exp] of cases) check(name, got(cmd, rootFor(name)) === ex
   const src = readFileSync(mod, "utf-8");
   check("CONTRACT the delivery allow keeps the reason prefix Guardian matches", src.includes("reason: `Delivery authorised in advance for ${ready.work}"));
   check("CONTRACT the hook script and its plugin.json registration are in place (Guardian's dev_confirms)", readFileSync(join(REPO_ROOT, "hooks", "confirm-decision-calls.sh"), "utf-8").includes("decision-call-guard.mjs") && readFileSync(join(REPO_ROOT, ".claude-plugin", "plugin.json"), "utf-8").includes("confirm-decision-calls"));
+}
+
+/* MB 0.9.10 (Tom's review): merge / release judged at command boundaries; decisions first; combined refused */
+{
+  const D = (cmd: string, mode = "default") => decide(cmd, R, { cwd: "/t", mode }) as any;
+  const DEC = `node --no-warnings "${R}/scripts/bug-transition.ts" apply reactivate bug:BUG-44 --root . --expect t --by "dana d@x"`;
+  for (const [name, cmd] of [
+    ["grep for the words", 'grep -rn "gh pr merge" docs/'],
+    ["git log --grep", 'git log --oneline --grep="gh release create"'],
+    ["echo of a release command", "echo 'run gh release create v1 later'"],
+    ["a commit message that mentions merging", 'git commit -m "docs: explain gh pr merge"'],
+  ] as Array<[string, string]>) check(`MB no false positive: ${name}`, !/Merge a pull request|release/.test(D(cmd)?.reason ?? ""), JSON.stringify(D(cmd)));
+  const dr = D(`${DEC} --reason "then gh pr merge 5"`);
+  check("MB a decision whose --reason mentions a merge is asked as the decision (ONO DECISION)", dr?.decision === "ask" && /^ONO DECISION/.test(dr.reason), JSON.stringify(dr));
+  for (const [name, cmd] of [
+    ["plain", "gh pr merge 12 --squash"],
+    ["after a separator", "git status; gh pr merge 12"],
+    ["after &&", "git fetch && gh pr merge 12"],
+    ["with an env prefix", "GH_TOKEN=x gh pr merge 12"],
+    ["through a wrapper", "command gh pr merge 12"],
+    ["inside bash -c", 'bash -c "gh pr merge 12"'],
+    ["inside $( )", 'echo "$(gh pr merge 12)"'],
+    ["by path", "/opt/homebrew/bin/gh pr merge 12"],
+    ["release create", "gh release create v1.2.0"],
+    ["glab mr merge", "glab mr merge 3"],
+    ["REST merge endpoint", "curl -X PUT https://api.github.com/repos/o/r/pulls/5/merge"],
+    ["GraphQL merge", "gh api graphql -f query='mutation { mergePullRequest(input:{pullRequestId:\"x\"}) { clientMutationId } }'"],
+  ] as Array<[string, string]>) check(`MB merge/release still asked: ${name}`, D(cmd)?.decision === "ask", JSON.stringify(D(cmd)));
+  // Independent review 0.9.10 (P0-3): forms a command-position reading missed — all still asked.
+  for (const cmd of [
+    "timeout 60 gh pr merge 1", "nice -n 5 gh pr merge 1", "if true; then gh pr merge 1; fi", "if gh pr merge 1; then :; fi",
+    "! gh pr merge 1", "while gh pr merge 1; do break; done", "find . -exec gh pr merge 1 \\;", "arch -arm64 gh pr merge 1",
+    "stdbuf -o0 gh release create v1", "git -c alias.m='!gh pr merge 1' m", "( curl -X PUT https://api.github.com/repos/o/r/pulls/1/merge )",
+    "{ gh api -X PUT repos/o/r/pulls/1/merge; }", "cat <(gh api -X PUT repos/o/r/pulls/1/merge)", "timeout 9 curl -X PUT https://api.github.com/repos/o/r/pulls/1/merge",
+    "gh pr merg\\\ne 1", "grep -rn x . && gh pr merge 1", "echo $(gh pr merge 1)", "rg --pre 'gh pr merge 1' x", "git log --oneline; gh pr merge 1",
+  ]) check(`MB still asked (review P0-3): ${JSON.stringify(cmd)}`, D(cmd)?.decision === "ask" && D(cmd, "bypassPermissions")?.decision === "deny", JSON.stringify(D(cmd)));
+  check("MB merge in bypass mode: denied", D("gh pr merge 12", "bypassPermissions")?.decision === "deny");
+  const comb = D(`${DEC} && gh pr merge 12`);
+  check("MB a decision and a merge in one command: denied by the dev plugin (one click, two decisions)", comb?.decision === "deny" && /two separate decisions/.test(comb.reason), JSON.stringify(comb));
+  check("MB …also with the release", D(`gh release create v1 ; ${DEC}`)?.decision === "deny");
 }
 
 console.log(failures === 0 ? "\nAll decision-call-guard checks passed." : `\n${failures} decision-call-guard check(s) FAILED.`);

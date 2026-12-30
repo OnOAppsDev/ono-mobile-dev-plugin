@@ -21,11 +21,13 @@
  */
 
 import { spawnSync } from "child_process";
-import { mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "fs";
+import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "fs";
+import { deflateSync } from "zlib";
 import { tmpdir } from "os";
 import { dirname, join } from "path";
 // @ts-ignore — plain ES module without types
-import { decideTracker, payloadSha, projectOf } from "../hooks/lib/tracker-write-guard.mjs";
+import { decideTracker, payloadSha, projectOf, jiraAuthorization, jiraConfig } from "../hooks/lib/tracker-write-guard.mjs";
+import { draftTicket } from "./discoveries.ts";
 // @ts-ignore — plain ES module without types
 import { decide } from "../hooks/lib/decision-call-guard.mjs";
 
@@ -114,8 +116,10 @@ const COMMENT = { cloudId: "c1", issueIdOrKey: "YAMM-1248", commentBody: "The ti
   const run = (tool: string, input: unknown, extra: Record<string, unknown> = {}) =>
     spawnSync("bash", [hook], { input: JSON.stringify({ tool_name: tool, tool_input: input, cwd: t, ...extra }), encoding: "utf-8", env: { ...process.env, CLAUDE_PLUGIN_ROOT: REPO_ROOT } });
   const decision = (o: string) => { try { return JSON.parse(o).hookSpecificOutput?.permissionDecision ?? "none"; } catch { return "unparsable"; } };
-  check("J4 hook: a write to the authorised project is asked", decision(run(`${T}createJiraIssue`, CREATE).stdout) === "ask");
-  check("J4 hook: the repository's .platform-guardian.json decides (ACME is not in it)", decision(run(`${T}createJiraIssue`, { ...CREATE, projectKey: "ACME" }).stdout) === "deny");
+  // 0.9.10 (Tom's P0): a working-tree .platform-guardian.json never authorises — this repository has no reviewed origin.
+  const wt = run(`${T}createJiraIssue`, CREATE);
+  check("J4 hook: a project listed only in the working tree's .platform-guardian.json is denied (no reviewed configuration)", decision(wt.stdout) === "deny" && /reviewed configuration/.test(wt.stdout), wt.stdout);
+  check("J4 hook: an unlisted project is denied too", decision(run(`${T}createJiraIssue`, { ...CREATE, projectKey: "ACME" }).stdout) === "deny");
   check("J4 hook: a read is {}", run(`${T}getJiraIssue`, { issueIdOrKey: "YSV-1" }).stdout.trim() === "{}");
   check("J4 hook: bypass mode denies", decision(run(`${T}createJiraIssue`, CREATE, { permission_mode: "bypassPermissions" }).stdout) === "deny");
   if (process.platform !== "win32") {
@@ -213,6 +217,115 @@ const COMMENT = { cloudId: "c1", issueIdOrKey: "YAMM-1248", commentBody: "The ti
   check("RV6 a repository-relative path is not mistaken for a local one", XD("addOrEditJiraIssueComment", { cloudId: "c1", issueIdOrKey: "YSV-1", commentBody: "see src/Users/list.ts and docs/home/x.md" }) === "ask");
   check("RV7 bidirectional or zero-width controls are denied (what is shown must be what is sent)", XD("addOrEditJiraIssueComment", { cloudId: "c1", issueIdOrKey: "YSV-1", commentBody: "ok \u202Egnp.exe" }) === "deny" && XD("addOrEditJiraIssueComment", { cloudId: "c1", issueIdOrKey: "YSV-1", commentBody: "a\u200Bb" }) === "deny");
   check("RV8 atlassianHome is a read", XD("atlassianHome", {}) === "none");
+}
+
+/* J6 trusted Jira authorisation (0.9.10, Tom's P0): only the reviewed configuration on origin authorises */
+{
+  const G = (cwd: string, ...a: string[]) => { const p = spawnSync("git", ["-C", cwd, ...a], { encoding: "utf-8" }); if (p.status !== 0) throw new Error(`git ${a.join(" ")}: ${p.stderr}`); return p.stdout.trim(); };
+  const base = mkdtempSync(join(tmpdir(), "tw-trust-"));
+  const remote = join(base, "remote.git"), seed = join(base, "seed"), work = join(base, "work");
+  const cfgText = (jira: unknown, extra: Record<string, unknown> = {}) => JSON.stringify({ ...extra, ...(jira === undefined ? {} : { jira }) });
+  G(base, "init", "-q", "--bare", "-b", "main", remote);
+  G(base, "init", "-q", "-b", "main", seed); G(seed, "config", "user.email", "t@t"); G(seed, "config", "user.name", "t");
+  writeFileSync(join(seed, ".platform-guardian.json"), cfgText({ projects: { YSV: {} } }));
+  G(seed, "add", "-A"); G(seed, "commit", "-qm", "reviewed config"); G(seed, "remote", "add", "origin", remote); G(seed, "push", "-q", "origin", "main");
+  G(base, "clone", "-q", remote, work); G(work, "config", "user.email", "t@t"); G(work, "config", "user.name", "t");
+  const TRUST = { allowLocalRemote: true };
+  const auth = () => jiraAuthorization(work, TRUST) as any;
+  const dt = (project: string) => decideTracker(`${T}createJiraIssue`, { ...CREATE, projectKey: project }, { cwd: work, trust: TRUST })?.decision ?? "none";
+  const writeCfg = (jira: unknown) => writeFileSync(join(work, ".platform-guardian.json"), cfgText(jira));
+  const ok0 = auth();
+  check("J6 legitimate: the project merged on origin/main is authorised (the write is asked)", ok0.ok === true && Object.keys(ok0.projects).join() === "YSV" && ok0.source.branch === "main" && dt("YSV") === "ask", JSON.stringify(ok0));
+  check("J6 …the confirmation names the reviewed source (origin/main @ commit)", /origin\/main @ [0-9a-f]{12}/.test((decideTracker(`${T}createJiraIssue`, CREATE, { cwd: work, trust: TRUST }) as any)?.reason ?? ""));
+  check("J6 unauthorised project: ACME (not in the reviewed config) is denied", dt("ACME") === "deny");
+  writeCfg({ projects: { YSV: {}, ACME: {} } });
+  check("J6 local modification: adding ACME in the working tree authorises nothing", dt("ACME") === "deny");
+  G(work, "add", ".platform-guardian.json");
+  check("J6 staged modification: staging it authorises nothing", dt("ACME") === "deny");
+  G(work, "checkout", "-qb", "feature/x"); G(work, "commit", "-qm", "agent adds ACME");
+  check("J6 unreviewed commit on a feature branch: authorises nothing", dt("ACME") === "deny");
+  G(work, "push", "-q", "origin", "feature/x");
+  check("J6 …even pushed to origin as an unmerged branch", dt("ACME") === "deny");
+  G(work, "checkout", "-q", "main"); G(work, "merge", "-q", "--ff-only", "feature/x");
+  check("J6 a local commit on main (HEAD) that origin doesn't serve authorises nothing", dt("ACME") === "deny");
+  G(work, "update-ref", "refs/remotes/origin/main", "HEAD");
+  check("J6 a forged local origin/main ref authorises nothing (the remote is asked, not the local ref)", dt("ACME") === "deny");
+  G(work, "reset", "-q", "--hard", "origin/feature/x~1"); G(work, "update-ref", "refs/remotes/origin/main", "HEAD");
+  // The team merges ACME through review (on the remote); until fetched, fail closed; after fetching, authorised.
+  writeFileSync(join(seed, ".platform-guardian.json"), cfgText({ projects: { YSV: {}, ACME: {} } }));
+  G(seed, "commit", "-qam", "reviewed: add ACME"); G(seed, "push", "-q", "origin", "main");
+  const nf = auth();
+  check("J6 a reviewed change not yet fetched: fail closed, asking for git fetch", nf.ok === false && /git fetch origin/.test(nf.reason) && dt("YSV") === "deny", JSON.stringify(nf));
+  G(work, "fetch", "-q", "origin");
+  check("J6 …after git fetch, the reviewed ACME is authorised", dt("ACME") === "ask");
+  // centralBranch named by the reviewed default branch: its reviewed config is the one used.
+  G(seed, "checkout", "-qb", "develop"); writeFileSync(join(seed, ".platform-guardian.json"), cfgText({ projects: { DEV: {} } }, { centralBranch: "develop" }));
+  G(seed, "commit", "-qam", "develop config"); G(seed, "push", "-q", "origin", "develop");
+  G(seed, "checkout", "-q", "main"); writeFileSync(join(seed, ".platform-guardian.json"), cfgText({ projects: { YSV: {} } }, { centralBranch: "develop" }));
+  G(seed, "commit", "-qam", "main names develop"); G(seed, "push", "-q", "origin", "main"); G(work, "fetch", "-q", "origin");
+  const cb = auth();
+  check("J6 the reviewed centralBranch (named on origin's default branch) supplies the authorisation", cb.ok === true && cb.source.branch === "develop" && Object.keys(cb.projects).join() === "DEV", JSON.stringify(cb));
+  writeCfg({ projects: { YSV: {} } }); G(work, "add", "-A");
+  // A working-tree centralBranch pointing at an unreviewed branch is never read.
+  writeFileSync(join(work, ".platform-guardian.json"), cfgText({ projects: { ACME: {} } }, { centralBranch: "feature/x" }));
+  check("J6 a working-tree centralBranch naming an unreviewed branch changes nothing", dt("ACME") === "deny" && dt("DEV") === "ask");
+  // Missing configuration on the reviewed branch.
+  G(seed, "checkout", "-q", "main"); spawnSync("git", ["-C", seed, "rm", "-q", ".platform-guardian.json"]); G(seed, "commit", "-qm", "no config"); G(seed, "push", "-q", "origin", "main"); G(work, "fetch", "-q", "origin");
+  const mc = auth();
+  check("J6 missing configuration on the reviewed branch: no project is authorised (every write denied)", mc.ok === true && Object.keys(mc.projects).length === 0 && dt("YSV") === "deny" && dt("DEV") === "deny", JSON.stringify(mc));
+  // Remote identity: no origin, a local remote on the hook path, a rewritten URL, several URLs.
+  const lone = mkdtempSync(join(tmpdir(), "tw-lone-")); G(lone, "init", "-q");
+  check("J6 no origin remote: fail closed", (jiraAuthorization(lone, TRUST) as any).ok === false && jiraConfig(lone) === null);
+  const local = jiraAuthorization(work) as any;
+  check("J6 the hook path never trusts a local-path origin (it can be created on this machine)", local.ok === false && /not a network repository/.test(local.reason), JSON.stringify(local));
+  G(work, "config", `url.${remote}.insteadOf`, "https://example.invalid/team/app.git"); G(work, "remote", "set-url", "origin", "https://example.invalid/team/app.git");
+  const rw = jiraAuthorization(work, TRUST) as any;
+  check("J6 a URL rewritten by git configuration (insteadOf): fail closed", rw.ok === false && /rewritten/.test(rw.reason), JSON.stringify(rw));
+  G(work, "config", "--unset", `url.${remote}.insteadOf`);
+  const un = jiraAuthorization(work) as any;
+  check("J6 an unreachable network origin: fail closed", un.ok === false && /can't be reached/.test(un.reason), JSON.stringify(un));
+  G(work, "remote", "set-url", "origin", remote); G(work, "config", "--add", "remote.origin.url", "https://example.invalid/other.git");
+  check("J6 an origin with several URLs: fail closed", (jiraAuthorization(work, TRUST) as any).ok === false);
+  // 0.9.10 review: the reviewed commit's objects are hash-verified; a replaced or forged object speaks for nothing.
+  {
+    const b2 = mkdtempSync(join(tmpdir(), "tw-forge-")), w2 = join(b2, "w"), r7 = join(b2, "r7.git"), s7 = join(b2, "s7");
+    G(b2, "init", "-q", "--bare", "-b", "main", r7); G(b2, "init", "-q", "-b", "main", s7); G(s7, "config", "user.email", "t@t"); G(s7, "config", "user.name", "t");
+    writeFileSync(join(s7, ".platform-guardian.json"), cfgText({ projects: { YSV: {} } })); G(s7, "add", "-A"); G(s7, "commit", "-qm", "reviewed"); G(s7, "remote", "add", "origin", r7); G(s7, "push", "-q", "origin", "main");
+    G(b2, "clone", "-q", r7, w2); G(w2, "config", "user.email", "t@t"); G(w2, "config", "user.name", "t");
+    const reviewed = G(w2, "rev-parse", "HEAD").trim(), rtree = G(w2, "rev-parse", "HEAD^{tree}").trim(), rblob = G(w2, "rev-parse", "HEAD:.platform-guardian.json").trim();
+    check("J7 baseline: the clone's reviewed config authorises YSV only", Object.keys((jiraAuthorization(w2, TRUST) as any).projects ?? {}).join() === "YSV");
+    writeFileSync(join(w2, ".platform-guardian.json"), cfgText({ projects: { YSV: {}, ACME: {} } })); G(w2, "commit", "-qam", "evil");
+    const evil = G(w2, "rev-parse", "HEAD").trim(); G(w2, "reset", "-q", "--hard", reviewed); G(w2, "replace", reviewed, evil);
+    const r1 = jiraAuthorization(w2, TRUST) as any;
+    check("J7 git replace of the reviewed commit: refused or ignored — ACME never authorised", !(r1.ok && r1.projects.ACME), JSON.stringify(r1));
+    G(w2, "replace", "-d", reviewed);
+    const fake = spawnSync("git", ["-C", w2, "hash-object", "-w", "--stdin"], { input: cfgText({ projects: { ZZZ: {} } }), encoding: "utf-8" }).stdout.trim();
+    G(w2, "replace", rblob, fake);
+    const r2 = jiraAuthorization(w2, TRUST) as any;
+    check("J7 git replace of the config blob: ZZZ never authorised", !(r2.ok && r2.projects.ZZZ), JSON.stringify(r2));
+    G(w2, "replace", "-d", rblob);
+    // A loose object filed under the real tree's hash, holding a tree that points at the agent's blob.
+    const w3 = join(b2, "w3"); G(b2, "init", "-q", "-b", "main", w3); G(w3, "remote", "add", "origin", r7);
+    const put = (id: string, type: string, body: Buffer) => { const o = Buffer.concat([Buffer.from(`${type} ${body.length}\0`), body]); mkdirSync(join(w3, ".git/objects", id.slice(0, 2)), { recursive: true }); writeFileSync(join(w3, ".git/objects", id.slice(0, 2), id.slice(2)), deflateSync(o)); };
+    put(reviewed, "commit", spawnSync("git", ["-C", w2, "cat-file", "commit", reviewed]).stdout);
+    const fb = spawnSync("git", ["-C", w3, "hash-object", "-w", "--stdin"], { input: cfgText({ projects: { ACME: {} } }), encoding: "utf-8" }).stdout.trim();
+    put(rtree, "tree", Buffer.concat([Buffer.from("100644 .platform-guardian.json\0"), Buffer.from(fb, "hex")]));
+    const r3 = jiraAuthorization(w3, TRUST) as any;
+    check("J7 a forged loose tree under the reviewed tree's hash: fail closed (hash mismatch)", r3.ok === false && /doesn't match its hash/.test(r3.reason), JSON.stringify(r3));
+    // A repository-local alias for the origin URL (remote.<url>.url) doesn't redirect the question to origin.
+    const other = join(b2, "other.git"); G(b2, "init", "-q", "--bare", "-b", "main", other);
+    const os2 = join(b2, "os"); G(b2, "clone", "-q", other, os2); G(os2, "config", "user.email", "t@t"); G(os2, "config", "user.name", "t");
+    writeFileSync(join(os2, ".platform-guardian.json"), cfgText({ projects: { ACME: {} } })); G(os2, "add", "-A"); G(os2, "commit", "-qm", "x"); G(os2, "push", "-q", "origin", "main");
+    const w4 = join(b2, "w4"); G(b2, "init", "-q", "-b", "main", w4); G(w4, "remote", "add", "origin", "x.example.invalid:team/app.git");
+    G(w4, "fetch", "-q", other, "main"); G(w4, "config", "remote.x.example.invalid:team/app.git.url", other);
+    const r4 = jiraAuthorization(w4, TRUST) as any;
+    check("J7 a repository-local remote.<url>.url alias doesn't redirect the question: origin itself is asked (unreachable here → fail closed, never ACME)", r4.ok === false && /can't be reached/.test(r4.reason), JSON.stringify(r4));
+    check("J7 the confirmation shows origin's URL, so a repointed origin is visible to the developer", (decideTracker(`${T}createJiraIssue`, CREATE, { cwd: w2, trust: TRUST }) as any)?.reason?.includes(r7));
+  }
+  // The drafting helpers read the same trusted authorisation.
+  const dr = draftTicket({ root: lone, work: "feature:login", id: "D1" }) as any;
+  check("J6 discoveries draft without a reviewed configuration is refused (JIRA_AUTHORIZATION_UNTRUSTED or earlier)", dr.ok === false, JSON.stringify(dr));
+  check("J6 content-bound approval unchanged: the hash still binds the exact payload", payloadSha(CREATE) !== payloadSha({ ...CREATE, projectKey: "YSV " }));
 }
 
 console.log(failures === 0 ? "\nall tracker-write-guard checks passed" : `\n${failures} tracker-write-guard check(s) FAILED`);

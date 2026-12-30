@@ -16,6 +16,7 @@
  *   node --no-warnings scripts/bug-flow-ux.test.ts
  */
 
+import { implementTaskText } from "./implement-task-text.ts";
 import { execFileSync } from "child_process";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "fs";
 import { createHash } from "crypto";
@@ -47,7 +48,8 @@ function check(name: string, cond: boolean, detail = ""): void {
     console.log(`FAIL  ${name}${detail ? `  — ${detail}` : ""}`);
   }
 }
-const read = (rel: string): string => readFileSync(join(REPO_ROOT, rel), "utf-8");
+// 0.9.10 (D10): /implement-task as a bug run reads it — §1a inlined from docs/implement-task/bug-work.md.
+const read = (rel: string): string => (rel === "commands/implement-task.md" ? implementTaskText() : readFileSync(join(REPO_ROOT, rel), "utf-8"));
 const sha = (s: string | Buffer) => createHash("sha256").update(s).digest("hex");
 // Node.js preflight: every command that runs a plugin script now opens with the one canonical
 // preflight paragraph (scripts/node-preflight.mjs COMMAND_STEP). Pins are taken without it, so they
@@ -296,7 +298,8 @@ try {
       // Re-pinned for 0.9.7 R4 (2026-12-20), owner-authorised final validation: the Feature Flow tool discipline also forbids inline code (node -e, python -c), after a live run raised one inline-code prompt; no Bug Flow step changed.
       "commands/dev-design-start.md": "e072daeeaffd8e9c6ee5cf04222a5a5922d461c88ffb66c79cef6f03bf5f7c4d",
       // Re-pinned for 0.9.7 R4 (2026-12-20), owner-authorised final validation: the Feature Flow tool discipline also forbids inline code (node -e, python -c), after a live run raised one inline-code prompt; no Bug Flow step changed.
-      "commands/dev-feature-start.md": "b25451026b4975811d51e285f0ffb03ae8f3fbc1ce5141f0364453cc89601e92",
+      // Re-pinned for 0.9.10 (2026-12-29), owner-authorised Execution Blocks: step 5 sizes tasks by cohesion and groups Execution Blocks; no Bug Flow step changed. execution-blocks.test.ts pins them.
+      "commands/dev-feature-start.md": "7f058d812ca5f875ad2b2f31d107b67b378628166c5bccab8b830bfb6a669a01",
     };
     for (const [f, h] of Object.entries(FEATURE)) check(`15 ${f} is unchanged`, sha(withoutPreflight(readFileSync(join(REPO_ROOT, f)))) === h);
     const it = read("commands/implement-task.md");

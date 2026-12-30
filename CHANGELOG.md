@@ -7,6 +7,68 @@ and this plugin adheres to [Semantic Versioning](https://semver.org/). The
 version below is the plugin's own `version` in
 [`plugin.json`](.claude-plugin/plugin.json).
 
+## [0.9.10] - 2026-12-29
+
+**Feature Execution and Validation Optimization.** Related tasks run and are verified together, without losing a single acceptance criterion. Also included: the final Guardian 0.9.6 integration and the security fixes from Tom's review (Jira authorisation only from the reviewed configuration, heredoc delivery commits, merge detection).
+
+> **Guardian 0.9.6 is required for workflows involving bug discoveries** (a Bug or Feature Flow work item with a `discoveries.json`). PR readiness requires that record, and Guardian 0.9.5 or earlier keeps it out of commits. All other flows work with Guardian 0.9.4 or later.
+
+**Validation:**
+- Strict: 75 suites, 8,420 assertions, 0 failures.
+- Mutation:
+  - 0.9.10 feature work: 41/41.
+  - Guardian integration and security extension: 23/24, with 1 proven equivalent.
+- Migration from 0.9.9: 20/20.
+- Guardian `tests/dev-plugin-integration.sh`: 0.9.6 44/45 and 0.9.5 37/39. With only the outdated "asked once" delivery-commit expectations updated, 45/45 and 39/39.
+- Independent reviews, including a security review of the Jira authorisation: all findings fixed with regression tests.
+- CI: 8/8, Windows included.
+- No client Jira writes.
+
+### Known limitations (accepted by the owner)
+- **Windows field validation (FV-099-WIN)** is still outstanding. Windows CI is green. Field validation is required before a broad developer rollout.
+- **Repository identity is a trust boundary.** An agent that repoints origin (`git remote set-url`) to another network repository it can read could make that repository's reviewed configuration authorise a project. Every Jira write is still confirmed with its payload and origin's URL. Repository identity protection is a shared Dev Plugin / Guardian security backlog item (`docs/guardian-integration.md` § 13).
+- **Benchmark measurement:**
+  - The efficiency results come from an IRIS-like fixture; the IRIS field pilot has not run.
+  - "Verification documents" stands in for verification scripts.
+  - The total derived helper-call reduction (−17.8%) misses the discovery's ≥30% target. Redundant calls: −74.8%.
+- **Pre-existing, unchanged:** an allowed delivery commit runs repository-local git hooks. The push check's wrapper coverage falls back to the normal prompt, never to an allow.
+
+### Added
+- **Execution Blocks.** An optional `## Execution Blocks` table in the Task Breakdown groups cohesive tasks: block, tasks, rationale, verification scenario, risk (`high`, `normal`, `trivial`).
+  - It is validated at the existing planning approval (`EXECUTION_BLOCKS_INVALID`). No new approval stage.
+  - More than 15 ungrouped tasks is a warning (`BREAKDOWN_LARGE_UNGROUPED`), never a refusal.
+- **Block runs.** `/implement-task <feature> B<n>` runs a block's tasks one at a time, in dependency order, in one run. Each task keeps its own record, attempt, scope and criteria.
+  - Repository-wide checks run once per block. High-risk work keeps full early validation.
+- **Consolidated block verification.** `/verify-block feature:<feature>/B<n>` runs through the Bug Flow's `bug-verification.ts` and its one decision call.
+  - One checklist per block: the block's scenario plus every deferred criterion.
+  - It is bound to the block's rows, task records and file contents, and goes stale on change.
+  - A trivial block may be verified by automation. Normal and high-risk blocks need a person.
+- **Implemented vs verified.** Normal and trivial block tasks may defer manual criteria to the block verification (`deferred_to_block_verification`).
+  - A dependent in another block needs the block verified (`unverified`). All 0.9.9 dependency refusals still apply.
+  - Review, QA handoff and PR readiness need every block verified and current.
+- **Advisory overhead signal** in `feature-flow status`: runs, blocks and ungrouped tasks.
+
+### Changed
+- **Duplicate-search refresh (deferred from 0.9.9).** Drafting a discovered-bug ticket needs a duplicate search from the last 15 minutes (`DUPLICATE_SEARCH_STALE`).
+  - Candidates already declined don't ask again. A new candidate goes through the existing duplicate workflow.
+  - Linking a ticket created from a drafted payload is unchanged.
+- `/implement-task` loads its bug-work section (`docs/implement-task/bug-work.md`) only for bug work.
+- Planning guidance: tasks are sized by cohesion, not by count.
+
+### Security (Tom's review of 0.9.9 and Guardian 0.9.6)
+- **Jira authorisation comes only from the reviewed configuration (P0).** `.platform-guardian.json` → `jira` is read from the commit the origin remote serves for its reviewed branch, never from the working tree, the index, local commits or refs, or unmerged branches. It fails closed (every write denied, with the reason) when that can't be established. The reviewed objects are hash-verified, and the remote is asked from outside the repository, so replaced or forged objects and repository-local remote aliases don't count. Content-bound approval is unchanged, and the confirmation names the source (`origin/<branch> @ <commit>`). This covers the tracker guard, `discoveries.ts draft` (`JIRA_AUTHORIZATION_UNTRUSTED`) and Bug Flow clarification.
+- **A decision and a merge or release in one command** is now denied by the Dev Plugin itself.
+
+### Changed (Guardian 0.9.6 review)
+- **Heredoc commit messages:** the pre-authorised delivery commit accepts `-m "$(cat <<'EOF' … EOF )"` when its literal message is certain (quoted delimiter; no `' " \` \\ $ #`; balanced parentheses; nothing after the substitution). Any other heredoc keeps the normal confirmation.
+- **Fewer false merge prompts.** A plugin decision call whose `--reason` mentions a merge is shown as the decision, and a plain read-only command (`grep -rn "gh pr merge" docs/`, `git log --grep=…`) is not asked. Any other command naming a merge or release is still asked, whatever wraps it.
+
+### Compatibility
+- A breakdown without blocks behaves exactly as in 0.9.9: same rows, fingerprints and refusals. No approved plan is rewritten.
+- Adding blocks to an approved plan goes through the existing re-approval. Completed tasks keep their proof.
+- **A project listed only locally, or on an unmerged branch, is no longer authorised for Jira writes.** Merge the configuration change through review, then `git fetch origin`. Projects already on the reviewed branch work as before.
+- **Minimum Guardian:** 0.9.4 for all flows. **0.9.6** for a work item with a discovery, because `discoveries.json` is required in the PR and Guardian 0.9.5 keeps it out of commits (corrected in `docs/guardian-integration.md`). Guardian 0.9.6 integration: 44/45, and 0.9.5: 37/39. Every difference is the intended no-second-prompt delivery commit (heredoc; on 0.9.5 also the trailer).
+
 ## [0.9.9] - 2026-12-29
 
 **Bug Intake and Bug Discovery.** A bug with no stated expected behaviour is never implemented, and goes back to QA with one confirmed comment. Other bugs found during the work are checked against the central branch, searched for duplicates and ticketed with one confirmation, and the work carries on. Alex's verified findings C1–C8 are resolved (C9 is pending evidence). RC-F1 is fixed. Normal-path prompts are unchanged.

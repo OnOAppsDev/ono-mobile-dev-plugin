@@ -10,6 +10,7 @@
  *   node --no-warnings scripts/bug-implementation.test.ts
  */
 
+import { implementTaskText } from "./implement-task-text.ts";
 import { execFileSync, spawnSync } from "child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "fs";
 import { createHash } from "crypto";
@@ -38,7 +39,8 @@ function check(name: string, cond: boolean, detail = ""): void {
     console.log(`FAIL  ${name}${detail ? `  — ${detail}` : ""}`);
   }
 }
-const read = (rel: string): string => readFileSync(join(REPO_ROOT, rel), "utf-8");
+// 0.9.10 (D10): /implement-task as a bug run reads it — §1a inlined from docs/implement-task/bug-work.md.
+const read = (rel: string): string => (rel === "commands/implement-task.md" ? implementTaskText() : readFileSync(join(REPO_ROOT, rel), "utf-8"));
 const sha = (s: string | Buffer) => createHash("sha256").update(s).digest("hex");
 // Node.js preflight: every command that runs a plugin script now opens with the one canonical
 // preflight paragraph (scripts/node-preflight.mjs COMMAND_STEP). Pins are taken without it, so they
@@ -384,12 +386,14 @@ try {
       // 2026-12-19, 0.9.7 R2 — re-pinned on purpose: the feature implementer's resolved inputs also carry the tool discipline of § Autonomous Feature Flow (no needless prompts); nothing else changed.
       // 2026-12-19, 0.9.7 R4 — re-pinned on purpose (owner-authorised final validation): the tool discipline in the implementer's inputs also names Write/Edit for changes and forbids an interpreter heredoc (python3 - <<EOF), after a live run raised two inline-code prompts; nothing else changed.
       "8. Pass explicit resolved context to the selected agent + skill": "8775ab5d236a8894b1f6af3243eb76b1cfeaed1491176d5860eb92256735329d",
-      "9. Scope: exactly one task": "ca5739ca52f37ea85acdef8b7f742eed9cf8baedca10adebdef0981ac764e1e6",
+      // 2026-12-29, 0.9.10 Execution Blocks — re-pinned on purpose (owner-authorised 0.9.10): §9 also allows a block run's tasks, one at a time, each within its own scope (§1b); execution-blocks.test.ts pins the behaviour.
+      "9. Scope: exactly one task": "d13ea3e17b64544af21e32154fd23560d1c2c2ab48f4e43bb7aa7ceaf39839a8",
       // 0.8.0 Feature Flow continuity: §10 ends with the feature next step from feature-flow.ts — re-pinned on purpose.
       // 2026-12-07, 0.9.5 DEV-23 — re-pinned on purpose: one sentence on evidence-related reruns and legacy warnings, and one line saying the accessibility check's free-text `evidence` is a different, unchanged field.
       // 2026-12-07, 0.9.5 DEV-29 — re-pinned on purpose: one added paragraph on accessibility.noMechanicalCheck (inspect the repository's tooling first; the declaration never replaces a check that exists; never a stand-in check); without it §10 is the previous pin byte for byte.
       // 2026-12-19, 0.9.7 R2 — re-pinned on purpose (owner-approved): the feature "Next step" runs the next command without asking inside the approved plan, with one line per step and an 8-line summary; feature-flow.test.ts pins it.
-      "10. Completion handling (report; do not mutate status)": "092c6a447c0f9628f773bce9d394ea77cea4546d02f7098755e04c038bcc8d58",
+      // 2026-12-29, 0.9.10 Execution Blocks — re-pinned on purpose (owner-authorised 0.9.10): one parenthesis says a normal or trivial block's task may defer a manual criterion to the block's verification (§1b); task-state refuses anything else. Without it §10 is the previous pin byte for byte.
+      "10. Completion handling (report; do not mutate status)": "77d707474b50ed47c45c324fc3863699850f8fb2e48b73dbb5564d4c2b44f194",
       "Responsibility boundary": "acd92a7f289e84c437f4ba73a9eb2f63f0410779652b8974da4c69e114ec284f",
     };
     const sections = new Map(cmd.split("\n## ").slice(1).map((p) => [p.split("\n")[0], p]));
@@ -452,7 +456,8 @@ try {
       // Re-pinned for 0.9.7 R4 (2026-12-20), owner-authorised final validation: the Feature Flow tool discipline also forbids inline code (node -e, python -c), after a live run raised one inline-code prompt; no Bug Flow step changed.
       "commands/dev-design-start.md": "e072daeeaffd8e9c6ee5cf04222a5a5922d461c88ffb66c79cef6f03bf5f7c4d",
       // Re-pinned for 0.9.7 R4 (2026-12-20), owner-authorised final validation: the Feature Flow tool discipline also forbids inline code (node -e, python -c), after a live run raised one inline-code prompt; no Bug Flow step changed.
-      "commands/dev-feature-start.md": "b25451026b4975811d51e285f0ffb03ae8f3fbc1ce5141f0364453cc89601e92",
+      // Re-pinned for 0.9.10 (2026-12-29), owner-authorised Execution Blocks: step 5 sizes tasks by cohesion and groups them into Execution Blocks; the approval step names B1 and the EXECUTION_BLOCKS_INVALID / BREAKDOWN_LARGE_UNGROUPED outcomes; no Bug Flow step changed. execution-blocks.test.ts pins them.
+      "commands/dev-feature-start.md": "7f058d812ca5f875ad2b2f31d107b67b378628166c5bccab8b830bfb6a669a01",
       // Re-pinned for 0.9.6 DEV-41 with DEV-16 B4b (2026-12-16), owner condition: /prepare-mobile-release step 5 now runs the release open-questions gate (feature-release-gate.ts); nothing else moved. feature-qa-handoff.test.ts (B4b-39) pins the step.
       "commands/prepare-mobile-release.md": "d8ea0619f3a100992d8c55cc058ad235ccc5ddb0b7ba0b0c7f5c981592a2bddd",
     };

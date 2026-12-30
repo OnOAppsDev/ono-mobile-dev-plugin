@@ -9,6 +9,7 @@
  *   node --no-warnings scripts/bug-work-plan.test.ts
  */
 
+import { implementTaskText } from "./implement-task-text.ts";
 import { spawnSync } from "child_process";
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "fs";
 import { createHash } from "crypto";
@@ -31,7 +32,8 @@ function check(name: string, cond: boolean, detail = ""): void {
     console.log(`FAIL  ${name}${detail ? `  — ${detail}` : ""}`);
   }
 }
-const read = (rel: string): string => readFileSync(join(REPO_ROOT, rel), "utf-8");
+// 0.9.10 (D10): /implement-task as a bug run reads it — §1a inlined from docs/implement-task/bug-work.md.
+const read = (rel: string): string => (rel === "commands/implement-task.md" ? implementTaskText() : readFileSync(join(REPO_ROOT, rel), "utf-8"));
 const sha = (s: string | Buffer) => `sha256:${createHash("sha256").update(s).digest("hex")}`;
 const api = Plan as any;
 const CYCLE1 = readFileSync(join(FIXTURES, "bwp-cycle1.md"), "utf-8");
@@ -278,15 +280,15 @@ const SECTIONS = [
   // Existing migration fixtures and templates are byte-identical to before this step.
   const dir = join(HERE, "fixtures/planning-docs");
   const digest = sha(readdirSync(dir).sort().map((f) => `${f}\0${createHash("sha256").update(readFileSync(join(dir, f))).digest("hex")}`).join("\n"));
-  // Re-pinned for the 0.9.9 release (2026-12-29): only the fixtures' migrated_by stamp moved, as it follows PLUGIN_VERSION.
-  check("22 existing migration fixtures are byte-identical", digest === "sha256:479f10d3d601ee9f00ce8ca59658f5854760629558ee85dff50340283875dfb5", digest);
+  // Re-pinned for the 0.9.10 release (2026-12-29): only the fixtures' migrated_by stamp moved, as it follows PLUGIN_VERSION.
+  check("22 existing migration fixtures are byte-identical", digest === "sha256:57b0f6e524f140cb28658e74814075236601c6b05b026b76e672210da8d35676", digest);
   // Re-pinned for 0.9.6 DEV-16 B2 (2026-12-09): the four feature templates gained null approval keys and helper-only approval comments, on purpose; planning-approval.test.ts (D6) pins the new content.
   const TEMPLATES: Record<string, string> = {
     "feature-analysis-template.md": "812f9124fdc61b4c7294f8929213926769d1ac7af6ecae39b102032cb02ef5d8",
     "dd-template.md": "184306c3940ce4702e8ca328f387579b0d7ad0ff8b43f5aada11e0ede548d29d",
     "dev-plan-template.md": "d56d754206e89306fb82a6bee21ac1cadae2cfa8f50d9572dd2d585570912364",
-    // 2026-12-27, 0.9.9 dependency integrity — re-pinned on purpose: one comment above the task table on how depends-on is written (ids or ranges; none forms); the table and frontmatter are unchanged.
-    "task-breakdown-template.md": "2700aafeb3d5ea98c94554da893eb0707b6d786a63dc6a8c8c5c18819a7df0f8",
+    // 2026-12-29, 0.9.10 Execution Blocks — re-pinned on purpose: the row comment sizes tasks by cohesion, and the optional `## Execution Blocks` section (with its comment) follows the task table; the task table and frontmatter are unchanged.
+    "task-breakdown-template.md": "d83d49dddb0bc15da7c399214eb69ca5736e91df740cc5b15db9a5f37f9377db",
   };
   for (const [f, h] of Object.entries(TEMPLATES)) check(`23 ${f} is unchanged`, createHash("sha256").update(readFileSync(join(REPO_ROOT, "templates", f))).digest("hex") === h);
   check("23 the migration suite still loads every shipped template, the new one included", read("scripts/migrate-planning-doc.test.ts").includes('["bug-work-plan-template.md", "bug-work-plan"]'));

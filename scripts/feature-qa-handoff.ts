@@ -35,6 +35,7 @@
  *   node --no-warnings scripts/feature-qa-handoff.ts verify --root <dir> --feature <feature> [--doc <Task Breakdown>]
  */
 
+import { blocksVerification } from "./block-verification.ts";
 import { existsSync, readFileSync, realpathSync } from "fs";
 import { join } from "path";
 import { sha } from "./approval-core.ts";
@@ -169,6 +170,14 @@ export function readinessChecks(root: string, feature: string, tbAbs: string, h:
   if (ids.length === 0) out.push({ id: "H5", code: "TASKS_MISSING", message: "the Task Breakdown has no task rows" });
   else if (unproven.length) {
     out.push({ id: "H5", code: "TASKS_INCOMPLETE", message: `not proven complete: ${unproven.map((id) => `${id} (${view.tasks[id]?.state ?? "unrecorded"}${view.tasks[id]?.stale ? ", stale" : ""})`).join(", ")}`, route: `/implement-task ${feature} ${unproven[0]}` });
+  }
+  // H5b (0.9.10, D8) — every Execution Block's consolidated verification fresh and passed.
+  let tbForBlocks: string | null = null;
+  try { tbForBlocks = readFileSync(tbAbs, "utf-8"); } catch { tbForBlocks = null; /* the breakdown was unreadable — H5 above already reports it */ }
+  if (tbForBlocks !== null) {
+    const bv = blocksVerification(root, feature, tbForBlocks);
+    if (bv.unverified.length) out.push({ id: "H5", code: "BLOCK_VERIFICATION_REQUIRED", message: `Execution Block(s) implemented but not verified: ${bv.blocks.filter((b) => b.status !== "passed").map((b) => `${b.block} (${b.status})`).join(", ")}`, route: `/verify-block feature:${feature}/${bv.unverified[0]}` });
+    if (bv.orphans.length) out.push({ id: "H5", code: "DEFERRED_CRITERIA_UNVERIFIED", message: `${bv.orphans.join(", ")} deferred criteria to an Execution Block that no longer verifies them (the plan changed) — a new attempt checks them inside the task`, route: `/implement-task ${feature} ${bv.orphans[0]}` });
   }
   if (h !== null) {
     // H7 — the QA contract sections.

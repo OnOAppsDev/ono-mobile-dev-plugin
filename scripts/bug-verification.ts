@@ -33,7 +33,10 @@
  * lives in the artifact itself and the rest is rendered from it, so a hand edit is detected.
  *
  * It never writes task state, the plan, a QA repository or Inspector artifacts, never creates a
- * fix cycle and never commits. Feature work has no consolidated verification.
+ * fix cycle and never commits.
+ *
+ * 0.9.10 (D7): a feature's Execution Block is verified the same way, through the same commands and the same
+ * decision call, with the work id `feature:<feature>/B<n>` — scripts/block-verification.ts.
  *
  * Always exits 0 and prints one JSON object.
  *
@@ -58,8 +61,9 @@ import { nextCommand, type NextCommand } from "./next-command.ts";
 import { writeStdout } from "./write-output.ts";
 import { isRenderedForm, matchesSomeLineEndingForm } from "./line-endings.ts";
 import { lifecycleStop } from "./bug-lifecycle.ts";
-import { withBugLocks } from "./lifecycle-lock.ts";
+import { withBugLocks, withFeatureLock } from "./lifecycle-lock.ts";
 import { listDiscoveries } from "./discoveries.ts";
+import { automatedBlockVerification, checkBlockVerification, generateBlockVerification, parseBlockWork, recordBlockVerification, verifyBlockVerification } from "./block-verification.ts";
 
 export const VERIFICATION_SCHEMA = 1;
 export const RESULTS = ["pass", "fail", "blocked", "not_run", "pre_existing"] as const;
@@ -524,15 +528,18 @@ const invokedDirectly = typeof process !== "undefined" && process.argv[1] !== un
 if (invokedDirectly) {
   const [cmd, work = "", ...args] = process.argv.slice(2);
   const root = flag(args, "--root") ?? "";
+  const block = parseBlockWork(work) !== null;
   // 0.9.5: generate and record run under the bug's lifecycle lock.
   const locked = (fn: () => Record<string, any>) => {
     const key = bugKeyOf(work);
     return key === null || !root || !existsSync(root) ? fn() : withBugLocks(realpathSync(root), [key], `bug-verification ${cmd}`, fn);
   };
-  if (cmd === "generate") print(locked(() => generateVerification({ root, work })));
-  else if (cmd === "check") print(checkVerification({ root, work, cycle: flag(args, "--cycle") ? Number(flag(args, "--cycle")) : undefined }));
-  else if (cmd === "verify") print(verifyVerification({ root, work }));
-  else if (cmd === "automated") print(locked(() => recordAutomatedVerification({ root, work })));
+  // Review 0.9.10: a block's generate and record run under the feature's lifecycle lock, as a bug's run under its bug lock.
+  const featureLocked = (fn: () => Record<string, any>) => (!root || !existsSync(root) ? fn() : withFeatureLock(realpathSync(root), (parseBlockWork(work) as { feature: string }).feature, `bug-verification ${cmd}`, fn));
+  if (cmd === "generate") print(block ? featureLocked(() => generateBlockVerification({ root, work })) : locked(() => generateVerification({ root, work })));
+  else if (cmd === "check") print(block ? checkBlockVerification({ root, work }) : checkVerification({ root, work, cycle: flag(args, "--cycle") ? Number(flag(args, "--cycle")) : undefined }));
+  else if (cmd === "verify") print(block ? verifyBlockVerification({ root, work }) : verifyVerification({ root, work }));
+  else if (cmd === "automated") print(block ? automatedBlockVerification({ root, work }) : locked(() => recordAutomatedVerification({ root, work })));
   else if (cmd === "record") {
     let results: unknown[] = [];
     const file = flag(args, "--results");
@@ -542,6 +549,7 @@ if (invokedDirectly) {
       print({ ok: false, outcome: "REFUSED", code: "RESULTS_UNREADABLE", reason: `${file} is not a JSON array of results` });
       process.exit(0);
     }
-    print(locked(() => recordVerification({ root, work, results, by: flag(args, "--by"), acceptDebt: args.includes("--accept-debt") })));
-  } else print({ ok: false, outcome: "UNKNOWN_COMMAND", reason: "usage: bug-verification.ts generate|check|record|verify bug:<bug_key> --root <dir> …" });
+    if (block) print(featureLocked(() => recordBlockVerification({ root, work, results, by: flag(args, "--by"), acceptDebt: args.includes("--accept-debt"), identityProblem: plainIdentityProblem as any })));
+    else print(locked(() => recordVerification({ root, work, results, by: flag(args, "--by"), acceptDebt: args.includes("--accept-debt") })));
+  } else print({ ok: false, outcome: "UNKNOWN_COMMAND", reason: "usage: bug-verification.ts generate|check|automated|record|verify bug:<bug_key>|feature:<feature>/B<n> --root <dir> …" });
 }
